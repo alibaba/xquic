@@ -1326,6 +1326,8 @@ main(int argc, char *argv[])
                         xqc_test_qpack_dtable_cap_raises)
         || !CU_add_test(pSuite, "xqc_test_qpack_dtable_cap_above_max",
                         xqc_test_qpack_dtable_cap_above_max)
+        || !CU_add_test(pSuite, "xqc_test_qpack_enc_blocked_alloc_failures",
+                        xqc_test_qpack_enc_blocked_alloc_failures)
         || !CU_add_test(pSuite, "xqc_test_qpack_h3_conn_create_alloc_failures",
                         xqc_test_qpack_h3_conn_create_alloc_failures)
         || !CU_add_test(pSuite, "xqc_test_qpack_decoder_ins_log",

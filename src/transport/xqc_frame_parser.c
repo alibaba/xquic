@@ -33,6 +33,14 @@ typedef struct xqc_ack_gap_s {
 } xqc_ack_gap_t;
 
 /*
+ * draft-smith-quic-receive-ts-01 Section 5: the Extended Ack Features of
+ * an ACK_EXTENDED frame, the bit set of the optional fields after it.
+ */
+typedef struct xqc_ack_ext_features_s {
+    uint64_t                bits;
+} xqc_ack_ext_features_t;
+
+/*
  * RFC 9000 Section 19.3: the ACK frame fields between the Type and the
  * ACK Ranges.  ACK_MP puts a Path Identifier before them.
  */
@@ -68,9 +76,9 @@ static xqc_bool_t xqc_ack_range_smallest(xqc_packet_number_t  largest,
 static xqc_bool_t xqc_ack_range_largest(xqc_packet_number_t  previous_smallest,
                                         xqc_ack_gap_t        gap,
                                         xqc_packet_number_t *largest);
-static xqc_ack_parser_inline xqc_int_t
-xqc_parse_ack_frame_inner(xqc_packet_in_t *packet_in, xqc_connection_t *conn,
-                          uint64_t *path_id, xqc_ack_info_t *ack_info);
+static xqc_ack_parser_inline xqc_int_t xqc_parse_ack_frame_inner(
+    xqc_packet_in_t *packet_in, xqc_connection_t *conn, uint64_t *path_id,
+    xqc_ack_ext_features_t *features, xqc_ack_info_t *ack_info);
 
 /*
  * RFC 9000 Section 19.3: the ACK Delay field is multiplied by 2 to the power
@@ -1539,7 +1547,7 @@ xqc_int_t
 xqc_parse_ack_frame(xqc_packet_in_t *packet_in, xqc_connection_t *conn,
                     xqc_ack_info_t *ack_info)
 {
-    return xqc_parse_ack_frame_inner(packet_in, conn, NULL, ack_info);
+    return xqc_parse_ack_frame_inner(packet_in, conn, NULL, NULL, ack_info);
 }
 
 /*
@@ -1606,18 +1614,24 @@ xqc_ack_range_largest(xqc_packet_number_t previous_smallest, xqc_ack_gap_t gap,
 /*
  * Parse an ACK frame (RFC 9000 Section 19.3) into ack_info or, given
  * path_id, an ACK_MP frame, which draft-ietf-quic-multipath-10 Section
- * 7.1 defines as the ACK frame with a Path Identifier after the Type.  A
- * negative packet number is a FRAME_ENCODING_ERROR (RFC 9000 Section
+ * 7.1 defines as the ACK frame with a Path Identifier after the Type, or,
+ * given features, the ACK part of an ACK_EXTENDED frame, which
+ * draft-smith-quic-receive-ts-01 Section 5 defines as the ACK frame
+ * followed by Extended Ack Features and the fields they announce: the ECN
+ * Counts (bit 0), then the Receive Timestamps (bit 1) left to the caller.
+ * A negative packet number is a FRAME_ENCODING_ERROR (RFC 9000 Section
  * 19.3.1), also in the ranges read past the XQC_MAX_ACK_RANGE_CNT kept.
- * Inline: each of the two callers gets a copy specialized for path_id.
+ * Inline: each caller gets a copy specialized for path_id and features.
  */
 static xqc_ack_parser_inline xqc_int_t
 xqc_parse_ack_frame_inner(xqc_packet_in_t *packet_in, xqc_connection_t *conn,
-                          uint64_t *path_id, xqc_ack_info_t *ack_info)
+                          uint64_t *path_id, xqc_ack_ext_features_t *features,
+                          xqc_ack_info_t *ack_info)
 {
-    unsigned char *p = packet_in->pos;
-    uint64_t       frame_type;
-    xqc_int_t      ret;
+    unsigned char   *p = packet_in->pos;
+    xqc_ecn_counts_t ecn;
+    uint64_t         frame_type;
+    xqc_int_t        ret;
 
     if (xqc_read_ack_varint(&p, packet_in->last, &frame_type) != XQC_OK) {
         return -XQC_EVINTREAD;
@@ -1639,6 +1653,25 @@ xqc_parse_ack_frame_inner(xqc_packet_in_t *packet_in, xqc_connection_t *conn,
     ret = xqc_parse_ack_fields(&p, packet_in->last, conn, frame_type, ack_info);
     if (ret != XQC_OK) {
         return ret;
+    }
+
+    if (features != NULL) {
+        if (xqc_read_ack_varint(&p, packet_in->last, &features->bits) != XQC_OK)
+        {
+            return -XQC_EVINTREAD;
+        }
+
+        /* bit 0: ECN Counts, read and ignored as those of ACK_ECN */
+        if (features->bits & XQC_ACK_EXT_FEATURE_BIT_ENC_COUNT) {
+            if (!xqc_parse_ecn_counts(&p, packet_in->last, &ecn)) {
+                return -XQC_EVINTREAD;
+            }
+
+            xqc_log(conn->log, XQC_LOG_DEBUG,
+                    "|ACK_ECN frame ECN counts consumed|type:%xL|ect0:%ui"
+                    "|ect1:%ui|ce:%ui|",
+                    frame_type, ecn.ect0, ecn.ect1, ecn.ce);
+        }
     }
 
     packet_in->pos = p;
@@ -2995,7 +3028,7 @@ xqc_int_t
 xqc_parse_ack_mp_frame(xqc_packet_in_t *packet_in, xqc_connection_t *conn,
     uint64_t *path_id, xqc_ack_info_t *ack_info)
 {
-    return xqc_parse_ack_frame_inner(packet_in, conn, path_id, ack_info);
+    return xqc_parse_ack_frame_inner(packet_in, conn, path_id, NULL, ack_info);
 }
 
 
@@ -3981,34 +4014,22 @@ xqc_int_t
 xqc_parse_ack_ext_frame(xqc_packet_in_t *packet_in, xqc_connection_t *conn,
     xqc_ack_info_t *ack_info, xqc_ack_timestamp_info_t *ack_ts_info)
 {
-    int ack_parse_ret = xqc_parse_ack_frame(packet_in, conn, ack_info);
-    if (ack_parse_ret != XQC_OK) {
-        return ack_parse_ret;
+    xqc_ack_ext_features_t features;
+    xqc_int_t              ret;
+
+    ret = xqc_parse_ack_frame_inner(packet_in, conn, NULL, &features, ack_info);
+    if (ret != XQC_OK) {
+        return ret;
     }
-    /* parse ack_ext feature */
-    uint64_t ack_ext_feature = 0;
-    unsigned char *p = packet_in->pos;
-    const unsigned char *end = packet_in->last;
-    int vlen;
-    vlen = xqc_vint_read(p, end, &ack_ext_feature);
-    if (vlen < 0) {
-        return -XQC_EVINTREAD;
-    }
-    p += vlen;
-    packet_in->pos = p;
-    /* parse ENC count */
-    /*
-     * if (ack_ext_feature & XQC_ACK_EXT_FEATURE_BIT_ENC_COUNT) {
-     *     xqc_parse_enc_count_in_ack_ext(packet_in, conn, ack_ts_info, ack_info->largest_acked);
-     * }
-     */
 
     /* parse timestamps */
-    if (ack_ext_feature & XQC_ACK_EXT_FEATURE_BIT_RECV_TS) {
-        int recv_ts_parse_ret = xqc_parse_timestamps_in_ack_ext(packet_in, conn, ack_ts_info, ack_info->largest_acked);
-        if (recv_ts_parse_ret != XQC_OK) {
-            return recv_ts_parse_ret;
+    if (features.bits & XQC_ACK_EXT_FEATURE_BIT_RECV_TS) {
+        ret = xqc_parse_timestamps_in_ack_ext(packet_in, conn, ack_ts_info,
+                                              ack_info->largest_acked);
+        if (ret != XQC_OK) {
+            return ret;
         }
     }
+
     return XQC_OK;
 }

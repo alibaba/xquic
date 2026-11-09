@@ -37,7 +37,7 @@ its case is retired so later changes cannot reuse it.
 
 | Range | New-case namespace | Allocated IDs |
 |-------|--------------------|---------------|
-| `[705, 799]` | QUIC Transport core | `705-727`, `737-757`, `759`, `764-766` |
+| `[705, 799]` | QUIC Transport core | `705-727`, `737-757`, `759`, `764-766`, `796-798` |
 | `[800, 899]` | Recovery and congestion control | `800`, `804-805` |
 | `[900, 999]` | QUIC-TLS | `902-905`, `909-912`, `947-948` |
 | `[1000, 1099]` | HTTP/3 framing, streams, and settings | `1000-1021`, `1026-1027`, `1032-1035` |

@@ -48,7 +48,7 @@ its case is retired so later changes cannot reuse it.
 | `[1400, 1499]` | MoQT | `1441-1451`, `1453-1456`, `1466-1484`, `1491-1498` |
 | `[1500, 1599]` | LOC and MSF application protocols | None |
 | `[1600, 1699]` | FEC and experimental transport extensions | None |
-| `[1700, 1799]` | Common runtime, public API, and test harness | `1702-1703`, `1720-1721` |
+| `[1700, 1799]` | Common runtime, public API, and test harness | `1702-1703`, `1706`, `1720-1721` |
 
 Apply these allocation rules before running a new case:
 

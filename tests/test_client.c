@@ -113,6 +113,9 @@ printf_null(const char *format, ...)
 /* the client sets no cert_verify_cb */
 #define XQC_TEST_CASE_CERT_VERIFY_WITHOUT_CALLBACK 948
 #define XQC_TEST_CASE_KEY_UPDATE_STALE_DEADLINE 905
+#define XQC_TEST_CASE_QUIC_V2_HANDSHAKE 913
+#define XQC_TEST_CASE_QUIC_V2_UNSUPPORTED 914
+#define XQC_TEST_CASE_QUIC_V2_RETRY 915
 #define XQC_TEST_CASE_DATAGRAM_1RTT_ALLOWED 1201
 #define XQC_TEST_CASE_DATAGRAM_INITIAL_REJECTED 1202
 #define XQC_TEST_CASE_RETRY_INVALID_TOKEN_CLOSE 715
@@ -6856,6 +6859,14 @@ int main(int argc, char *argv[]) {
     /* check draft-29 version */
     if (g_test_case == 17) {
         conn_settings.proto_version = XQC_IDRAFT_VER_29;
+    }
+
+    /* RFC 9369: connect with QUIC version 2 */
+    if (g_test_case == XQC_TEST_CASE_QUIC_V2_HANDSHAKE
+        || g_test_case == XQC_TEST_CASE_QUIC_V2_UNSUPPORTED
+        || g_test_case == XQC_TEST_CASE_QUIC_V2_RETRY)
+    {
+        conn_settings.proto_version = XQC_VERSION_V2;
     }
 
 #if defined(XQC_SUPPORT_SENDMMSG) && !defined(XQC_SYS_WINDOWS)

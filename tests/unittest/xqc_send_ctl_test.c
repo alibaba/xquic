@@ -1352,9 +1352,9 @@ xqc_test_send_ctl_frozen_path_obsolete_copies_dropped(void)
                            * XQC_TEST_SEND_CTL_PKT_SIZE);
 
     /* the freeze, then the acknowledgment of the originals */
-    CU_ASSERT_FATAL(xqc_set_application_path_status(
-                        frozen, XQC_APP_PATH_STATUS_FROZEN, XQC_TRUE)
-                    == XQC_OK);
+    CU_ASSERT_FATAL(
+        xqc_path_set_local_status(frozen, XQC_APP_PATH_STATUS_FROZEN)
+        == XQC_OK);
     CU_ASSERT_FATAL(
         xqc_list_empty(&frozen->path_schedule_buf[XQC_SEND_TYPE_NORMAL]));
     for (i = 0; i < XQC_TEST_SEND_CTL_STALE_COPIES; i++) {

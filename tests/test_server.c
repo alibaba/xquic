@@ -57,6 +57,8 @@
 #define XQC_TEST_CASE_RESET_0RTT_DISABLED 911
 #define XQC_TEST_CASE_RESET_0RTT_ENABLED 912
 #define XQC_TEST_CASE_RESUME_WITHOUT_EARLY_DATA 947
+#define XQC_TEST_CASE_0RTT_LIMITS_LOWERED 916
+#define XQC_TEST_CASE_0RTT_LIMITS_KEPT 917
 int
 printf_null(const char *format, ...)
 {
@@ -209,7 +211,6 @@ int g_spec_url;
 /* 99 pure fin, 7XX for transport, 9XX for QUIC-TLS */
 int g_test_case;
 int g_server_conn_cnt;
-int g_server_accept_cnt;
 xqc_conn_settings_t g_conn_settings;
 int g_ipv6;
 int g_batch=0;
@@ -1356,6 +1357,22 @@ xqc_server_h3_conn_close_notify(xqc_h3_conn_t *h3_conn, const xqc_cid_t *cid, vo
         fflush(stdout);
     }
 
+    /*
+     * RFC 9000 Section 7.4.1: lower or keep the stream limit for the
+     * connections that resume with the first connection's ticket.
+     */
+    if ((g_test_case == XQC_TEST_CASE_0RTT_LIMITS_LOWERED
+         || g_test_case == XQC_TEST_CASE_0RTT_LIMITS_KEPT)
+        && g_server_conn_cnt == 1)
+    {
+        if (g_test_case == XQC_TEST_CASE_0RTT_LIMITS_LOWERED) {
+            g_conn_settings.max_streams_bidi = 1;
+        }
+        xqc_server_set_conn_settings(ctx.engine, &g_conn_settings);
+        printf("[0rtt-limits]|server_ready|\n");
+        fflush(stdout);
+    }
+
     if (g_mpshell) {
         event_base_loopbreak(eb);
         printf("xqc_server_h3_conn_close_notify\n");
@@ -1384,6 +1401,15 @@ xqc_server_h3_conn_handshake_finished(xqc_h3_conn_t *h3_conn, void *conn_user_da
     {
         printf("[reset-0rtt]|server_advertised:%d|early_data:%d|\n",
                h3_conn->conn->local_settings.reset_stream_at,
+               stats.early_data_flag);
+        fflush(stdout);
+    }
+
+    if (g_test_case == XQC_TEST_CASE_0RTT_LIMITS_LOWERED
+        || g_test_case == XQC_TEST_CASE_0RTT_LIMITS_KEPT)
+    {
+        printf("[0rtt-limits]|max_streams_bidi:%" PRIu64 "|early_data:%d|\n",
+               h3_conn->conn->local_settings.max_streams_bidi,
                stats.early_data_flag);
         fflush(stdout);
     }
@@ -2443,19 +2469,6 @@ xqc_server_accept(xqc_engine_t *engine, xqc_connection_t *conn, const xqc_cid_t 
     printf("-- server_accept user_conn: %p\n", user_conn);
 
     memcpy(&user_conn->cid, cid, sizeof(*cid));
-
-    /*
-     * test 701: reduce max_streams_bidi for the connections after the first
-     * one, to exercise client validation under RFC 9000 Section 7.4.1. The
-     * first connection keeps the limit it was created with. Reduced when it
-     * is accepted, not when it is destroyed: the next client may connect
-     * before this server ends its draining period.
-     */
-    if (g_test_case == 701 && ++g_server_accept_cnt == 1) {
-        g_conn_settings.max_streams_bidi = 1;
-        xqc_server_set_conn_settings(engine, &g_conn_settings);
-        printf("test_701: reduced max_streams_bidi to 1 for next conn\n");
-    }
 
     if (g_test_case == 11) {
         g_test_case = -1;

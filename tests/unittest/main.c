@@ -70,6 +70,7 @@
 #include "xqc_crypto_frame_test.h"
 #include "xqc_send_ctl_test.h"
 #include "xqc_multipath_test.h"
+#include "xqc_path_close_test.h"
 #include "xqc_vn_test.h"
 #include "xqc_frame_type_bit_test.h"
 #include "xqc_flow_ctl_test.h"
@@ -1459,6 +1460,8 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_path_validation_timer_not_extended_by_packet",
                         xqc_test_path_validation_timer_not_extended_by_packet)
+        || !CU_add_test(pSuite, "xqc_test_path_abandon_reply_without_path",
+                        xqc_test_path_abandon_reply_without_path)
         || !CU_add_test(pSuite, "xqc_test_multipath_mark_path_wakes_conn",
                         xqc_test_multipath_mark_path_wakes_conn)
         || !CU_add_test(pSuite,

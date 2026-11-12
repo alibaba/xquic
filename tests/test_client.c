@@ -7375,13 +7375,19 @@ int main(int argc, char *argv[]) {
                         /* a CID of no connection */
                         xqc_cid_t tmp;
                         memset(&tmp, 0, sizeof(tmp));
-                        xqc_h3_request_create(ctx.engine, &tmp, NULL, user_stream);
+                        if (xqc_h3_request_create(ctx.engine, &tmp, NULL,
+                                                  user_stream)
+                            == NULL)
+                        {
+                            free(user_stream);
+                        }
                         continue;
                     }
 
                     user_stream->h3_request = xqc_h3_request_create(ctx.engine, cid, &stream_settings, user_stream);
                     if (user_stream->h3_request == NULL) {
                         printf("xqc_h3_request_create error\n");
+                        free(user_stream);
                         continue;
                     }
 
@@ -7391,6 +7397,7 @@ int main(int argc, char *argv[]) {
                     user_stream->stream = xqc_stream_create(ctx.engine, cid, NULL, user_stream);
                     if (user_stream->stream == NULL) {
                         printf("xqc_stream_create error\n");
+                        free(user_stream);
                         continue;
                     }
                     printf("[qperf]|ts:%"PRIu64"|test_start|\n", xqc_now());

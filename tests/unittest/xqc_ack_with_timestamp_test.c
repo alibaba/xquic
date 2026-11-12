@@ -125,8 +125,9 @@ xqc_test_ack_with_timestamp_no_buf_space()
     xqc_pn_ctl_t *pn_ctl = xqc_get_pn_ctl(conn, path);
 
     ret = xqc_gen_ack_ext_frame(conn, packet_out, now, conn->local_settings.ack_delay_exponent,
-                            &pn_ctl->ctl_recv_record[XQC_PNS_APP_DATA], path->path_send_ctl->ctl_largest_recv_time[XQC_PNS_APP_DATA],
-                            &has_gap, &largest_ack, path->recv_ts_info);
+        &pn_ctl->ctl_recv_record[XQC_PNS_APP_DATA], NULL,
+        path->path_send_ctl->ctl_largest_recv_time[XQC_PNS_APP_DATA], &has_gap,
+        &largest_ack, path->recv_ts_info);
 
     CU_ASSERT(ret == -XQC_ENOBUF);
     xqc_engine_destroy(conn->engine);
@@ -471,9 +472,9 @@ xqc_test_ack_with_timestamp_ring_full(uint64_t npkts)
     int                 has_gap;
     xqc_packet_number_t largest_ack;
     packet_out->po_used_size = 0;
-    ssize_t len
-        = xqc_gen_ack_ext_frame(conn, packet_out, 1000 * npkts, 0, &record,
-                                1000 * npkts, &has_gap, &largest_ack, ts_info);
+    ssize_t len = xqc_gen_ack_ext_frame(conn, packet_out, 1000 * npkts, 0,
+                                        &record, NULL, 1000 * npkts, &has_gap,
+                                        &largest_ack, ts_info);
     CU_ASSERT(len > 0);
     if (len > 0) {
         xqc_packet_in_t packet_in;
@@ -549,8 +550,9 @@ xqc_test_ack_with_timestamp_draft_encoding()
     int                 has_gap;
     xqc_packet_number_t largest_ack;
     packet_out->po_used_size = 0;
-    ssize_t len = xqc_gen_ack_ext_frame(conn, packet_out, 10000, 0, &record,
-                                        10000, &has_gap, &largest_ack, ts_info);
+    ssize_t len
+        = xqc_gen_ack_ext_frame(conn, packet_out, 10000, 0, &record, NULL,
+                                10000, &has_gap, &largest_ack, ts_info);
     CU_ASSERT(len == sizeof(frame));
     CU_ASSERT(len == sizeof(frame)
               && memcmp(packet_out->po_buf, frame, sizeof(frame)) == 0);

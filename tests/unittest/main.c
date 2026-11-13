@@ -1070,6 +1070,8 @@ main(int argc, char *argv[])
                         xqc_test_ack_range_negative_rejected)
         || !CU_add_test(pSuite, "xqc_test_ack_frame_64_bit_ranges",
                         xqc_test_ack_frame_64_bit_ranges)
+        || !CU_add_test(pSuite, "xqc_test_ack_delay_saturates",
+                        xqc_test_ack_delay_saturates)
         /* issue #632: ACK_ECN frame parsing (RFC 9000 19.3) */
         || !CU_add_test(pSuite, "xqc_test_ack_ecn_normal_parse",
                         xqc_test_ack_ecn_normal_parse)

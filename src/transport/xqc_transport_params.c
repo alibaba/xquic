@@ -1275,11 +1275,29 @@ xqc_remembered_tp_parse_decimal(const char *data, size_t data_len,
 xqc_int_t
 xqc_read_transport_params(char *tp_data, size_t tp_data_len, xqc_transport_params_t *params)
 {
-    char *p = tp_data;
-    char *e = p + tp_data_len;
     xqc_bool_t reset_stream_at_seen = XQC_FALSE;
+    xqc_int_t ret = XQC_OK;
     params->reset_stream_at = XQC_FALSE;
-    while (p < e && *p != '\0') {
+    if (tp_data_len == 0) {
+        return XQC_OK;
+    }
+    if (tp_data_len == SIZE_MAX) {
+        return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
+    }
+
+    char *cache = xqc_malloc(tp_data_len + 1);
+    if (cache == NULL) {
+        return -XQC_EMALLOC;
+    }
+    xqc_memcpy(cache, tp_data, tp_data_len);
+    cache[tp_data_len] = '\0';
+
+    char *p = cache;
+    while (*p != '\0') {
+        char *next = strchr(p, '\n');
+        if (next != NULL) {
+            *next++ = '\0';
+        }
         if (*p == ' ') {
             p++;
         }
@@ -1330,19 +1348,15 @@ xqc_read_transport_params(char *tp_data, size_t tp_data_len, xqc_transport_param
                            xqc_lengthof("reset_stream_at=")) == 0)
         {
             p += xqc_lengthof("reset_stream_at=");
-            if (p > e || reset_stream_at_seen) {
-                return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
-            }
-            const char *end = memchr(p, '\n', e - p);
-            if (end == NULL) {
-                end = e;
-            }
+            const char *end = next ? next - 1 : cache + tp_data_len;
             uint64_t value;
-            if (xqc_remembered_tp_parse_decimal(p, end - p, &value)
+            if (reset_stream_at_seen
+                || xqc_remembered_tp_parse_decimal(p, end - p, &value)
                     != XQC_OK
                 || value > 1)
             {
-                return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
+                ret = -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
+                break;
             }
             params->reset_stream_at = value == 1;
             reset_stream_at_seen = XQC_TRUE;
@@ -1354,14 +1368,14 @@ xqc_read_transport_params(char *tp_data, size_t tp_data_len, xqc_transport_param
             params->active_connection_id_limit = strtoul(p, NULL, XQC_DECIMAL);
         }
 
-        p = strchr(p, '\n');
-        if (p == NULL) {
-            return 0;
+        if (next == NULL) {
+            break;
         }
-        p++;
+        p = next;
     }
 
-    return XQC_OK;
+    xqc_free(cache);
+    return ret;
 }
 
 

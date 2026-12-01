@@ -58,6 +58,7 @@
 #include "xqc_ack_with_timestamp_test.h"
 #include "xqc_crypto_frame_test.h"
 #include "xqc_send_ctl_test.h"
+#include "xqc_new_path_test.h"
 #include "xqc_vn_test.h"
 #include "xqc_frame_type_bit_test.h"
 #include "xqc_flow_ctl_test.h"
@@ -859,6 +860,11 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_new_path_mtu_challenge_keeps_payload",
                         xqc_test_new_path_mtu_challenge_keeps_payload)
+        || !CU_add_test(pSuite, "xqc_test_new_path_validated_by_both_ends",
+                        xqc_test_new_path_validated_by_both_ends)
+        || !CU_add_test(pSuite,
+                        "xqc_test_new_path_challenge_resent_unexpanded",
+                        xqc_test_new_path_challenge_resent_unexpanded)
         || !CU_add_test(pSuite,
                         "xqc_test_path_validation_timer_not_extended_by_packet",
                         xqc_test_path_validation_timer_not_extended_by_packet)

@@ -18,6 +18,7 @@
 #include "src/transport/xqc_packet_in.h"
 #include "src/transport/xqc_packet_out.h"
 #include "src/transport/xqc_frame.h"
+#include "src/transport/xqc_frame_parser.h"
 #include "src/congestion_control/xqc_cubic.h"
 
 
@@ -279,6 +280,95 @@ xqc_test_new_path_anti_amplification(void)
     conn->conn_type = XQC_CONN_TYPE_CLIENT;
     CU_ASSERT_TRUE(xqc_test_new_path_allows(path, &po,
                        XQC_FRAME_BIT_PATH_CHALLENGE, 1300, 0));
+
+    xqc_test_path_validation_destroy_path(path);
+    xqc_engine_destroy(conn->engine);
+}
+
+
+/*
+ * a packet of len bytes with frames, expanded to 1200 bytes as when it first
+ * went out: what a PTO probe or a retransmission copies
+ */
+static void
+xqc_test_new_path_expanded(xqc_connection_t *conn, xqc_packet_out_t *po,
+    unsigned char *buf, uint64_t frames, size_t len)
+{
+    xqc_memzero(po, sizeof(*po));
+    po->po_buf = buf;
+    po->po_buf_size = XQC_PACKET_OUT_BUF_CAP;
+    po->po_frame_types = frames;
+    po->po_used_size = len;
+    xqc_gen_padding_frame(conn, po);
+}
+
+
+/*
+ * RFC 9000 Sections 8.2.1 and 8.2.2: a PATH_CHALLENGE or PATH_RESPONSE sent
+ * again on a new path that the server has not validated goes out without the
+ * padding of its first transmission when less than 1200 bytes are left
+ * under the anti-amplification limit, and keeps it when 1200 bytes are.
+ */
+void
+xqc_test_new_path_anti_amplification_resend(void)
+{
+    static const uint64_t frames[] = {
+        XQC_FRAME_BIT_PATH_CHALLENGE,
+        XQC_FRAME_BIT_PATH_RESPONSE,
+    };
+    xqc_connection_t *conn = test_engine_connect();
+    unsigned char buf[XQC_PACKET_OUT_BUF_CAP];
+    xqc_path_ctx_t *path;
+    xqc_send_ctl_t *send_ctl;
+    xqc_packet_out_t po;
+    size_t len = 30, dgram = 30 + XQC_TLS_AEAD_OVERHEAD_MAX_LEN;
+
+    CU_ASSERT_FATAL(conn != NULL);
+    conn->conn_type = XQC_CONN_TYPE_SERVER;
+    conn->enable_multipath = XQC_TRUE;
+    path = xqc_test_path_validation_create_path(conn);
+    CU_ASSERT_FATAL(path != NULL);
+    path->path_state = XQC_PATH_STATE_VALIDATING;
+    send_ctl = path->path_send_ctl;
+
+    /* one expanded datagram received */
+    send_ctl->ctl_bytes_recv = XQC_QUIC_MIN_MSS;
+
+    for (size_t i = 0; i < sizeof(frames) / sizeof(frames[0]); i++) {
+        /* two expanded datagrams and an ACK sent: 1164 bytes left */
+        send_ctl->ctl_bytes_send = 2 * XQC_QUIC_MIN_MSS + 36;
+        path->path_challenge_unpadded = XQC_FALSE;
+        xqc_test_new_path_expanded(conn, &po, buf, frames[i], len);
+        CU_ASSERT_EQUAL(po.po_used_size + XQC_TLS_AEAD_OVERHEAD_MAX_LEN,
+                        XQC_QUIC_MIN_MSS);
+        CU_ASSERT_TRUE(xqc_send_ctl_amplification_allows(send_ctl, &po, 0));
+        CU_ASSERT_EQUAL(po.po_used_size, len);
+        CU_ASSERT_PTR_NULL(po.po_padding);
+        CU_ASSERT_FALSE(po.po_frame_types & XQC_FRAME_BIT_PADDING);
+        CU_ASSERT(po.po_flag & XQC_POF_NO_PATH_PADDING);
+        CU_ASSERT_EQUAL(path->path_challenge_unpadded,
+                        frames[i] == XQC_FRAME_BIT_PATH_CHALLENGE);
+
+        /* 1200 bytes left: it goes out expanded again */
+        send_ctl->ctl_bytes_send = 2 * XQC_QUIC_MIN_MSS;
+        xqc_test_new_path_expanded(conn, &po, buf, frames[i], len);
+        CU_ASSERT_TRUE(xqc_send_ctl_amplification_allows(send_ctl, &po, 0));
+        CU_ASSERT_EQUAL(po.po_used_size + XQC_TLS_AEAD_OVERHEAD_MAX_LEN,
+                        XQC_QUIC_MIN_MSS);
+        CU_ASSERT(po.po_flag & XQC_POF_PATH_MIN_PADDING);
+
+        /*
+         * room for less than the unexpanded datagram: it waits, and is
+         * expanded once 1200 bytes are left
+         */
+        send_ctl->ctl_bytes_send = 3 * XQC_QUIC_MIN_MSS - dgram + 1;
+        xqc_test_new_path_expanded(conn, &po, buf, frames[i], len);
+        CU_ASSERT_FALSE(xqc_send_ctl_amplification_allows(send_ctl, &po, 0));
+        send_ctl->ctl_bytes_recv = 2 * XQC_QUIC_MIN_MSS;
+        CU_ASSERT_TRUE(xqc_send_ctl_amplification_allows(send_ctl, &po, 0));
+        CU_ASSERT(po.po_flag & XQC_POF_PATH_MIN_PADDING);
+        send_ctl->ctl_bytes_recv = XQC_QUIC_MIN_MSS;
+    }
 
     xqc_test_path_validation_destroy_path(path);
     xqc_engine_destroy(conn->engine);

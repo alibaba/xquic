@@ -296,7 +296,8 @@ xqc_anti_amplification_budget(uint64_t recv_bytes, uint64_t sent_bytes,
  * whether packet_out may be sent on its path now under the anti-amplification
  * limit, after the datagrams of pending bytes prepared before it. On a new
  * path that a server has not validated, it also decides whether a
- * PATH_CHALLENGE or PATH_RESPONSE datagram is expanded to 1200 bytes.
+ * PATH_CHALLENGE or PATH_RESPONSE datagram is expanded to 1200 bytes, and
+ * takes the padding out of one sent again that is not.
  */
 xqc_bool_t xqc_send_ctl_amplification_allows(xqc_send_ctl_t *send_ctl,
     xqc_packet_out_t *packet_out, size_t pending);

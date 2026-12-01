@@ -124,7 +124,8 @@ xqc_conn_settings_t internal_default_conn_settings = {
     .disable_pn_skipping               = 0,
     
     .specify_client_scid        = 0,
-    .specify_client_dcid        = 0
+    .specify_client_dcid        = 0,
+    .max_buffered_stream_frames = XQC_DEFAULT_CONN_STREAM_FRAME_BUFFERED_COUNT
 };
 
 
@@ -396,6 +397,12 @@ xqc_server_set_conn_settings(xqc_engine_t *engine, const xqc_conn_settings_t *se
         engine->default_conn_settings.max_blocked_buf_per_conn = settings->max_blocked_buf_per_conn;
     } else {
         engine->default_conn_settings.max_blocked_buf_per_conn = XQC_H3_CONN_MAX_BLOCKED_BUF_SIZE_DEFAULT;
+    }
+
+    if (settings->max_buffered_stream_frames > 0) {
+        engine->default_conn_settings.max_buffered_stream_frames = settings->max_buffered_stream_frames;
+    } else {
+        engine->default_conn_settings.max_buffered_stream_frames = XQC_DEFAULT_CONN_STREAM_FRAME_BUFFERED_COUNT;
     }
 }
 
@@ -766,6 +773,10 @@ xqc_conn_create(xqc_engine_t *engine, xqc_cid_t *dcid, xqc_cid_t *scid,
         xc->conn_settings.max_ack_delay = XQC_DEFAULT_MAX_ACK_DELAY;
     }
     xc->conn_settings.max_ack_delay = xqc_min(xc->conn_settings.max_ack_delay, XQC_DEFAULT_MAX_ACK_DELAY);
+
+    if (xc->conn_settings.max_buffered_stream_frames == 0) {
+        xc->conn_settings.max_buffered_stream_frames = engine->default_conn_settings.max_buffered_stream_frames;
+    }
 
     if (xc->conn_settings.datagram_redundant_probe) {
         xc->conn_settings.datagram_redundant_probe = xqc_max(xc->conn_settings.datagram_redundant_probe,                    

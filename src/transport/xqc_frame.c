@@ -130,10 +130,29 @@ xqc_insert_stream_frame(xqc_connection_t *conn, xqc_stream_t *stream, xqc_stream
 
     /* CWE-770 mitigation: reject if buffered frame count exceeds cap (RFC 9000 §21.7) */
     if (stream->stream_data_in.buffered_frame_count >= XQC_MAX_STREAM_FRAME_BUFFERED_COUNT) {
-        xqc_log(conn->log, XQC_LOG_WARN,
+        xqc_log(conn->log, XQC_LOG_ERROR,
                 "|stream frame buffered count exceed|stream_id:%ui|count:%ui|limit:%d|",
                 stream->stream_id, stream->stream_data_in.buffered_frame_count,
                 XQC_MAX_STREAM_FRAME_BUFFERED_COUNT);
+        return -XQC_ELIMIT;
+    }
+
+    /*
+     * CWE-770 mitigation: aggregate cap of buffered STREAM frame nodes across
+     * all application streams of this connection (RFC 9000 §21.7). Each
+     * buffered node costs much more memory than its payload, so sparse
+     * fragments can amplify memory usage far beyond the flow-control credit
+     * they consume; flow control alone cannot bound this.
+     */
+    if (conn->buffered_stream_frame_count >= conn->conn_settings.max_buffered_stream_frames) {
+        xqc_log(conn->log, XQC_LOG_ERROR,
+                "|conn buffered stream frame count exceed|stream_id:%ui|count:%ui|limit:%ud|",
+                stream->stream_id, conn->buffered_stream_frame_count,
+                conn->conn_settings.max_buffered_stream_frames);
+        /* RFC 9000 §11/§22.1: the frame itself is well-formed, so
+         * FRAME_ENCODING_ERROR does not apply; fall back to the generic
+         * INTERNAL_ERROR as permitted by Section 11 */
+        XQC_CONN_ERR(conn, TRA_INTERNAL_ERROR);
         return -XQC_ELIMIT;
     }
 
@@ -208,8 +227,9 @@ xqc_insert_stream_frame(xqc_connection_t *conn, xqc_stream_t *stream, xqc_stream
         }
     }
 
-    /* update buffered resource counter */
+    /* update buffered resource counters (per-stream and per-connection) */
     stream->stream_data_in.buffered_frame_count++;
+    conn->buffered_stream_frame_count++;
 
     return XQC_OK;
 }
@@ -1585,7 +1605,7 @@ xqc_process_reset_stream_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_i
         conn->conn_flow_ctl.fc_data_recved += (int64_t)final_size - (int64_t)stream->stream_max_recv_offset;
         conn->conn_flow_ctl.fc_data_read += (int64_t)final_size - (int64_t)stream->stream_data_in.next_read_offset;
         xqc_destroy_frame_list(&stream->stream_data_in.frames_tailq);
-        stream->stream_data_in.buffered_frame_count = 0;
+        xqc_release_buffered_frames_budget(conn, stream);
         xqc_stream_ready_to_read(stream);
     }
 

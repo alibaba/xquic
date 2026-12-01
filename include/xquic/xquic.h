@@ -1591,6 +1591,15 @@ typedef struct xqc_conn_settings_s {
 
     /* draft-ietf-quic-reliable-stream-reset-09 Section 3; default off. */
     xqc_bool_t                  enable_reset_stream_at;
+
+    /**
+     * Aggregate cap of buffered out-of-order STREAM frame nodes across all
+     * application streams of a connection (RFC 9000 Section 21.7). Each
+     * buffered node costs more memory than its payload, so flow-control
+     * credit alone cannot bound this resource. Default: 0 (use internal
+     * default: 65536).
+     */
+    uint64_t                    max_buffered_stream_frames;
 } xqc_conn_settings_t;
 
 

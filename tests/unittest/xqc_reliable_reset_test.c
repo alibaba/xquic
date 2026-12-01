@@ -303,15 +303,23 @@ xqc_test_reliable_reset_transport_params(void)
     const char records[] = "max_ack_delay=20\n"
                            " max_ack_delay=25\n"
                            "max_ack_delay_extra=invalid\n"
-                           "unknown record\n"
+                           "initial_max_streams_uni=1152921504606846976\n"
+                           "initial_max_streams_bidi=1152921504606846976\n"
+                           "active_connection_id_limit=2\n"
                            "initial_max_data=4611686018427387903";
     char bounded[sizeof(records) - 1];
     xqc_memcpy(bounded, records, sizeof(bounded));
     CU_ASSERT(xqc_read_transport_params(bounded, sizeof(bounded), &decoded)
         == XQC_OK);
     CU_ASSERT(decoded.max_ack_delay == 25);
+    CU_ASSERT(decoded.initial_max_streams_uni == XQC_MAX_STREAMS);
+    CU_ASSERT(decoded.initial_max_streams_bidi == XQC_MAX_STREAMS);
     CU_ASSERT(decoded.initial_max_data == XQC_VINT_MAX);
     CU_ASSERT(memcmp(bounded, records, sizeof(bounded)) == 0);
+
+    char short_key[] = {'m', 'a', 'x', '_'};
+    CU_ASSERT(xqc_read_transport_params(short_key, sizeof(short_key), &decoded)
+        == -XQC_TLS_MALFORMED_TRANSPORT_PARAM);
 
     char terminated[] = "reset_stream_at=1";
     CU_ASSERT(xqc_read_transport_params(terminated, sizeof(terminated),
@@ -327,9 +335,13 @@ xqc_test_reliable_reset_transport_params(void)
         sizeof(embedded_nul) - 1, &decoded)
         == -XQC_TLS_MALFORMED_TRANSPORT_PARAM);
 
-    char invalid_decimal[][40] = {
-        "max_ack_delay=25x", "max_ack_delay=",
+    char invalid_decimal[][48] = {
+        "max_ack_delay=25x\ninitial_max_data=100", "max_ack_delay=",
         "initial_max_data=4611686018427387904",
+        "initial_max_streams_uni=25x",
+        "initial_max_streams_uni=1152921504606846977",
+        "initial_max_streams_bidi=1152921504606846977",
+        "max_ack_delay=16384", "active_connection_id_limit=1",
     };
     for (size_t i = 0;
          i < sizeof(invalid_decimal) / sizeof(invalid_decimal[0]); i++)
@@ -338,6 +350,23 @@ xqc_test_reliable_reset_transport_params(void)
             strlen(invalid_decimal[i]), &decoded)
             == -XQC_TLS_MALFORMED_TRANSPORT_PARAM);
     }
+
+    xqc_engine_t *engine = test_create_engine();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(engine);
+    xqc_conn_settings_t settings = { .proto_version = XQC_VERSION_V1 };
+    char cached_streams[] = "initial_max_streams_uni=25x";
+    xqc_conn_ssl_config_t ssl = {
+        .transport_parameter_data_len = sizeof(cached_streams) - 1,
+    };
+    CU_ASSERT_PTR_NULL(xqc_connect(engine, &settings, NULL, 0, "", 0,
+        &ssl, NULL, 0, "transport", NULL));
+    ssl.transport_parameter_data = cached_streams;
+    CU_ASSERT_PTR_NULL(xqc_connect(engine, &settings, NULL, 0, "", 0,
+        &ssl, NULL, 0, "transport", NULL));
+    ssl.transport_parameter_data_len--; /* Now the declared value is 25. */
+    CU_ASSERT_PTR_NOT_NULL(xqc_connect(engine, &settings, NULL, 0, "", 0,
+        &ssl, NULL, 0, "transport", NULL));
+    xqc_engine_destroy(engine);
 }
 
 void

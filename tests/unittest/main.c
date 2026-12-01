@@ -1468,6 +1468,8 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_new_path_challenge_resent_unexpanded",
                         xqc_test_new_path_challenge_resent_unexpanded)
+        || !CU_add_test(pSuite, "xqc_test_new_path_burst_within_limit",
+                        xqc_test_new_path_burst_within_limit)
         || !CU_add_test(pSuite,
                         "xqc_test_path_validation_timer_not_extended_by_packet",
                         xqc_test_path_validation_timer_not_extended_by_packet)

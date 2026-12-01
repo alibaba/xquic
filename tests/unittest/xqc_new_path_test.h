@@ -1,0 +1,11 @@
+/**
+ * @copyright Copyright (c) 2022, Alibaba Group Holding Limited
+ */
+
+#ifndef XQC_NEW_PATH_TEST_H
+#define XQC_NEW_PATH_TEST_H
+
+void xqc_test_new_path_validated_by_both_ends(void);
+void xqc_test_new_path_challenge_resent_unexpanded(void);
+
+#endif /* XQC_NEW_PATH_TEST_H */

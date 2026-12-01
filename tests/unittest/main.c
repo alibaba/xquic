@@ -911,6 +911,10 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite, "xqc_test_engine_packet_process", xqc_test_engine_packet_process)
         || !CU_add_test(pSuite, "xqc_test_stream_frame", xqc_test_stream_frame)
                 || !CU_add_test(pSuite, "xqc_test_stream_frame_buffered_limit", xqc_test_stream_frame_buffered_limit)
+                || !CU_add_test(pSuite, "xqc_test_conn_buffered_frame_count", xqc_test_conn_buffered_frame_count)
+                || !CU_add_test(pSuite, "xqc_test_conn_buffered_frame_limit", xqc_test_conn_buffered_frame_limit)
+                || !CU_add_test(pSuite, "xqc_test_conn_buffered_frame_reset_release", xqc_test_conn_buffered_frame_reset_release)
+                || !CU_add_test(pSuite, "xqc_test_conn_buffered_frame_config", xqc_test_conn_buffered_frame_config)
         || !CU_add_test(pSuite,
                         "xqc_test_stop_sending_drops_queued_stream_packets",
                         xqc_test_stop_sending_drops_queued_stream_packets)

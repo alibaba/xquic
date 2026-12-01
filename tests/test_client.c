@@ -77,6 +77,10 @@ printf_null(const char *format, ...)
 #define XQC_MAX_LOG_LEN 2048
 
 #define XQC_TEST_CASE_MP_FROZEN_UNNEGOTIATED 1302
+/* XQ-02: sparse STREAM frame aggregation cases (transport.stream) */
+#define XQC_TEST_CASE_CONN_STREAM_FRAME_FLOOD   737
+#define XQC_TEST_CASE_CONN_STREAM_FRAME_SPARSE  738
+#define XQC_TEST_CASE_CONN_STREAM_FRAME_RELEASE 727
 #define XQC_TEST_CASE_H3_RESERVED_UNI_STREAM 1000
 #define XQC_TEST_CASE_H3_CLIENT_PUSH_STREAM 1001
 #define XQC_TEST_CASE_H3_RESERVED_REQUEST_FRAME 1002
@@ -2486,6 +2490,121 @@ xqc_client_send_wrong_direction_frame(xqc_connection_t *conn)
 }
 
 
+/*
+ * XQ-02: sparse 1-byte STREAM frames at odd offsets force the receiver to
+ * buffer one list node per frame while consuming almost no flow-control
+ * credit (CWE-770, RFC 9000 Section 21.7). Case 737 overflows the receiver's
+ * aggregate per-connection buffered-frame budget and expects the connection
+ * to be closed; case 738 stays well below the budget and expects normal
+ * operation. The frames name raw client bidirectional stream IDs past the
+ * ones the H3 layer opens, so the application protocol never sees them.
+ */
+static void
+xqc_client_send_sparse_stream_frames(xqc_connection_t *conn)
+{
+    const unsigned char payload[1] = {'x'};
+    xqc_packet_out_t *packet_out = NULL;
+    int n_stream, n_frame;
+    long sent = 0;
+
+    if (g_test_case == XQC_TEST_CASE_CONN_STREAM_FRAME_FLOOD) {
+        n_stream = 9;
+        n_frame = 8000;
+    } else if (g_test_case == XQC_TEST_CASE_CONN_STREAM_FRAME_RELEASE) {
+        /* three rounds of 2000 frames, each round terminated by RESET_STREAM;
+         * with a server budget below the cumulative total but above one round,
+         * the connection survives only if RESET_STREAM returns the budget */
+        n_stream = 3;
+        n_frame = 2000;
+    } else {
+        n_stream = 1;
+        n_frame = 2000;
+    }
+
+    for (int s = 0; s < n_stream; s++) {
+        xqc_stream_id_t stream_id = 256 + s * 4;
+        for (int f = 0; f < n_frame; f++) {
+            size_t written = 0;
+            ssize_t ret;
+
+            if (packet_out == NULL) {
+                packet_out = xqc_write_new_packet(conn, XQC_PTYPE_SHORT_HEADER);
+                if (packet_out == NULL) {
+                    printf("test case %d, sparse frame new packet error, sent:%ld\n",
+                           g_test_case, sent);
+                    return;
+                }
+            }
+
+            /* a sparse frame needs at most 8 bytes; keep the full packet
+             * queued and continue with a fresh one */
+            if (xqc_get_po_remained_size(packet_out) < 16) {
+                packet_out = NULL;
+                f--;
+                continue;
+            }
+
+            ret = xqc_gen_stream_frame(packet_out, stream_id,
+                                       2 * (uint64_t)f + 1, 0,
+                                       payload, sizeof(payload), &written);
+            if (ret == -XQC_ELIMIT) {
+                /* per-packet stream frame index full: start a fresh packet */
+                packet_out = NULL;
+                f--;
+                continue;
+            }
+            if (ret < 0) {
+                printf("test case %d, sparse frame generation error:%zd, sent:%ld\n",
+                       g_test_case, ret, sent);
+                xqc_maybe_recycle_packet_out(packet_out, conn);
+                return;
+            }
+
+            packet_out->po_used_size += ret;
+            sent++;
+        }
+
+        /* release variant: close each round's stream so the server frees its
+         * buffered frames and returns the connection-level budget */
+        if (g_test_case == XQC_TEST_CASE_CONN_STREAM_FRAME_RELEASE) {
+            ssize_t ret;
+
+            if (packet_out == NULL) {
+                packet_out = xqc_write_new_packet(conn, XQC_PTYPE_SHORT_HEADER);
+                if (packet_out == NULL) {
+                    printf("test case %d, reset frame new packet error, sent:%ld\n",
+                           g_test_case, sent);
+                    return;
+                }
+            }
+
+            ret = xqc_gen_reset_stream_frame(packet_out, stream_id, 42,
+                                             2 * (uint64_t)n_frame);
+            if (ret == -XQC_ELIMIT) {
+                packet_out = xqc_write_new_packet(conn, XQC_PTYPE_SHORT_HEADER);
+                if (packet_out == NULL) {
+                    printf("test case %d, reset frame new packet error, sent:%ld\n",
+                           g_test_case, sent);
+                    return;
+                }
+                ret = xqc_gen_reset_stream_frame(packet_out, stream_id, 42,
+                                                 2 * (uint64_t)n_frame);
+            }
+            if (ret < 0) {
+                printf("test case %d, reset frame generation error:%zd, sent:%ld\n",
+                       g_test_case, ret, sent);
+                xqc_maybe_recycle_packet_out(packet_out, conn);
+                return;
+            }
+            packet_out->po_used_size += ret;
+            packet_out = NULL;
+        }
+    }
+
+    printf("test case %d, sparse stream frames sent:%ld\n", g_test_case, sent);
+}
+
+
 static xqc_int_t
 xqc_client_reset_test_read(xqc_stream_t *stream, void *user_data)
 {
@@ -3016,6 +3135,17 @@ xqc_client_h3_conn_handshake_finished(xqc_h3_conn_t *h3_conn, void *user_data)
     /* issues #565/#566/#567: wrong direction frame, 1-RTT is available here */
     if (g_test_case >= 705 && g_test_case <= 708) {
         xqc_client_send_wrong_direction_frame(h3_conn->conn);
+    }
+
+    /* XQ-02: sparse STREAM frames, flood exceeds the aggregate budget while
+     * the bounded variant must not disturb normal traffic; the release variant
+     * exercises the budget-return paths via RESET_STREAM between rounds */
+    if (g_test_case == XQC_TEST_CASE_CONN_STREAM_FRAME_FLOOD
+        || g_test_case == XQC_TEST_CASE_CONN_STREAM_FRAME_SPARSE
+        || g_test_case == XQC_TEST_CASE_CONN_STREAM_FRAME_RELEASE)
+    {
+        xqc_client_send_sparse_stream_frames(h3_conn->conn);
+        xqc_conn_continue_send(p_ctx->engine, &user_conn->cid);
     }
 
     if (g_test_case == 718 || g_test_case == 719) {

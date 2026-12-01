@@ -364,3 +364,193 @@ xqc_test_stop_sending_spares_other_streams()
 
     xqc_engine_destroy(conn->engine);
 }
+
+
+/* Allocate a 1-byte STREAM frame at the given offset. */
+static xqc_stream_frame_t *
+xqc_test_alloc_byte_frame(uint64_t offset)
+{
+    xqc_stream_frame_t *frame = xqc_malloc(sizeof(xqc_stream_frame_t));
+    memset(frame, 0, sizeof(*frame));
+    frame->data_length = 1;
+    frame->data_offset = offset;
+    frame->data = xqc_malloc(1);
+    frame->data[0] = 'x';
+    return frame;
+}
+
+static void
+xqc_test_free_byte_frame(xqc_stream_frame_t *frame)
+{
+    xqc_free(frame->data);
+    xqc_free(frame);
+}
+
+
+/**
+ * Connection-level buffered frame counter: tracks inserts, duplicates,
+ * read-side consumption and stream destruction (XQ-02, RFC 9000 §21.7).
+ */
+void
+xqc_test_conn_buffered_frame_count()
+{
+    xqc_int_t ret;
+    unsigned char fin;
+    char recv_buf[4];
+
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+
+    xqc_stream_t *stream = xqc_stream_create_with_direction(conn, XQC_STREAM_BIDI, NULL);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+
+    /* default budget comes from the settings fallback chain */
+    CU_ASSERT(conn->conn_settings.max_buffered_stream_frames
+              == XQC_DEFAULT_CONN_STREAM_FRAME_BUFFERED_COUNT);
+    CU_ASSERT(conn->buffered_stream_frame_count == 0);
+
+    /* out-of-order inserts stay buffered and count against the connection */
+    CU_ASSERT(xqc_insert_stream_frame(conn, stream, xqc_test_alloc_byte_frame(10)) == XQC_OK);
+    CU_ASSERT(xqc_insert_stream_frame(conn, stream, xqc_test_alloc_byte_frame(20)) == XQC_OK);
+    CU_ASSERT(stream->stream_data_in.buffered_frame_count == 2);
+    CU_ASSERT(conn->buffered_stream_frame_count == 2);
+
+    /* a duplicate neither inserts nor counts */
+    xqc_stream_frame_t *dup = xqc_test_alloc_byte_frame(10);
+    ret = xqc_insert_stream_frame(conn, stream, dup);
+    CU_ASSERT(ret == -XQC_EDUP_FRAME);
+    CU_ASSERT(conn->buffered_stream_frame_count == 2);
+    xqc_test_free_byte_frame(dup);
+
+    /* reading releases budget once frames become contiguous */
+    CU_ASSERT(xqc_insert_stream_frame(conn, stream, xqc_test_alloc_byte_frame(0)) == XQC_OK);
+    CU_ASSERT(conn->buffered_stream_frame_count == 3);
+    ret = xqc_stream_recv(stream, recv_buf, sizeof(recv_buf), &fin);
+    CU_ASSERT(ret == 1);
+    CU_ASSERT(stream->stream_data_in.buffered_frame_count == 2);
+    CU_ASSERT(conn->buffered_stream_frame_count == 2);
+
+    /* destroying the stream returns the remaining budget */
+    xqc_destroy_stream(stream);
+    CU_ASSERT(conn->buffered_stream_frame_count == 0);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+
+/**
+ * Connection-level cap: buffered fragments across streams are rejected once
+ * the aggregate budget is exhausted; released budget is usable again
+ * (XQ-02, CWE-770).
+ */
+void
+xqc_test_conn_buffered_frame_limit()
+{
+    unsigned char fin;
+    char recv_buf[4];
+
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+
+    xqc_stream_t *s1 = xqc_stream_create_with_direction(conn, XQC_STREAM_BIDI, NULL);
+    xqc_stream_t *s2 = xqc_stream_create_with_direction(conn, XQC_STREAM_BIDI, NULL);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(s1);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(s2);
+
+    /* shrink the budget to keep the test small */
+    conn->conn_settings.max_buffered_stream_frames = 2;
+
+    /* the per-stream cap is untouched, aggregation is connection-wide */
+    CU_ASSERT(xqc_insert_stream_frame(conn, s1, xqc_test_alloc_byte_frame(1)) == XQC_OK);
+    CU_ASSERT(xqc_insert_stream_frame(conn, s2, xqc_test_alloc_byte_frame(1)) == XQC_OK);
+    CU_ASSERT(conn->buffered_stream_frame_count == 2);
+
+    xqc_stream_frame_t *f = xqc_test_alloc_byte_frame(3);
+    CU_ASSERT(xqc_insert_stream_frame(conn, s1, f) == -XQC_ELIMIT);
+    CU_ASSERT(xqc_insert_stream_frame(conn, s2, f) == -XQC_ELIMIT);
+    CU_ASSERT(conn->buffered_stream_frame_count == 2);
+    xqc_test_free_byte_frame(f);
+
+    /* destroying a stream returns its share of the budget */
+    xqc_destroy_stream(s2);
+    CU_ASSERT(conn->buffered_stream_frame_count == 1);
+
+    CU_ASSERT(xqc_insert_stream_frame(conn, s1, xqc_test_alloc_byte_frame(0)) == XQC_OK);
+    CU_ASSERT(conn->buffered_stream_frame_count == 2);
+
+    /* reading contiguous data frees the budget again */
+    CU_ASSERT(xqc_stream_recv(s1, recv_buf, sizeof(recv_buf), &fin) == 2);
+    CU_ASSERT(conn->buffered_stream_frame_count == 0);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+
+/**
+ * A completed stream reset must return the stream's buffered frames to the
+ * connection budget (XQ-02).
+ */
+void
+xqc_test_conn_buffered_frame_reset_release()
+{
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+
+    xqc_stream_t *s1 = xqc_stream_create_with_direction(conn, XQC_STREAM_BIDI, NULL);
+    xqc_stream_t *s2 = xqc_stream_create_with_direction(conn, XQC_STREAM_BIDI, NULL);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(s1);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(s2);
+
+    CU_ASSERT(xqc_insert_stream_frame(conn, s1, xqc_test_alloc_byte_frame(1)) == XQC_OK);
+    CU_ASSERT(xqc_insert_stream_frame(conn, s1, xqc_test_alloc_byte_frame(3)) == XQC_OK);
+    CU_ASSERT(xqc_insert_stream_frame(conn, s2, xqc_test_alloc_byte_frame(1)) == XQC_OK);
+    CU_ASSERT(conn->buffered_stream_frame_count == 3);
+
+    xqc_stream_complete_recv_reset(s1, 0, 4, XQC_FALSE);
+    CU_ASSERT(s1->stream_data_in.buffered_frame_count == 0);
+    CU_ASSERT(conn->buffered_stream_frame_count == 1);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+
+/**
+ * max_buffered_stream_frames propagates: an explicit value is honoured,
+ * zero falls back to the internal default (XQ-02).
+ */
+void
+xqc_test_conn_buffered_frame_config()
+{
+    xqc_engine_t *engine = test_create_engine();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(engine);
+
+    xqc_conn_settings_t conn_settings;
+    memset(&conn_settings, 0, sizeof(xqc_conn_settings_t));
+    conn_settings.proto_version = XQC_VERSION_V1;
+    conn_settings.max_buffered_stream_frames = 7;
+
+    xqc_conn_ssl_config_t conn_ssl_config;
+    memset(&conn_ssl_config, 0, sizeof(conn_ssl_config));
+
+    const xqc_cid_t *cid = xqc_connect(engine, &conn_settings, NULL, 0, "", 0,
+                                       &conn_ssl_config, NULL, 0, "transport", NULL);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(cid);
+    xqc_connection_t *conn = xqc_engine_conns_hash_find(engine, cid, 's');
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    CU_ASSERT(conn->conn_settings.max_buffered_stream_frames == 7);
+    xqc_engine_destroy(engine);
+
+    /* zero means: take the default budget */
+    engine = test_create_engine();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(engine);
+    memset(&conn_settings, 0, sizeof(xqc_conn_settings_t));
+    conn_settings.proto_version = XQC_VERSION_V1;
+    cid = xqc_connect(engine, &conn_settings, NULL, 0, "", 0,
+                      &conn_ssl_config, NULL, 0, "transport", NULL);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(cid);
+    conn = xqc_engine_conns_hash_find(engine, cid, 's');
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    CU_ASSERT(conn->conn_settings.max_buffered_stream_frames
+              == XQC_DEFAULT_CONN_STREAM_FRAME_BUFFERED_COUNT);
+    xqc_engine_destroy(engine);
+}

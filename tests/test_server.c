@@ -3346,6 +3346,13 @@ int main(int argc, char *argv[]) {
         return -1;
     }
 
+    /* XQ-02 case 727: budget below the cumulative 3x2000 sparse frames but
+     * above two fully in-flight rounds, delivered via
+     * xqc_server_set_conn_settings; the connection survives only if
+     * RESET_STREAM returns the per-stream budget */
+    if (g_test_case == 727) {
+        conn_settings.max_buffered_stream_frames = 5000;
+    }
     g_conn_settings = conn_settings;
     xqc_server_set_conn_settings(ctx.engine, &conn_settings);
 

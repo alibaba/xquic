@@ -967,6 +967,121 @@ case_reliable_reset_zero_close()
     case_transport_stream_reliable_reset 746 reliable_reset_zero_close 0
 }
 
+# XQ-02 (CWE-770, RFC 9000 Section 21.7): sparse 1-byte STREAM frames at odd
+# offsets make the receiver buffer one list node per frame while consuming
+# almost no flow-control credit. The client floods 9 streams x 8000 sparse
+# frames (72000 nodes > the 65536 aggregate budget; each stream stays under
+# the per-stream cap of 8192), so the server must reject once the connection
+# budget is exhausted and close the connection with INTERNAL_ERROR (1).
+case_transport_stream_sparse_stream_frame_flood()
+{
+case_test_stop_server
+clear_log
+rm -f test_session xqc_token tp_localhost
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+sleep 1
+echo -e "sparse_stream_frame_flood ...\c"
+${CLIENT_BIN} -s 1024 -l d -t 10 -E -x 737 >> clog
+sleep 1
+server_rejected=`grep "|conn buffered stream frame count exceed|" slog`
+client_close_code=`grep -E "xqc_parse_conn_close_frame\\|type:18\\|err_code:1\\|" clog`
+if [ -z "$server_rejected" ]; then
+    case_test_wait_for_log slog '|conn buffered stream frame count exceed|' 50 0.2
+    server_rejected=`grep "|conn buffered stream frame count exceed|" slog`
+fi
+if [ -z "$client_close_code" ]; then
+    case_test_wait_for_log clog 'xqc_parse_conn_close_frame' 50 0.2
+    client_close_code=`grep -E "xqc_parse_conn_close_frame\\|type:18\\|err_code:1\\|" clog`
+fi
+if [ -n "$server_rejected" ] && [ -n "$client_close_code" ]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "sparse_stream_frame_flood" "pass"
+else
+    echo ">>>>>>>> pass:0"
+    echo "server_rejected:${server_rejected}"
+    echo "client_close_code:${client_close_code}"
+    grep "sparse stream frames sent" clog
+    case_print_result "sparse_stream_frame_flood" "fail"
+fi
+
+}
+
+# Paired happy path of sparse_stream_frame_flood: 2000 sparse frames on one
+# stream stay well below the aggregate budget, must not be rejected, and the
+# normal H3 requests must still complete without a connection close.
+case_transport_stream_sparse_stream_frame_bounded()
+{
+case_test_stop_server
+clear_log
+rm -f test_session xqc_token tp_localhost
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+sleep 1
+echo -e "sparse_stream_frame_bounded ...\c"
+${CLIENT_BIN} -s 1024 -l d -t 3 -E -x 738 >> clog
+sleep 1
+client_std_res=`grep ">>>>>>>> pass:1" clog`
+client_sent=`grep "sparse stream frames sent:2000" clog`
+server_rejected=`grep "|conn buffered stream frame count exceed|" slog`
+client_close_code=`grep -E "xqc_parse_conn_close_frame\\|type:18\\|err_code:1\\|" clog`
+if [ -n "$client_std_res" ] && [ -n "$client_sent" ] \
+    && [ -z "$server_rejected" ] && [ -z "$client_close_code" ]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "sparse_stream_frame_bounded" "pass"
+else
+    echo ">>>>>>>> pass:0"
+    echo "client_std_res:${client_std_res}"
+    echo "client_sent:${client_sent}"
+    echo "server_rejected:${server_rejected}"
+    echo "client_close_code:${client_close_code}"
+    case_print_result "sparse_stream_frame_bounded" "fail"
+fi
+
+}
+
+# XQ-02 budget-release path: three rounds of 2000 sparse frames, each round
+# closed by RESET_STREAM, against a server budget of 5000 delivered through
+# xqc_server_set_conn_settings (case 727). The budget stays below the
+# cumulative 6000 frames, so a broken release path still trips the cap in the
+# third round, while leaving room for one fully delayed/lost RESET round
+# (2 rounds in flight = 4000 < 5000). Asserts the server actually parsed all
+# three RESET_STREAM frames and that no budget-exceed close ever fires.
+case_transport_stream_sparse_stream_frame_release()
+{
+case_test_stop_server
+clear_log
+rm -f test_session xqc_token tp_localhost
+case_test_start_server ${SERVER_BIN} -l d -e -x 727 > /dev/null
+sleep 1
+echo -e "sparse_stream_frame_release ...\c"
+${CLIENT_BIN} -s 1024 -l d -t 3 -E -x 727 >> clog
+sleep 1
+client_std_res=`grep ">>>>>>>> pass:1" clog`
+client_sent=`grep "sparse stream frames sent:6000" clog`
+server_reset_256=`grep "xqc_parse_reset_stream_frame|type:3|stream_id:256|" slog`
+server_reset_260=`grep "xqc_parse_reset_stream_frame|type:3|stream_id:260|" slog`
+server_reset_264=`grep "xqc_parse_reset_stream_frame|type:3|stream_id:264|" slog`
+server_rejected=`grep "|conn buffered stream frame count exceed|" slog`
+client_close_code=`grep -E "xqc_parse_conn_close_frame\\|type:18\\|err_code:[1-9][0-9]*\\|" clog`
+if [ -n "$client_std_res" ] && [ -n "$client_sent" ] \
+    && [ -n "$server_reset_256" ] && [ -n "$server_reset_260" ] \
+    && [ -n "$server_reset_264" ] \
+    && [ -z "$server_rejected" ] && [ -z "$client_close_code" ]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "sparse_stream_frame_release" "pass"
+else
+    echo ">>>>>>>> pass:0"
+    echo "client_std_res:${client_std_res}"
+    echo "client_sent:${client_sent}"
+    echo "server_reset_256:${server_reset_256}"
+    echo "server_reset_260:${server_reset_260}"
+    echo "server_reset_264:${server_reset_264}"
+    echo "server_rejected:${server_rejected}"
+    echo "client_close_code:${client_close_code}"
+    case_print_result "sparse_stream_frame_release" "fail"
+fi
+
+}
+
 
 case_test_case "server_inited_stream" --id native --mode self-reporting --run case_transport_stream_server_inited_stream
 case_test_case "stream_send_pure_fin" --id native --mode self-reporting --run case_transport_stream_stream_send_pure_fin
@@ -1014,6 +1129,9 @@ case_test_case "close_recv_only_stream" --id 725 \
     --mode self-reporting --run case_transport_stream_close_recv_only_stream
 case_test_case "close_after_data_recvd" --id 726 \
     --mode self-reporting --run case_transport_stream_close_after_data_recvd
+case_test_case "sparse_stream_frame_flood" --id 737 --mode self-reporting --run case_transport_stream_sparse_stream_frame_flood
+case_test_case "sparse_stream_frame_bounded" --id 738 --mode self-reporting --run case_transport_stream_sparse_stream_frame_bounded
+case_test_case "sparse_stream_frame_release" --id 727 --mode self-reporting --run case_transport_stream_sparse_stream_frame_release
 
 case_test_case "reliable_reset_prefix" --id 739 --mode self-reporting --run case_reliable_reset_prefix
 case_test_case "reliable_reset_invalid_size" --id 740 --mode self-reporting --run case_reliable_reset_invalid_size

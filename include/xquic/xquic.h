@@ -1555,6 +1555,10 @@ typedef struct xqc_conn_settings_s {
      */
     xqc_fec_level_e             fec_level;
     uint64_t                    extended_ack_features;
+    /**
+     * Max receive timestamps per ACK_EXTENDED frame. Values above 63 are
+     * clamped to 63, the capacity limit of the receive timestamp report.
+     */
     uint64_t                    max_receive_timestamps_per_ack;
     uint64_t                    receive_timestamps_exponent;
 

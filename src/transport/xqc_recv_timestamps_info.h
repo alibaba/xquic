@@ -6,6 +6,14 @@
 #define XQC_RECV_TIMESTAMPS_INFO_MAX_LENGTH 64
 
 /*
+ * Maximum configurable receive timestamps per ACK_EXTENDED frame. Larger
+ * local values are clamped to it and larger peer transport parameter values
+ * are rejected, keeping the limit within the fixed report array capacity.
+ */
+#define XQC_MAX_RECEIVE_TIMESTAMPS_PER_ACK \
+    (XQC_RECV_TIMESTAMPS_INFO_MAX_LENGTH - 1)
+
+/*
  * xqc_recv_timestamps_info_t: using a circular deque with fix length
  * to save packet receive timestamp in ascending order of pkt num. If 
  * one packet arrives out of order, just discard and don't report it.

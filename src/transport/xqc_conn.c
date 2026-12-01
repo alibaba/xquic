@@ -696,7 +696,14 @@ xqc_conn_set_ack_ext_local_settings(xqc_trans_settings_t *local_settings, const 
 {
     if (settings->extended_ack_features & XQC_ACK_EXT_FEATURE_BIT_RECV_TS) {
         local_settings->extended_ack_features = 2;
-        local_settings->max_receive_timestamps_per_ack = settings->max_receive_timestamps_per_ack;
+        /*
+         * Clamp to the fixed report array capacity. The clamped value is
+         * also what the local transport parameters advertise, so the
+         * advertised limit always matches the enforced limit.
+         */
+        local_settings->max_receive_timestamps_per_ack =
+            xqc_min(settings->max_receive_timestamps_per_ack,
+                    XQC_MAX_RECEIVE_TIMESTAMPS_PER_ACK);
         local_settings->receive_timestamps_exponent = settings->receive_timestamps_exponent;
     }
 }

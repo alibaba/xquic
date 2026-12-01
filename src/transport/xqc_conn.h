@@ -278,7 +278,7 @@ typedef struct {
     uint64_t                init_max_path_id;
 
     uint64_t                extended_ack_features;
-    /* Currently, max_receive_timestamps_per_ack must be less than or equal to 63. */
+    /* Clamped to 63 (XQC_MAX_RECEIVE_TIMESTAMPS_PER_ACK) on creation. */
     uint64_t                max_receive_timestamps_per_ack;
     uint64_t                receive_timestamps_exponent;
     uint64_t                enable_pmtud;

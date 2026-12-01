@@ -26,3 +26,12 @@ target_link_libraries(catalog_test ${APP_DEPEND_LIBS})
 
 add_executable(jitter_buffer_test ${JITTERBUFFER_TEST_SOURCE})
 target_link_libraries(jitter_buffer_test ${APP_DEPEND_LIBS})
+
+add_executable(moq_message_vul_test "moq_message_vul_test.c")
+target_link_libraries(moq_message_vul_test ${APP_DEPEND_LIBS})
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_definitions(moq_message_vul_test PRIVATE
+        XQC_TEST_ALLOC_FAILURE)
+    set_property(TARGET moq_message_vul_test APPEND_STRING PROPERTY
+        LINK_FLAGS " -Wl,--wrap=realloc")
+endif()

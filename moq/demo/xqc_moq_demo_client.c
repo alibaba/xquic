@@ -19,6 +19,11 @@
 #include "moq/xqc_moqt.h"
 #include "src/common/xqc_malloc.h"
 #include "src/common/xqc_str.h"
+/* Raw track-stream object injection needs the internal stream and message
+ * encoders, because the publishing API refuses the lengths under test. */
+#include "moq/moq_transport/xqc_moq_message.h"
+#include "moq/moq_transport/xqc_moq_session.h"
+#include "moq/moq_transport/xqc_moq_stream.h"
 
 #ifndef XQC_SYS_WINDOWS
 #include <unistd.h>
@@ -45,6 +50,9 @@
 #define XQC_MAX_LOG_LEN 2048
 #define XQC_CID_LEN 12
 
+/* Payload length used by the in-limit raw object injection case. */
+#define XQC_MOQ_INJECT_LEGAL_PAYLOAD_LEN (1024 * 1024)
+
 #define FILE_SESSION_TICKET "test_session"
 #define FILE_TRANS_PARAMS "tp_localhost" 
 #define FILE_TOKEN "xqc_token"
@@ -61,6 +69,7 @@ int g_ipv6 = 0;
 int g_spec_local_addr = 0;
 int g_frame_num = 5;
 int g_fec_on = 0;
+int g_test_case = -1;
 xqc_moq_role_t g_role = XQC_MOQ_PUBSUB;
 /* An unset config preserves the draft-05 path. */
 static xqc_moqt_config_t g_moqt_config;
@@ -329,9 +338,91 @@ xqc_client_create_conn_socket(user_conn_t *user_conn)
     return 0;
 }
 
+/*
+ * Writes a STREAM_HEADER_TRACK followed by one track-stream object whose
+ * Object Payload Length is chosen by the caller, so a receiver can be driven
+ * with advertised lengths the publishing API would refuse locally. The object
+ * body carries body_payload_bytes filler bytes after the length field.
+ */
+static void
+xqc_moq_demo_client_inject_track_object(xqc_moq_session_t *session,
+    uint64_t track_alias, uint64_t advertised_len, size_t body_payload_bytes)
+{
+    xqc_moq_stream_header_track_msg_t header;
+    xqc_moq_stream_t *stream;
+    uint8_t           header_buf[32];
+    uint8_t          *body;
+    size_t            body_cap, body_len;
+    uint8_t          *p;
+    xqc_int_t         header_len;
+    ssize_t           sent;
+
+    stream = xqc_moq_stream_create_with_transport(session, XQC_STREAM_UNI);
+    if (stream == NULL) {
+        printf("moq_inject|stream_create_failed\n");
+        return;
+    }
+
+    memset(&header, 0, sizeof(header));
+    xqc_moq_msg_track_header_init_handler(&header.msg_base);
+    header.subscribe_id = track_alias;
+    header.track_alias = track_alias;
+    header_len = xqc_moq_msg_encode_track_header(&header.msg_base, header_buf,
+                 sizeof(header_buf));
+    if (header_len <= 0) {
+        printf("moq_inject|header_encode_failed|%d\n", header_len);
+        return;
+    }
+
+    body_cap = 32 + body_payload_bytes;
+    body = malloc(body_cap);
+    if (body == NULL) {
+        printf("moq_inject|body_alloc_failed\n");
+        return;
+    }
+    p = body;
+    p = xqc_put_varint(p, 1);              /* Group ID */
+    p = xqc_put_varint(p, 1);              /* Object ID */
+    p = xqc_put_varint(p, advertised_len); /* Object Payload Length */
+    memset(p, 0x5a, body_payload_bytes);
+    p += body_payload_bytes;
+    body_len = (size_t) (p - body);
+
+    sent = stream->trans_ops.write(stream->trans_stream, header_buf,
+                 (size_t) header_len, 0);
+    if (sent != (ssize_t) header_len) {
+        printf("moq_inject|header_write_failed|%zd\n", sent);
+        free(body);
+        return;
+    }
+
+    sent = stream->trans_ops.write(stream->trans_stream, body, body_len, 1);
+    printf("moq_inject|track_alias:%"PRIu64"|advertised_len:%"PRIu64
+           "|body_len:%zu|sent:%zd\n",
+           track_alias, advertised_len, body_len, sent);
+    free(body);
+}
+
 void on_session_setup(xqc_moq_user_session_t *user_session, char *extdata)
 {
     DEBUG;
+
+    if (g_test_case == 1404) {
+        /* Object Payload Length 0x1d03030261627738 with two payload bytes:
+         * the receiver must reject it instead of sizing a buffer from it. */
+        xqc_moq_demo_client_inject_track_object(user_session->session, 2,
+            0x1d03030261627738ULL, 2);
+        return;
+    }
+
+    if (g_test_case == 1405) {
+        /* A complete object well inside the receiver's limit must still be
+         * decoded and delivered. */
+        xqc_moq_demo_client_inject_track_object(user_session->session, 2,
+            XQC_MOQ_INJECT_LEGAL_PAYLOAD_LEN,
+            XQC_MOQ_INJECT_LEGAL_PAYLOAD_LEN);
+        return;
+    }
 
     int ret;
     xqc_moq_session_t *session = user_session->session;
@@ -711,7 +802,7 @@ int main(int argc, char *argv[])
     uint8_t secret_key[16] = {0};
     int use_proxy = 0;
     int use_1rtt = 0;
-    while ((ch = getopt(argc, argv, "a:p:r:c:l:A:P:k:n:f1v:F:")) != -1) {
+    while ((ch = getopt(argc, argv, "a:p:r:c:l:A:P:k:n:f1v:F:x:")) != -1) {
         switch (ch) {
             case 'a':
                 printf("option addr :%s\n", optarg);
@@ -806,6 +897,9 @@ int main(int argc, char *argv[])
             case '1': /* Force 1RTT. */
                 printf("option 1RTT :%s\n", "on");
                 use_1rtt = 1;
+                break;
+            case 'x': /* Test case ID */
+                g_test_case = atoi(optarg);
                 break;
             default:
                 printf("other option :%c\n", ch);

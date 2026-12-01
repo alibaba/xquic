@@ -20,6 +20,8 @@
 #include "src/transport/xqc_engine.h"
 #include "src/transport/xqc_multipath.h"
 #include "src/transport/xqc_packet.h"
+#include "src/transport/xqc_packet_out.h"
+#include "src/transport/xqc_send_ctl.h"
 
 #define XQC_TEST_NP_QUEUE       64
 #define XQC_TEST_NP_DELAY       10000       /* one-way delay, microseconds */
@@ -614,6 +616,84 @@ xqc_test_new_path_challenge_resent_unexpanded(void)
     CU_ASSERT(t->short_budget_len < XQC_QUIC_MIN_MSS);
     CU_ASSERT_EQUAL(t->short_budget_client_state, XQC_PATH_STATE_ACTIVE);
     xqc_test_np_check_validated(t);
+
+    xqc_test_np_close(t);
+}
+
+
+/* the server's datagrams on path 1 are lost: it does not validate it */
+static xqc_bool_t
+xqc_test_np_drop_server(xqc_test_np_t *t, xqc_bool_t from_server, size_t len)
+{
+    return from_server;
+}
+
+/* a burst of the server, each datagram as xqc_test_np_server_write_ex() */
+static ssize_t
+xqc_test_np_server_write_mmsg_ex(uint64_t path_id,
+    const struct iovec *msg_iov, unsigned int vlen,
+    const struct sockaddr *peer_addr, socklen_t peer_addrlen,
+    void *user_data)
+{
+    unsigned int i;
+
+    for (i = 0; i < vlen; i++) {
+        xqc_test_np_send(XQC_TRUE, path_id, msg_iov[i].iov_base,
+                         msg_iov[i].iov_len);
+    }
+
+    return vlen;
+}
+
+/*
+ * RFC 9000 Section 8.1: the datagrams of a burst (sendmmsg) that a server
+ * sends on a path it has not validated stay within three times the bytes
+ * received from it, each counted with its AEAD tag, as they were sent. With
+ * at most 200 bytes left and small datagrams to send, some go out, and the
+ * bytes sent stay within the limit.
+ */
+void
+xqc_test_new_path_burst_within_limit(void)
+{
+    unsigned char data[XQC_PATH_CHALLENGE_DATA_LEN];
+    xqc_test_np_t *t = xqc_test_np_open(xqc_test_np_drop_server);
+    xqc_send_ctl_t *send_ctl;
+    xqc_path_ctx_t *path;
+    unsigned int sent;
+    int i;
+
+    if (t == NULL) {
+        return;
+    }
+
+    /* the client's PATH_CHALLENGE sets up path 1 at the server */
+    xqc_test_np_run(t, g_np_now + 3 * XQC_TEST_NP_DELAY);
+    path = xqc_test_np_path(t->server_conn);
+    CU_ASSERT(path != NULL && path->path_state == XQC_PATH_STATE_VALIDATING);
+    if (path == NULL || path->path_state != XQC_PATH_STATE_VALIDATING) {
+        xqc_test_np_close(t);
+        return;
+    }
+
+    send_ctl = path->path_send_ctl;
+    send_ctl->ctl_bytes_recv = (send_ctl->ctl_bytes_send + 200) / 3;
+
+    memset(data, 0, sizeof(data));
+    for (i = 0; i < 16; i++) {
+        data[0] = (unsigned char)i;
+        CU_ASSERT_EQUAL(xqc_write_path_response_frame_to_packet(
+                            t->server_conn, path, data), XQC_OK);
+    }
+
+    t->server_conn->transport_cbs.write_mmsg_ex =
+        xqc_test_np_server_write_mmsg_ex;
+    sent = t->server_sent;
+    xqc_conn_schedule_packets_to_paths(t->server_conn);
+    xqc_conn_send_packets_batch(t->server_conn);
+
+    CU_ASSERT(t->server_sent - sent > 1);
+    CU_ASSERT(t->server_sent - sent < 16);
+    CU_ASSERT(send_ctl->ctl_bytes_send <= 3 * send_ctl->ctl_bytes_recv);
 
     xqc_test_np_close(t);
 }

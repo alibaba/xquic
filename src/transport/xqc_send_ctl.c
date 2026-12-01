@@ -1978,8 +1978,9 @@ xqc_send_ctl_check_anti_amplification(xqc_send_ctl_t *send_ctl, size_t send_byte
  * address of a new path, it sends to it at most anti_amplification_limit
  * times the bytes it received from it, the datagram being sent included, and
  * it expands a datagram with a PATH_CHALLENGE or a PATH_RESPONSE to 1200
- * bytes only when that stays within the limit. The initial path keeps its
- * handshake rules (xqc_send_ctl_check_anti_amplification()).
+ * bytes only when that stays within the limit, the first time it is sent or
+ * again. The initial path keeps its handshake rules
+ * (xqc_send_ctl_check_anti_amplification()).
  */
 xqc_bool_t
 xqc_send_ctl_amplification_allows(xqc_send_ctl_t *send_ctl,
@@ -2013,6 +2014,20 @@ xqc_send_ctl_amplification_allows(xqc_send_ctl_t *send_ctl,
                                       : XQC_POF_NO_PATH_PADDING;
         if (expand) {
             size = xqc_max(size, XQC_PACKET_INITIAL_MIN_LENGTH);
+
+        } else if (packet_out->po_padding != NULL
+                   && packet_out->po_padding
+                      < packet_out->po_buf + packet_out->po_used_size)
+        {
+            /*
+             * a copy sent again, for a PTO or a loss, of a datagram that was
+             * expanded when it first went out leaves its padding behind
+             */
+            packet_out->po_used_size = packet_out->po_padding
+                                       - packet_out->po_buf;
+            packet_out->po_padding = NULL;
+            packet_out->po_frame_types &= ~XQC_FRAME_BIT_PADDING;
+            size = packet_out->po_used_size + XQC_TLS_AEAD_OVERHEAD_MAX_LEN;
         }
 
         /* RFC 9000 Section 8.2.1: the path MTU is to be validated later */

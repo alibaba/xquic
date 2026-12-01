@@ -1454,6 +1454,9 @@ main(int argc, char *argv[])
                         xqc_test_path_validation_timeout_new_path_pto_dominates)
         || !CU_add_test(pSuite, "xqc_test_new_path_anti_amplification",
                         xqc_test_new_path_anti_amplification)
+        || !CU_add_test(pSuite,
+                        "xqc_test_new_path_anti_amplification_resend",
+                        xqc_test_new_path_anti_amplification_resend)
         || !CU_add_test(pSuite, "xqc_test_new_path_mtu_validation",
                         xqc_test_new_path_mtu_validation)
         || !CU_add_test(pSuite,

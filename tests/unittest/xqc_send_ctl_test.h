@@ -21,6 +21,7 @@ void xqc_test_pn_ctl_create_alloc_failures(void);
 
 /* RFC 9000 Sections 8.1 and 8.2: a new path before its validation */
 void xqc_test_new_path_anti_amplification(void);
+void xqc_test_new_path_anti_amplification_resend(void);
 void xqc_test_new_path_mtu_validation(void);
 void xqc_test_new_path_mtu_challenge_keeps_payload(void);
 

@@ -135,8 +135,8 @@ xqc_moqt_fetch_apply(xqc_moqt_request_t *r, const xqc_moqt_message_t *m)
             info.group_order = p->value[0];
             break;
         case XQC_MOQT_PARAM_FILL_TIMEOUT:
-            if (xqc_vi64_read(p->value, p->value + p->length,
-                               &info.fill_timeout) < 0)
+            if (xqc_moqt_vi64_read(p->value, p->value + p->length,
+                                   &info.fill_timeout) < 0)
             {
                 return XQC_MOQT_PROTOCOL_VIOLATION;
             }
@@ -226,10 +226,10 @@ xqc_moqt_fill_apply(xqc_moqt_request_t *r, const xqc_moqt_message_t *state,
         const xqc_moq_message_parameter_t *p = &reply->parameters[i];
         if (p->type == XQC_MOQT_PARAM_LARGEST_OBJECT) {
             const uint8_t *end = p->value + p->length;
-            xqc_int_t n = xqc_vi64_read(p->value, end, &largest.group_id);
+            xqc_int_t n = xqc_moqt_vi64_read(p->value, end, &largest.group_id);
             if (n < 0
-                || xqc_vi64_read(p->value + n, end,
-                                       &largest.object_id) < 0)
+                || xqc_moqt_vi64_read(p->value + n, end,
+                                      &largest.object_id) < 0)
             {
                 return XQC_MOQT_PROTOCOL_VIOLATION;
             }
@@ -255,8 +255,8 @@ xqc_moqt_fill_apply(xqc_moqt_request_t *r, const xqc_moqt_message_t *state,
                 info.group_order = p->value[0];
                 break;
             case XQC_MOQT_PARAM_FILL_TIMEOUT:
-                xqc_vi64_read(p->value, p->value + p->length,
-                               &info.fill_timeout);
+                xqc_moqt_vi64_read(p->value, p->value + p->length,
+                                   &info.fill_timeout);
                 info.has_fill_timeout = 1;
                 break;
             default:
@@ -299,7 +299,9 @@ xqc_moqt_fill_cancel(xqc_moqt_subscription_t *sub)
 {
     for (;;) {
         xqc_moqt_fetch_t *f = sub->session->fetches;
-        while (f != NULL && (f->subscription != sub || f->closed)) {
+        while (f != NULL
+               && (f->subscription != sub || f->closed || f->reset_pending))
+        {
             f = f->next;
         }
         if (f == NULL) {
@@ -336,18 +338,27 @@ xqc_moqt_fetch_complete(xqc_moqt_fetch_t *f, const xqc_moqt_error_t *error)
 void
 xqc_moqt_fetch_cancel(xqc_moqt_fetch_t *f, uint64_t code)
 {
-    if (f == NULL || f->closed) {
+    if (f == NULL || f->closed || (f->reset_pending && !f->session->closed)) {
         return;
     }
     f->active++;
     xqc_moqt_request_t *r = f->request;
     /* Section 3.4.1: an accepted Fill failure still identifies its stream. */
-    if (f->subscription != NULL && f->ready && !f->opened) {
-        /* Only the publisher creates a missing Fill data stream. */
-        if (f->track->local_publisher && !f->session->closed) {
-            if (xqc_moqt_fetch_open(f) == NULL) {
-                xqc_moqt_session_close(f->session, XQC_MOQT_INTERNAL_ERROR);
-            }
+    if (f->subscription != NULL
+        && f->ready
+        && !f->opened
+        && f->track->local_publisher
+        && !f->session->closed)
+    {
+        if (f->session->stream_count >= f->session->config.max_streams) {
+            f->reset_code = code;
+            f->reset_pending = 1;
+            f->deadline = 0;
+            f->active--;
+            return;
+        }
+        if (xqc_moqt_fetch_open(f) == NULL) {
+            xqc_moqt_session_close(f->session, XQC_MOQT_INTERNAL_ERROR);
         }
     }
     xqc_moqt_error_t error = {XQC_MOQT_ERROR_RESET, code,
@@ -360,6 +371,18 @@ xqc_moqt_fetch_cancel(xqc_moqt_fetch_t *f, uint64_t code)
     xqc_moqt_streams_release(head);
     f->active--;
     xqc_moqt_fetch_free(f);
+}
+
+void
+xqc_moqt_fill_resume_reset(xqc_moqt_session_t *s)
+{
+    for (xqc_moqt_fetch_t *f = s->fetches; f != NULL; f = f->next) {
+        if (f->reset_pending) {
+            f->reset_pending = 0;
+            xqc_moqt_fetch_cancel(f, f->reset_code);
+            return;
+        }
+    }
 }
 
 void
@@ -438,11 +461,12 @@ xqc_moqt_fetch_attach(xqc_moqt_stream_t *st)
 {
     xqc_var_buf_t *rx = &st->rx;
     uint64_t type, id;
-    xqc_int_t n = xqc_vi64_read(rx->data, rx->data + rx->data_len, &type);
+    const uint8_t *end = rx->data + rx->data_len;
+    xqc_int_t n = xqc_moqt_vi64_read(rx->data, end, &type);
     if (n < 0) {
         return -XQC_EAGAIN;
     }
-    xqc_int_t m = xqc_vi64_read(rx->data + n, rx->data + rx->data_len, &id);
+    xqc_int_t m = xqc_moqt_vi64_read(rx->data + n, end, &id);
     if (m < 0) {
         return -XQC_EAGAIN;
     }
@@ -482,20 +506,27 @@ xqc_moqt_fetch_open(xqc_moqt_fetch_t *f)
         return NULL;
     }
     xqc_moqt_session_t *s = f->session;
-    if (!f->track->local_publisher || s->closed) {
+    if (!f->track->local_publisher
+        || s->closed
+        || f->reset_pending
+        || s->stream_count >= s->config.max_streams)
+    {
         return NULL;
     }
-    size_t len = xqc_vi64_len(XQC_MOQT_FETCH_STREAM)
-                 + xqc_vi64_len(f->info.request_id);
+    size_t len = xqc_moqt_vi64_len(XQC_MOQT_FETCH_STREAM)
+                 + xqc_moqt_vi64_len(f->info.request_id);
     xqc_var_buf_t *buf = xqc_moqt_buffer_create(s, len, sizeof(*buf));
     if (buf == NULL) {
         return NULL;
     }
-    uint8_t *end = buf->data + len;
-    uint8_t *p = buf->data + xqc_vi64_write(buf->data, end,
-                                           XQC_MOQT_FETCH_STREAM);
-    xqc_vi64_write(p, end, f->info.request_id);
-    buf->data_len = len;
+    uint8_t *p = buf->data, *end = p + len;
+    if (xqc_moqt_vi64_append(&p, end, XQC_MOQT_FETCH_STREAM) != XQC_OK
+        || xqc_moqt_vi64_append(&p, end, f->info.request_id) != XQC_OK)
+    {
+        xqc_moqt_buffer_free(s, buf, sizeof(*buf));
+        return NULL;
+    }
+    buf->data_len = p - buf->data;
     xqc_stream_t *transport = xqc_stream_create_with_direction(s->conn,
                                                                XQC_STREAM_UNI,
                                                                NULL);

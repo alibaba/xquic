@@ -161,7 +161,7 @@ groups:
   - scripts/moq_scripts/moq_alpn_test.py
   runner: case_test/moq/negotiation.sh
   execution: implemented
-  port_offset: 160
+  port_offset: 180
 - id: moqt.request
   module: moq
   feature: moqt

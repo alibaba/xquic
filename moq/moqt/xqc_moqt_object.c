@@ -474,7 +474,11 @@ xqc_moqt_datagram_send(xqc_moqt_subscription_t *sub, const xqc_moqt_object_t *o)
     if (buf == NULL) {
         return -XQC_EMALLOC;
     }
-    xqc_moqt_datagram_encode(sub->track_alias, o, buf->data, len);
+    len = xqc_moqt_datagram_encode(sub->track_alias, o, buf->data, len);
+    if (len < 0) {
+        xqc_moqt_buffer_free(s, buf, sizeof(*buf));
+        return len;
+    }
     uint64_t object_limit = xqc_moqt_timeout_min(policy.has_object_timeout
         ? policy.object_timeout : sub->track->object_timeout,
         sub->object_timeout);
@@ -1075,7 +1079,7 @@ xqc_moqt_subgroup_open(xqc_moqt_subscription_t *sub, uint64_t group_id,
         return NULL;
     }
     xqc_moqt_session_t *s = sub->session;
-    if (!s->ready || s->closed) {
+    if (!s->ready || s->closed || s->stream_count >= s->config.max_streams) {
         return NULL;
     }
     xqc_moqt_object_t o;
@@ -1093,12 +1097,19 @@ xqc_moqt_subgroup_open(xqc_moqt_subscription_t *sub, uint64_t group_id,
     }
     xqc_int_t len = xqc_moqt_subgroup_header_encode(sub->track_alias, flags,
                                                     &o, NULL, 0);
+    if (len < 0) {
+        return NULL;
+    }
     xqc_var_buf_t *buf = xqc_moqt_buffer_create(s, len, sizeof(*buf));
     if (buf == NULL) {
         return NULL;
     }
-    xqc_moqt_subgroup_header_encode(sub->track_alias, flags, &o,
-                                    buf->data, len);
+    len = xqc_moqt_subgroup_header_encode(sub->track_alias, flags, &o,
+                                          buf->data, len);
+    if (len < 0) {
+        xqc_moqt_buffer_free(s, buf, sizeof(*buf));
+        return NULL;
+    }
     buf->data_len = len;
     xqc_stream_t *transport = xqc_stream_create_with_direction(s->conn,
                                                                XQC_STREAM_UNI,
@@ -1261,12 +1272,14 @@ xqc_moqt_stream_send_object(xqc_moqt_stream_t *st, const xqc_moqt_object_t *o)
         return -XQC_EMALLOC;
     }
     if (header) {
-        if (st->kind == XQC_MOQT_STREAM_FETCH) {
-            xqc_moqt_fetch_header_encode(d->fetch->info.group_order,
-                &d->history, o, buf->data, header);
-        } else {
-            xqc_moqt_object_header_encode(d->flags,
+        header = st->kind == XQC_MOQT_STREAM_FETCH
+            ? xqc_moqt_fetch_header_encode(d->fetch->info.group_order,
+                &d->history, o, buf->data, header)
+            : xqc_moqt_object_header_encode(d->flags,
                 d->has_object ? &d->object : NULL, o, buf->data, header);
+        if (header < 0) {
+            xqc_moqt_buffer_free(s, buf, sizeof(*buf));
+            return header;
         }
     }
     if (o->payload.iov_len) {

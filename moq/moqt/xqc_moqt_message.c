@@ -2,7 +2,7 @@
  * @copyright Copyright (c) 2026, Alibaba Group Holding Limited
  */
 #include "xqc_moqt_codec.h"
-#include "src/common/utils/vint/xqc_variable_len_int.h"
+#include "src/common/xqc_str.h"
 
 /* Internal scope, never serialized as a message type. */
 #define XQC_MOQT_PARAMETER_SCOPE_FILL UINT64_MAX
@@ -10,7 +10,7 @@
 static xqc_int_t
 xqc_moqt_read_uint(const uint8_t **p, const uint8_t *end, uint64_t *value)
 {
-    xqc_int_t n = xqc_vi64_read(*p, end, value);
+    xqc_int_t n = xqc_moqt_vi64_read(*p, end, value);
     if (n < 0) {
         return XQC_ERROR;
     }
@@ -36,24 +36,33 @@ xqc_moqt_read_bytes(const uint8_t **p, const uint8_t *end,
 }
 
 /* The public encoder validates and sizes the whole body before any write. */
-static void
-xqc_moqt_write_uint(uint8_t *buf, size_t *pos, uint64_t value)
+static xqc_int_t
+xqc_moqt_write_uint(uint8_t *buf, size_t cap, size_t *pos, uint64_t value)
 {
-    size_t n = xqc_vi64_len(value);
-    if (buf != NULL) {
-        xqc_vi64_write(buf + *pos, buf + *pos + n, value);
+    if (buf == NULL) {
+        *pos += xqc_moqt_vi64_len(value);
+        return XQC_OK;
     }
-    *pos += n;
+    uint8_t *p = buf + *pos;
+    if (xqc_moqt_vi64_append(&p, buf + cap, value) != XQC_OK) {
+        return XQC_ERROR;
+    }
+    *pos = p - buf;
+    return XQC_OK;
 }
 
 static xqc_int_t
-xqc_moqt_write_bytes(uint8_t *buf, size_t *pos, const struct iovec *value,
-    size_t limit)
+xqc_moqt_write_bytes(uint8_t *buf, size_t cap, size_t *pos,
+    const struct iovec *value, size_t limit)
 {
     if (value->iov_len > limit || (value->iov_len && value->iov_base == NULL)) {
         return XQC_ERROR;
     }
-    xqc_moqt_write_uint(buf, pos, value->iov_len);
+    if (xqc_moqt_write_uint(buf, cap, pos, value->iov_len) != XQC_OK
+        || (buf != NULL && value->iov_len > cap - *pos))
+    {
+        return XQC_ERROR;
+    }
     if (buf != NULL && value->iov_len) {
         xqc_memcpy(buf + *pos, value->iov_base, value->iov_len);
     }
@@ -310,14 +319,16 @@ xqc_moqt_fill_parameters_decode(const xqc_moq_message_parameter_t *parameter,
 }
 
 static xqc_int_t
-xqc_moqt_parameters_encode(uint8_t *buf, size_t *pos,
+xqc_moqt_parameters_encode(uint8_t *buf, size_t cap, size_t *pos,
     const xqc_moqt_message_t *m, uint64_t context)
 {
     uint64_t previous = 0;
     if (m->parameter_count > XQC_MOQT_MAX_PARAMETERS) {
         return XQC_ERROR;
     }
-    xqc_moqt_write_uint(buf, pos, m->parameter_count);
+    if (xqc_moqt_write_uint(buf, cap, pos, m->parameter_count) != XQC_OK) {
+        return XQC_ERROR;
+    }
     for (size_t i = 0; i < m->parameter_count; i++) {
         const xqc_moq_message_parameter_t *p = &m->parameters[i];
         if (p->type < previous
@@ -340,7 +351,11 @@ xqc_moqt_parameters_encode(uint8_t *buf, size_t *pos,
                 return XQC_ERROR;
             }
         }
-        xqc_moqt_write_uint(buf, pos, p->type - previous);
+        if (xqc_moqt_write_uint(buf, cap, pos, p->type - previous) != XQC_OK
+            || (buf != NULL && (size_t)n > cap - *pos))
+        {
+            return XQC_ERROR;
+        }
         if (buf != NULL) {
             xqc_memcpy(buf + *pos, p->value, n);
         }
@@ -521,7 +536,9 @@ xqc_moqt_message_body_encode(const xqc_moqt_message_t *m, uint64_t context,
     size_t pos = 0;
     xqc_int_t parameters = 0, properties = 0, n;
     if (xqc_moqt_is_initial_request(m->type)) {
-        xqc_moqt_write_uint(buf, &pos, m->request_id);
+        if (xqc_moqt_write_uint(buf, cap, &pos, m->request_id) != XQC_OK) {
+            return XQC_ERROR;
+        }
         const struct iovec *name = xqc_moqt_is_namespace_request(m->type)
                                    ? NULL : &m->track_name;
         n = xqc_moqt_name_encode(&m->track_namespace, name,
@@ -531,18 +548,24 @@ xqc_moqt_message_body_encode(const xqc_moqt_message_t *m, uint64_t context,
         }
         pos += n;
         if (m->type == XQC_MOQT_MSG_PUBLISH) {
-            xqc_moqt_write_uint(buf, &pos, m->track_alias);
+            if (xqc_moqt_write_uint(buf, cap, &pos, m->track_alias) != XQC_OK) {
+                return XQC_ERROR;
+            }
             properties = 1;
         }
         parameters = 1;
     } else {
         switch (m->type) {
         case XQC_MOQT_MSG_REQUEST_UPDATE:
-            xqc_moqt_write_uint(buf, &pos, m->request_id);
+            if (xqc_moqt_write_uint(buf, cap, &pos, m->request_id) != XQC_OK) {
+                return XQC_ERROR;
+            }
             parameters = 1;
             break;
         case XQC_MOQT_MSG_SUBSCRIBE_OK:
-            xqc_moqt_write_uint(buf, &pos, m->track_alias);
+            if (xqc_moqt_write_uint(buf, cap, &pos, m->track_alias) != XQC_OK) {
+                return XQC_ERROR;
+            }
             properties = parameters = 1;
             break;
         case XQC_MOQT_MSG_REQUEST_OK:
@@ -554,24 +577,31 @@ xqc_moqt_message_body_encode(const xqc_moqt_message_t *m, uint64_t context,
                 return XQC_ERROR;
             }
             if (buf != NULL) {
+                if (pos == cap) {
+                    return XQC_ERROR;
+                }
                 buf[pos] = m->end_of_track;
             }
             pos += sizeof(m->end_of_track);
-            xqc_moqt_write_uint(buf, &pos, m->end_group);
-            xqc_moqt_write_uint(buf, &pos, m->end_object);
+            if (xqc_moqt_write_uint(buf, cap, &pos, m->end_group) != XQC_OK
+                || xqc_moqt_write_uint(buf, cap, &pos, m->end_object) != XQC_OK)
+            {
+                return XQC_ERROR;
+            }
             properties = parameters = 1;
             break;
         case XQC_MOQT_MSG_REQUEST_ERROR:
-            xqc_moqt_write_uint(buf, &pos, m->error.code);
-            xqc_moqt_write_uint(buf, &pos, m->retry_interval);
-            if (xqc_moqt_write_bytes(buf, &pos, &m->reason,
-                                     XQC_MOQT_MAX_REASON) != XQC_OK)
+            if (xqc_moqt_write_uint(buf, cap, &pos, m->error.code) != XQC_OK
+                || xqc_moqt_write_uint(buf, cap, &pos, m->retry_interval)
+                   != XQC_OK
+                || xqc_moqt_write_bytes(buf, cap, &pos, &m->reason,
+                                        XQC_MOQT_MAX_REASON) != XQC_OK)
             {
                 return XQC_ERROR;
             }
             if (m->error.code == XQC_MOQT_REQUEST_REDIRECT) {
                 if (context == XQC_MOQT_MSG_REQUEST_UPDATE
-                    || xqc_moqt_write_bytes(buf, &pos, &m->uri,
+                    || xqc_moqt_write_bytes(buf, cap, &pos, &m->uri,
                                             XQC_MOQT_MESSAGE_MAX_BODY)
                        != XQC_OK)
                 {
@@ -611,28 +641,29 @@ xqc_moqt_message_body_encode(const xqc_moqt_message_t *m, uint64_t context,
             parameters = 1;
             break;
         case XQC_MOQT_MSG_PUBLISH_DONE:
-            xqc_moqt_write_uint(buf, &pos, m->error.code);
-            xqc_moqt_write_uint(buf, &pos, m->stream_count);
-            if (xqc_moqt_write_bytes(buf, &pos, &m->reason,
-                                     XQC_MOQT_MAX_REASON) != XQC_OK)
+            if (xqc_moqt_write_uint(buf, cap, &pos, m->error.code) != XQC_OK
+                || xqc_moqt_write_uint(buf, cap, &pos, m->stream_count)
+                   != XQC_OK
+                || xqc_moqt_write_bytes(buf, cap, &pos, &m->reason,
+                                        XQC_MOQT_MAX_REASON) != XQC_OK)
             {
                 return XQC_ERROR;
             }
             break;
         case XQC_MOQT_MSG_GOAWAY:
-            if (xqc_moqt_write_bytes(buf, &pos, &m->uri,
-                                     XQC_MOQT_GOAWAY_MAX_URI) != XQC_OK)
+            if (xqc_moqt_write_bytes(buf, cap, &pos, &m->uri,
+                                     XQC_MOQT_GOAWAY_MAX_URI) != XQC_OK
+                || xqc_moqt_write_uint(buf, cap, &pos, m->timeout_ms) != XQC_OK)
             {
                 return XQC_ERROR;
             }
-            xqc_moqt_write_uint(buf, &pos, m->timeout_ms);
             break;
         default:
             return XQC_ERROR;
         }
     }
     if (parameters
-        && xqc_moqt_parameters_encode(buf, &pos, m, context) != XQC_OK)
+        && xqc_moqt_parameters_encode(buf, cap, &pos, m, context) != XQC_OK)
     {
         return XQC_ERROR;
     }
@@ -644,6 +675,9 @@ xqc_moqt_message_body_encode(const xqc_moqt_message_t *m, uint64_t context,
         return XQC_ERROR;
     }
     if (buf != NULL && m->properties.iov_len) {
+        if (m->properties.iov_len > cap - pos) {
+            return XQC_ERROR;
+        }
         xqc_memcpy(buf + pos, m->properties.iov_base, m->properties.iov_len);
     }
     pos += m->properties.iov_len;
@@ -711,14 +745,18 @@ xqc_moqt_message_encode(const xqc_moqt_message_t *message, uint64_t context,
     if (len < 0) {
         return -XQC_EPARAM;
     }
-    size_t header = xqc_vi64_len(message->type) + sizeof(uint16_t);
+    size_t header = xqc_moqt_vi64_len(message->type) + sizeof(uint16_t);
     if (buf == NULL) {
         return (xqc_int_t)(header + len);
     }
     if (cap < header + len) {
         return -XQC_ENOBUF;
     }
-    xqc_moqt_message_body_encode(message, context, buf + header, len);
+    if (xqc_moqt_message_body_encode(message, context, buf + header, len)
+        != len)
+    {
+        return -XQC_ENOBUF;
+    }
     xqc_moqt_message_t m = *message;
     m.body.iov_base = buf + header;
     m.body.iov_len = len;

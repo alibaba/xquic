@@ -113,8 +113,8 @@ draft-22 contract and remaining capability gaps. Session owns transport
 state; Request is embedded in its request stream. Track/Group/Subgroup share
 bounded content summaries. Object is an incrementally borrowed view.
 Subscription and Fetch delivery can outlive their request streams. Common
-containers, buffers, allocation, and vi64 are reused without changing QUIC
-varint. Legacy `moq/moq_transport/` retains its draft-05 behavior. Relay is a
+containers, buffers, and allocation are reused. The MoQT codec owns draft-22
+vi64. Legacy `moq/moq_transport/` retains its draft-05 behavior. Relay is a
 separate implementation described in the
 [relay specification](../../spec/moqt/moqt-relay.md).
 

@@ -61,7 +61,7 @@ Publisher / Subscriber applications    Relay service (separate implementation)
 | Layer / path | Responsibilities and boundaries |
 | --- | --- |
 | `include/moq/xqc_moqt.h` | Separate public API, borrowed message/object views, and callback contracts |
-| `moq/moqt/xqc_moqt_codec.*` | Framing and message/object-header codecs; reuse common vi64, naming, and KVP utilities |
+| `moq/moqt/xqc_moqt_codec.*` | Encode and decode vi64, frames, message and object headers, names, and KVPs |
 | `xqc_moqt_session.*` / `xqc_moqt_quic.c` | Session/Stream, SETUP, RX/TX, budgets, timers, and Native QUIC callback adaptation |
 | `xqc_moqt_request.c` | Request IDs, response/update FIFO, authorization, type-specific state, and cancellation |
 | `xqc_moqt_track.c` / `xqc_moqt_object.c` / `xqc_moqt_fetch.c` | Subscriptions, active-content summaries, incremental object delivery, and independent FETCH/Fill lifetimes |
@@ -118,6 +118,13 @@ message size. Control-stream corruption, SETUP timeout, and unknown types are
 session errors. Receive-budget exhaustion on an identified data stream resets
 only that stream. Basic partial writes, backpressure, cancellation, and error
 isolation accompany each feature; unbounded buffering must not bypass limits.
+
+Local and peer streams share the context limit. Session initialization reserves
+space for both control streams. At the limit, an ordinary local open returns
+NULL and a new ordinary peer stream receives EXCESSIVE_LOAD. If an accepted
+Fill needs a stream for cancellation, it sends FETCH_HEADER and resets the
+stream when a slot becomes available. QUIC maintains separate bidirectional
+and unidirectional stream credit. [§6.3][s6.3], [§3.4.1][s3.4.1], [§15.5][s15.5]
 
 <a id="entity-structure-design"></a>
 
@@ -551,7 +558,7 @@ every struct.
 | Legacy `xqc_moq_stream_t` | Retain draft-05 parsing, old Track/Group headers, and media/FEC use; replacing its Session pointer cannot implement new semantics |
 | Legacy `xqc_moq_track_t` / `xqc_moq_subscribe_t` | Old Track mixes media packaging and one alias/subscribe_id; old Subscribe owns old messages. New state holds full names, shared alias associations, and updates without changing old layouts |
 | Legacy `xqc_moq_object_t` | Old subscribe_id/send_order, media/FEC and timing metadata retain their meaning; the new Object is a borrowed view reusing iovec/integer utilities |
-| Byte strings, parameters, buffers, queues, integers | Reuse iovec, existing parameters, var_buf/list_buf, and common vi64; no synonymous containers/codecs |
+| Byte strings, parameters, buffers, queues, integers | Reuse iovec, existing parameters, and var_buf/list_buf. MoQT fields share the module's vi64 codec. |
 
 See the legacy [Stream][legacy-stream-types], [Track][legacy-track-types],
 [Subscribe][legacy-subscribe-types], and [Object][legacy-message-types]
@@ -1034,23 +1041,22 @@ and invalid AUTHORITY/PATH. Mark the absent adapter as a gap.
 
 <a id="wire-codec"></a>
 
-### Requirement: Shared Integer Utilities and Strict Framing
+### Requirement: MoQT vi64 and Strict Framing
 
 The implementation SHALL use §8.1's 1–9-byte full-uint64 vi64 and accept
-valid non-minimum encodings. vi64 SHALL extend the existing common vint module rather
-than duplicating MoQT integer utilities/APIs. Preserve QUIC 1/2/4/8-byte
-varint and never use it to parse MoQT fields. Control framing is vi64 Type plus
+valid non-minimum encodings. The MoQT module SHALL implement vi64. QUIC
+fields use the 1/2/4/8-byte varint defined in RFC 9000 §16.
+Control framing is vi64 Type plus
 fixed 16-bit Length; body mismatch is PROTOCOL_VIOLATION.
 [§8.1][s8.1], [§9][s9] Unknown messages, uni stream/Datagram types, and
 unnegotiated Parameters follow their Session-error rules, not unknown-SETUP
 ignore behavior.
 
-Provide `xqc_vi64_len/write/read` in
-`src/common/utils/vint/xqc_variable_len_int.h/.c`. Write minimum width;
+`include/moq/xqc_moqt.h` declares `xqc_moqt_vi64_len/write/read`.
+`moq/moqt/xqc_moqt_codec.c` implements them. Write minimum width;
 successful I/O returns byte count. Insufficient input/capacity returns -1
 without changing outputs. Callers retain incomplete prefixes and retry.
-Utilities allocate no memory, own no parser state, and are independent of
-the MoQ build flag.
+The codec uses no allocations or parser state and builds with `XQC_ENABLE_MOQ`.
 
 `xqc_moqt_frame_encode/decode` validates defined types and framing bounds,
 returning one frame's consumed length with borrowed read-only body.
@@ -2121,6 +2127,7 @@ percentages or append historical snapshots elsewhere.
 [s3.1]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-3.1
 [s3.2]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-3.2
 [s3.4]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-3.4
+[s3.4.1]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-3.4.1
 [s4]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-4
 [s5]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-5
 [s6.2]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-6.2

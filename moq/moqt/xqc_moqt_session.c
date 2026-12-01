@@ -4,7 +4,6 @@
 
 #include "xqc_moqt_session.h"
 #include "xqc_moqt_codec.h"
-#include "src/common/utils/vint/xqc_variable_len_int.h"
 #include "src/transport/xqc_engine.h"
 
 #define XQC_MOQT_PERCENT_ESCAPE_LEN 3
@@ -144,13 +143,13 @@ xqc_moqt_token_decode(const struct iovec *bytes, xqc_int_t from_client,
 {
     const uint8_t *p = bytes->iov_base, *end = p + bytes->iov_len;
     uint64_t action, alias;
-    xqc_int_t n = xqc_vi64_read(p, end, &action);
+    xqc_int_t n = xqc_moqt_vi64_read(p, end, &action);
     if (n < 0 || action > XQC_MOQT_TOKEN_USE_VALUE) {
         return XQC_MOQT_KEY_VALUE_FORMATTING_ERROR;
     }
     p += n;
     if (action != XQC_MOQT_TOKEN_USE_VALUE) {
-        n = xqc_vi64_read(p, end, &alias);
+        n = xqc_moqt_vi64_read(p, end, &alias);
         if (n < 0) {
             return XQC_MOQT_KEY_VALUE_FORMATTING_ERROR;
         }
@@ -166,7 +165,7 @@ xqc_moqt_token_decode(const struct iovec *bytes, xqc_int_t from_client,
     if (action == XQC_MOQT_TOKEN_REGISTER && !setup) {
         return XQC_MOQT_AUTH_TOKEN_CACHE_OVERFLOW;
     }
-    n = xqc_vi64_read(p, end, &token->type);
+    n = xqc_moqt_vi64_read(p, end, &token->type);
     if (n < 0) {
         return XQC_MOQT_KEY_VALUE_FORMATTING_ERROR;
     }
@@ -323,12 +322,12 @@ xqc_moqt_ready(xqc_moqt_session_t *s)
 xqc_var_buf_t *
 xqc_moqt_buffer_create(xqc_moqt_session_t *s, size_t len, size_t overhead)
 {
-    if (overhead > s->config.max_buffered_bytes - s->buffered_bytes
-        || len > s->config.max_buffered_bytes - s->buffered_bytes - overhead)
-    {
+    size_t capacity = xqc_max(len, 1);
+    size_t available = s->config.max_buffered_bytes - s->buffered_bytes;
+    if (overhead > available || capacity > available - overhead) {
         return NULL;
     }
-    xqc_var_buf_t *buf = xqc_var_buf_create(len);
+    xqc_var_buf_t *buf = xqc_var_buf_create(capacity);
     if (buf != NULL) {
         s->buffered_bytes += buf->buf_len + overhead;
     }
@@ -684,7 +683,7 @@ xqc_moqt_control_message(xqc_moqt_stream_t *stream,
     }
     const uint8_t *p = msg->body.iov_base, *end = p + msg->body.iov_len;
     uint64_t len, timeout;
-    xqc_int_t n = xqc_vi64_read(p, end, &len);
+    xqc_int_t n = xqc_moqt_vi64_read(p, end, &len);
     if (n < 0
         || len > XQC_MOQT_GOAWAY_MAX_URI
         || (s->conn->conn_type == XQC_CONN_TYPE_SERVER
@@ -698,7 +697,7 @@ xqc_moqt_control_message(xqc_moqt_stream_t *stream,
     }
     struct iovec uri = {(void *)p, (size_t)len};
     p += len;
-    n = xqc_vi64_read(p, end, &timeout);
+    n = xqc_moqt_vi64_read(p, end, &timeout);
     if (n < 0 || p + n != end) {
         return XQC_MOQT_PROTOCOL_VIOLATION;
     }
@@ -756,8 +755,8 @@ xqc_moqt_stream_input_bytes(xqc_moqt_stream_t *stream, const uint8_t *data,
         }
         if (!request && stream->kind == XQC_MOQT_STREAM_UNCLASSIFIED) {
             uint64_t type;
-            xqc_int_t n = xqc_vi64_read(rx->data, rx->data + rx->data_len,
-                                        &type);
+            xqc_int_t n = xqc_moqt_vi64_read(rx->data, rx->data + rx->data_len,
+                                             &type);
             if (n < 0) {
                 break;
             }
@@ -835,6 +834,9 @@ xqc_moqt_stream_input_bytes(xqc_moqt_stream_t *stream, const uint8_t *data,
     xqc_moqt_timer_update(s);
     return XQC_OK;
 fail:
+    if (s->closed) {
+        return -XQC_EILLEGAL_FRAME;
+    }
     if (error == XQC_MOQT_INTERNAL_ERROR
         && stream->kind == XQC_MOQT_STREAM_FETCH)
     {
@@ -1117,7 +1119,7 @@ xqc_moqt_session_create(xqc_connection_t *conn,
         len += n;
         previous = options[i].type;
     }
-    size_t header = xqc_vi64_len(XQC_MOQT_MSG_SETUP) + sizeof(uint16_t);
+    size_t header = xqc_moqt_vi64_len(XQC_MOQT_MSG_SETUP) + sizeof(uint16_t);
     s->setup = xqc_moqt_buffer_create(s, header + len, sizeof(xqc_var_buf_t));
     if (s->setup == NULL) {
         goto fail;
@@ -1127,13 +1129,18 @@ xqc_moqt_session_create(xqc_connection_t *conn,
     previous = 0;
     for (size_t i = 0; i < count; i++) {
         xqc_int_t n = xqc_moqt_kv_encode(&options[i], previous, p, len);
+        if (n < 0) {
+            goto fail;
+        }
         p += n;
         len -= n;
         previous = options[i].type;
     }
     s->setup->data_len = p - s->setup->data;
     xqc_moqt_message_t msg = {XQC_MOQT_MSG_SETUP, body};
-    xqc_moqt_frame_encode(&msg, s->setup->data, s->setup->data_len);
+    if (xqc_moqt_frame_encode(&msg, s->setup->data, s->setup->data_len) < 0) {
+        goto fail;
+    }
     xqc_moqt_token_t tokens[XQC_MOQT_MAX_OPTIONS];
     xqc_moqt_setup_t setup;
     if (xqc_moqt_setup_decode(
@@ -1213,25 +1220,22 @@ xqc_moqt_session_goaway(xqc_moqt_session_t *s, const struct iovec *uri,
     {
         return -XQC_EPARAM;
     }
-    size_t len = xqc_vi64_len(uri->iov_len) + uri->iov_len
-                 + xqc_vi64_len(timeout_ms);
-    size_t header = xqc_vi64_len(XQC_MOQT_MSG_GOAWAY) + sizeof(uint16_t);
-    xqc_var_buf_t *buf = xqc_moqt_buffer_create(s, header + len,
-                                                sizeof(xqc_var_buf_t));
+    xqc_moqt_message_t msg = {.type = XQC_MOQT_MSG_GOAWAY, .uri = *uri,
+                              .timeout_ms = timeout_ms};
+    xqc_int_t len = xqc_moqt_message_encode(&msg, msg.type, NULL, 0);
+    if (len < 0) {
+        return len;
+    }
+    xqc_var_buf_t *buf = xqc_moqt_buffer_create(s, len, sizeof(*buf));
     if (buf == NULL) {
         return -XQC_EMALLOC;
     }
-    uint8_t *p = buf->data + header, *end = p + len;
-    p += xqc_vi64_write(p, end, uri->iov_len);
-    if (uri->iov_len) {
-        xqc_memcpy(p, uri->iov_base, uri->iov_len);
-        p += uri->iov_len;
+    len = xqc_moqt_message_encode(&msg, msg.type, buf->data, len);
+    if (len < 0) {
+        xqc_moqt_buffer_free(s, buf, sizeof(*buf));
+        return len;
     }
-    p += xqc_vi64_write(p, end, timeout_ms);
-    buf->data_len = p - buf->data;
-    xqc_moqt_message_t msg = {XQC_MOQT_MSG_GOAWAY,
-        {buf->data + header, len}};
-    xqc_moqt_frame_encode(&msg, buf->data, buf->data_len);
+    buf->data_len = len;
     if (xqc_moqt_queue(s, &s->control_tx->tx, buf) != XQC_OK) {
         xqc_moqt_buffer_free(s, buf, sizeof(xqc_var_buf_t));
         return -XQC_EMALLOC;
@@ -1255,12 +1259,13 @@ xqc_moqt_session_destroy(xqc_moqt_session_t *s)
         xqc_moqt_stream_t *st = s->streams;
         xqc_moqt_stream_callbacks.stream_close_notify(st->transport_stream, st);
     }
+    /* A Fill waiting for stream capacity still holds its Subscription. */
+    while (s->fetches != NULL) {
+        xqc_moqt_fetch_cancel(s->fetches, XQC_MOQT_RESET_SESSION_CLOSED);
+    }
     while (s->subscriptions != NULL) {
         xqc_moqt_subscription_cancel(s->subscriptions,
                                      XQC_MOQT_RESET_SESSION_CLOSED);
-    }
-    while (s->fetches != NULL) {
-        xqc_moqt_fetch_cancel(s->fetches, XQC_MOQT_RESET_SESSION_CLOSED);
     }
     xqc_moqt_buffer_free(s, s->setup, sizeof(xqc_var_buf_t));
     xqc_conn_set_alp_user_data(s->conn, NULL);

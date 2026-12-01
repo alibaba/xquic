@@ -647,11 +647,13 @@ main(int argc, char *argv[])
                         xqc_test_moqt_kv)
         || !CU_add_test(pSuite, "xqc_test_moqt_kv_errors",
                         xqc_test_moqt_kv_errors)
+        || !CU_add_test(pSuite, "xqc_test_moqt_vi64_vectors",
+                        xqc_test_moqt_vi64_vectors)
+        || !CU_add_test(pSuite, "xqc_test_moqt_vi64_bounds",
+                        xqc_test_moqt_vi64_bounds)
+        || !CU_add_test(pSuite, "xqc_test_moqt_vi64_nonminimal",
+                        xqc_test_moqt_vi64_nonminimal)
 #endif
-        || !CU_add_test(pSuite, "xqc_test_vi64_vectors", xqc_test_vi64_vectors)
-        || !CU_add_test(pSuite, "xqc_test_vi64_bounds", xqc_test_vi64_bounds)
-        || !CU_add_test(pSuite, "xqc_test_vi64_nonminimal",
-                        xqc_test_vi64_nonminimal)
         || !CU_add_test(pSuite, "xqc_test_flow_ctl_clamp_boundary", xqc_test_flow_ctl_clamp_boundary)
         || !CU_add_test(pSuite, "xqc_test_stream_flow_ctl_clamp", xqc_test_stream_flow_ctl_clamp)
         || !CU_add_test(pSuite, "xqc_test_conn_flow_ctl_clamp", xqc_test_conn_flow_ctl_clamp)

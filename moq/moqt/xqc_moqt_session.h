@@ -8,7 +8,6 @@
 #include "xqc_moqt_codec.h"
 #include "src/common/utils/var_buf/xqc_var_buf.h"
 #include "src/transport/xqc_conn.h"
-#include "src/common/utils/vint/xqc_variable_len_int.h"
 
 #define XQC_MOQT_DEFAULT_STREAMS 128
 #define XQC_MOQT_CONTROL_STREAM_COUNT 2
@@ -25,7 +24,7 @@
 #define XQC_MOQT_PADDING_STREAM 0x132b3e28
 #define XQC_MOQT_READ_CHUNK 4096
 /* Retain a maximum Object header plus one transport read, never its payload. */
-#define XQC_MOQT_RX_LIMIT (XQC_MOQT_KV_MAX_VALUE + 4 * XQC_VI64_MAX_LEN \
+#define XQC_MOQT_RX_LIMIT (XQC_MOQT_KV_MAX_VALUE + 4 * XQC_MOQT_VI64_MAX_LEN \
                           + XQC_MOQT_READ_CHUNK)
 
 typedef enum {
@@ -138,10 +137,12 @@ struct xqc_moqt_fetch_s {
     xqc_moqt_track_t           *track;
     xqc_moqt_fetch_info_t       info;
     xqc_usec_t                  deadline;
+    uint64_t                    reset_code;
     unsigned                    active;
     unsigned                    confirmed:1;
     unsigned                    ready:1;
     unsigned                    opened:1;
+    unsigned                    reset_pending:1;
     unsigned                    closed:1;
 };
 
@@ -276,6 +277,7 @@ uint64_t xqc_moqt_fill_apply(xqc_moqt_request_t *request,
     const xqc_moqt_message_t *reply);
 void xqc_moqt_fetch_ready(xqc_moqt_request_t *request, uint64_t id);
 void xqc_moqt_fill_cancel(xqc_moqt_subscription_t *subscription);
+void xqc_moqt_fill_resume_reset(xqc_moqt_session_t *session);
 void xqc_moqt_fetch_release(xqc_moqt_request_t *request);
 void xqc_moqt_fetch_complete(xqc_moqt_fetch_t *fetch,
     const xqc_moqt_error_t *error);

@@ -79,7 +79,7 @@ xqc_moqt_location_filter_apply(xqc_moqt_location_t *start,
         if (count == XQC_MOQT_LOCATION_FILTER_MAX_FIELDS) {
             return XQC_ERROR;
         }
-        xqc_int_t n = xqc_vi64_read(p, end, &fields[count++]);
+        xqc_int_t n = xqc_moqt_vi64_read(p, end, &fields[count++]);
         if (n < 0) {
             return XQC_ERROR;
         }
@@ -179,9 +179,9 @@ xqc_moqt_subscription_apply(xqc_moqt_request_t *r,
         if (p->type == XQC_MOQT_PARAM_LARGEST_OBJECT) {
             xqc_moqt_location_t location;
             const uint8_t *end = p->value + p->length;
-            xqc_int_t n = xqc_vi64_read(p->value, end, &location.group_id);
-            if (n < 0 || xqc_vi64_read(p->value + n, end,
-                                       &location.object_id) < 0)
+            xqc_int_t n = xqc_moqt_vi64_read(p->value, end, &location.group_id);
+            if (n < 0 || xqc_moqt_vi64_read(p->value + n, end,
+                                            &location.object_id) < 0)
             {
                 return XQC_MOQT_PROTOCOL_VIOLATION;
             }
@@ -220,7 +220,9 @@ xqc_moqt_subscription_apply(xqc_moqt_request_t *r,
             case XQC_MOQT_PARAM_OBJECT_DELIVERY_TIMEOUT:
             case XQC_MOQT_PARAM_SUBGROUP_DELIVERY_TIMEOUT: {
                 uint64_t value;
-                if (xqc_vi64_read(p->value, p->value + p->length, &value) < 0) {
+                if (xqc_moqt_vi64_read(p->value, p->value + p->length,
+                                       &value) < 0)
+                {
                     return XQC_MOQT_PROTOCOL_VIOLATION;
                 }
                 if (p->type == XQC_MOQT_PARAM_OBJECT_DELIVERY_TIMEOUT) {
@@ -297,12 +299,20 @@ xqc_moqt_track_get(xqc_moqt_session_t *s, const xqc_moqt_message_t *m,
 {
     xqc_int_t n = xqc_moqt_name_encode(&m->track_namespace, &m->track_name,
                                        NULL, 0);
+    if (n < 0) {
+        return NULL;
+    }
     xqc_var_buf_t *name = xqc_moqt_buffer_create(
         s, n, sizeof(*name) + sizeof(xqc_moqt_track_t));
     if (name == NULL) {
         return NULL;
     }
-    xqc_moqt_name_encode(&m->track_namespace, &m->track_name, name->data, n);
+    n = xqc_moqt_name_encode(&m->track_namespace, &m->track_name,
+                             name->data, n);
+    if (n < 0) {
+        xqc_moqt_buffer_free(s, name, sizeof(*name) + sizeof(xqc_moqt_track_t));
+        return NULL;
+    }
     name->data_len = n;
     xqc_moqt_track_t *track = s->tracks;
     while (track != NULL) {

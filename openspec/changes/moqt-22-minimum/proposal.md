@@ -33,7 +33,7 @@ unimplemented `moqt-22-relay` target. This change retains motivation, an
 architecture-decision index, and implementation outline, avoiding duplicate
 specifications and historical progress snapshots.
 
-Affected areas are optional MoQ, a separate public header, common vi64, and
+Affected areas are optional MoQ, its public header and vi64 codec, and
 paired tests. `XQC_ENABLE_MOQ` controls both protocols. QUIC varint, media
 packaging, and FEC semantics remain. See [design.md](design.md) for tradeoffs
 and [tasks.md](tasks.md) for remaining work. Complete documentation is not

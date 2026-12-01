@@ -81,21 +81,13 @@ xqc_moqt_connect(xqc_engine_t *engine, const xqc_moqt_config_t *config,
                        alpn, user_data);
 }
 
-static xqc_int_t
-xqc_moqt_stream_created(xqc_stream_t *transport, void *data)
+static xqc_moqt_stream_t *
+xqc_moqt_stream_attach(xqc_moqt_session_t *s, xqc_stream_t *transport)
 {
-    xqc_moqt_session_t *s = xqc_get_conn_alp_user_data_by_stream(transport);
-    if (s == NULL || s->closed) {
-        return -XQC_EPARAM;
-    }
-    if (s->stream_count == s->config.max_streams) {
-        xqc_moqt_session_close(s, XQC_MOQT_INTERNAL_ERROR);
-        return -XQC_EMALLOC;
-    }
     xqc_moqt_stream_t *st = xqc_calloc(1, sizeof(*st));
     if (st == NULL) {
         xqc_moqt_session_close(s, XQC_MOQT_INTERNAL_ERROR);
-        return -XQC_EMALLOC;
+        return NULL;
     }
     st->session = s;
     st->transport_stream = transport;
@@ -108,6 +100,35 @@ xqc_moqt_stream_created(xqc_stream_t *transport, void *data)
         st->deadline = xqc_monotonic_timestamp() + s->config.timeout;
         xqc_moqt_timer_update(s);
     }
+    return st;
+}
+
+static xqc_int_t
+xqc_moqt_stream_created(xqc_stream_t *transport, void *data)
+{
+    xqc_moqt_session_t *s = xqc_get_conn_alp_user_data_by_stream(transport);
+    if (s == NULL || s->closed) {
+        return -XQC_EPARAM;
+    }
+    xqc_conn_type_t role = s->conn->conn_type;
+    size_t limit = s->config.max_streams;
+    if (!xqc_stream_is_send_only(role, transport->stream_id)) {
+        limit -= (s->control_tx == NULL) + (s->control_rx == NULL);
+    }
+    if (s->stream_count >= limit) {
+        if (s->control_rx == NULL
+            && xqc_stream_is_recv_only(role, transport->stream_id))
+        {
+            /* Section 6.3: identify SETUP before using its reserved slot. */
+            return XQC_OK;
+        }
+        xqc_stream_close_with_error(transport, XQC_MOQT_RESET_EXCESSIVE_LOAD);
+        return -XQC_ELIMIT;
+    }
+    xqc_moqt_stream_t *st = xqc_moqt_stream_attach(s, transport);
+    if (st == NULL) {
+        return -XQC_EMALLOC;
+    }
     if (xqc_stream_get_direction(transport) == XQC_STREAM_BIDI && !s->ready) {
         /* Section 6.3 permits refusing streams received before SETUP. */
         st->discarded = 1;
@@ -116,13 +137,71 @@ xqc_moqt_stream_created(xqc_stream_t *transport, void *data)
     return XQC_OK;
 }
 
+/* Leave a fragmented type in QUIC until the reserved SETUP slot is needed. */
+static xqc_int_t
+xqc_moqt_pending_stream_type(xqc_stream_t *transport, uint64_t *type)
+{
+    uint8_t prefix[XQC_MOQT_VI64_MAX_LEN];
+    size_t len = 0;
+    xqc_list_head_t *pos;
+    xqc_list_for_each(pos, &transport->stream_data_in.frames_tailq) {
+        xqc_stream_frame_t *frame = xqc_list_entry(pos, xqc_stream_frame_t,
+                                                   sf_list);
+        if (frame->data_offset > len) {
+            break;
+        }
+        size_t skip = len - frame->data_offset;
+        if (skip < frame->data_length) {
+            size_t n = xqc_min(sizeof(prefix) - len, frame->data_length - skip);
+            xqc_memcpy(prefix + len, frame->data + skip, n);
+            len += n;
+            if (xqc_moqt_vi64_read(prefix, prefix + len, type) > 0) {
+                return XQC_OK;
+            }
+        }
+    }
+    return -XQC_EAGAIN;
+}
+
 static xqc_int_t
 xqc_moqt_stream_read(xqc_stream_t *transport, void *data)
 {
     xqc_moqt_stream_t *st = data;
     uint8_t buf[XQC_MOQT_READ_CHUNK], fin = 0;
     if (st == NULL) {
-        return -XQC_EPARAM;
+        xqc_moqt_session_t *s = xqc_get_conn_alp_user_data_by_stream(transport);
+        xqc_stream_shutdown_read(transport);
+        if (s == NULL
+            || s->closed
+            || (transport->stream_flag & XQC_STREAM_FLAG_DISCARDED))
+        {
+            return XQC_OK;
+        }
+        size_t limit = s->config.max_streams - (s->control_tx == NULL);
+        xqc_bool_t admit = s->stream_count < limit;
+        if (admit && s->control_rx == NULL && s->stream_count == limit - 1) {
+            uint64_t type;
+            xqc_int_t ret = xqc_moqt_pending_stream_type(transport, &type);
+            if (ret < 0
+                && transport->stream_state_recv < XQC_RECV_STREAM_ST_DATA_RECVD)
+            {
+                return XQC_OK;
+            }
+            admit = ret == XQC_OK && type == XQC_MOQT_MSG_SETUP;
+        }
+        if (!admit) {
+            transport->stream_flag |= XQC_STREAM_FLAG_DISCARDED;
+            if (transport->stream_state_recv == XQC_RECV_STREAM_ST_DATA_RECVD) {
+                xqc_stream_close_discarded_stream(transport);
+                return XQC_OK;
+            }
+            return xqc_stream_close_with_error(transport,
+                                               XQC_MOQT_RESET_EXCESSIVE_LOAD);
+        }
+        st = xqc_moqt_stream_attach(s, transport);
+        if (st == NULL) {
+            return -XQC_EMALLOC;
+        }
     }
     if (st->reading) {
         return XQC_OK;
@@ -169,7 +248,16 @@ xqc_moqt_stream_read(xqc_stream_t *transport, void *data)
 static xqc_int_t
 xqc_moqt_stream_write(xqc_stream_t *transport, void *data)
 {
-    return data == NULL ? -XQC_EPARAM : xqc_moqt_stream_flush(data);
+    if (data != NULL) {
+        return xqc_moqt_stream_flush(data);
+    }
+    if (transport != NULL
+        && (transport->stream_flag & XQC_STREAM_FLAG_DISCARDED))
+    {
+        xqc_stream_shutdown_write(transport);
+        return XQC_OK;
+    }
+    return -XQC_EPARAM;
 }
 
 static void
@@ -270,6 +358,9 @@ xqc_moqt_stream_closed(xqc_stream_t *transport, void *data)
         xqc_moqt_dequeue(s, entry);
     }
     xqc_free(st);
+    if (!s->closed && s->stream_count == s->config.max_streams - 1) {
+        xqc_moqt_fill_resume_reset(s);
+    }
     return XQC_OK;
 }
 

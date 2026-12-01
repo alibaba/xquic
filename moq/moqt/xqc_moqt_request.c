@@ -211,7 +211,11 @@ xqc_moqt_skipped_notify(xqc_moqt_request_t *r, const xqc_moqt_message_t *m)
         xqc_moqt_request_cancel(r, XQC_MOQT_RESET_EXCESSIVE_LOAD);
         return XQC_MOQT_NO_ERROR;
     }
-    xqc_moqt_name_encode(&name, &m->track_name, buf->data, n);
+    n = xqc_moqt_name_encode(&name, &m->track_name, buf->data, n);
+    if (n < 0) {
+        xqc_moqt_buffer_free(s, buf, sizeof(*buf));
+        return XQC_MOQT_INTERNAL_ERROR;
+    }
     struct iovec track_name;
     xqc_moqt_name_decode(buf->data, n, &name, &track_name);
     s->callbacks.on_publish_skipped(r, &name, &track_name, s->user_data);
@@ -284,7 +288,11 @@ xqc_moqt_namespace_prepare(xqc_moqt_request_t *r,
     if (buf == NULL) {
         return -XQC_EMALLOC;
     }
-    xqc_moqt_name_encode(&name, NULL, buf->data, n);
+    n = xqc_moqt_name_encode(&name, NULL, buf->data, n);
+    if (n < 0) {
+        xqc_moqt_buffer_free(s, buf, sizeof(*buf));
+        return n;
+    }
     buf->data_len = n;
     if (xqc_moqt_queue(s, &r->namespaces, buf) != XQC_OK) {
         xqc_moqt_buffer_free(s, buf, sizeof(*buf));
@@ -425,7 +433,11 @@ xqc_moqt_request_queue(xqc_moqt_request_t *r, const xqc_moqt_message_t *m,
     if (buf == NULL) {
         return -XQC_EMALLOC;
     }
-    xqc_moqt_message_encode(m, context, buf->data, n);
+    n = xqc_moqt_message_encode(m, context, buf->data, n);
+    if (n < 0) {
+        xqc_moqt_buffer_free(s, buf, sizeof(*buf));
+        return n;
+    }
     buf->data_len = n;
     xqc_int_t ret = xqc_moqt_queue(s, &r->stream->tx, buf);
     if (ret != XQC_OK) {
@@ -443,6 +455,7 @@ xqc_moqt_request_open(xqc_moqt_session_t *s, const xqc_moqt_message_t *message)
         || s->goaway_sent
         || s->goaway_received
         || s->request_ids_exhausted
+        || s->stream_count >= s->config.max_streams
         || message == NULL
         || !xqc_moqt_is_initial_request(message->type)
         || xqc_moqt_message_encode(message, message->type, NULL, 0) < 0)
@@ -605,7 +618,7 @@ xqc_moqt_largest_append(xqc_moqt_request_t *r, xqc_moqt_message_t *m,
         return XQC_OK;
     }
     if (m->parameter_count > XQC_MOQT_MAX_PARAMETERS) {
-        return -XQC_ELIMIT;
+        return -XQC_EPARAM;
     }
     size_t i = 0;
     while (i < m->parameter_count
@@ -619,16 +632,19 @@ xqc_moqt_largest_append(xqc_moqt_request_t *r, xqc_moqt_message_t *m,
         return XQC_OK;
     }
     if (m->parameter_count == XQC_MOQT_MAX_PARAMETERS) {
-        return -XQC_ELIMIT;
+        return -XQC_EPARAM;
     }
     xqc_moqt_location_t *largest = &sub->track->largest;
-    uint8_t *end = bytes + 2 * XQC_VI64_MAX_LEN;
-    xqc_int_t n = xqc_vi64_write(bytes, end, largest->group_id);
-    n += xqc_vi64_write(bytes + n, end, largest->object_id);
+    uint8_t *p = bytes, *end = bytes + 2 * XQC_MOQT_VI64_MAX_LEN;
+    if (xqc_moqt_vi64_append(&p, end, largest->group_id) != XQC_OK
+        || xqc_moqt_vi64_append(&p, end, largest->object_id) != XQC_OK)
+    {
+        return -XQC_ENOBUF;
+    }
     memmove(m->parameters + i + 1, m->parameters + i,
             (m->parameter_count++ - i) * sizeof(m->parameters[0]));
     m->parameters[i] = (xqc_moq_message_parameter_t){
-        XQC_MOQT_PARAM_LARGEST_OBJECT, n, bytes};
+        XQC_MOQT_PARAM_LARGEST_OBJECT, p - bytes, bytes};
     return XQC_OK;
 }
 
@@ -660,7 +676,7 @@ xqc_moqt_request_send_message(xqc_moqt_request_t *r,
     xqc_int_t notification = m.type == XQC_MOQT_MSG_NAMESPACE
                              || m.type == XQC_MOQT_MSG_NAMESPACE_DONE;
     xqc_int_t skipped = m.type == XQC_MOQT_MSG_PUBLISH_SKIPPED;
-    uint8_t largest[2 * XQC_VI64_MAX_LEN];
+    uint8_t largest[2 * XQC_MOQT_VI64_MAX_LEN];
     xqc_usec_t goaway_deadline = 0;
     if (response) {
         if (r->failed || (!initial_response && !r->pending_received_updates)) {
@@ -816,9 +832,11 @@ xqc_moqt_request_send_message(xqc_moqt_request_t *r,
             }
         }
     }
-    if (xqc_moqt_largest_append(r, &m, largest) != XQC_OK
-        || xqc_moqt_message_encode(&m, context, NULL, 0) < 0)
-    {
+    xqc_int_t ret = xqc_moqt_largest_append(r, &m, largest);
+    if (ret < 0) {
+        return ret;
+    }
+    if (xqc_moqt_message_encode(&m, context, NULL, 0) < 0) {
         return -XQC_EPARAM;
     }
     if (update) {
@@ -831,13 +849,13 @@ xqc_moqt_request_send_message(xqc_moqt_request_t *r,
         }
     }
     if (notification) {
-        xqc_int_t ret = xqc_moqt_namespace_prepare(r, &m, &namespace_entry,
-                                                   &namespace_added);
+        ret = xqc_moqt_namespace_prepare(r, &m, &namespace_entry,
+                                         &namespace_added);
         if (ret != XQC_OK) {
             return ret;
         }
     }
-    xqc_int_t ret = xqc_moqt_request_queue(r, &m, context);
+    ret = xqc_moqt_request_queue(r, &m, context);
     if (ret != XQC_OK) {
         if (namespace_added) {
             xqc_moqt_dequeue(s, namespace_entry);
@@ -996,6 +1014,9 @@ xqc_moqt_publish_track(xqc_moqt_request_t *r, uint64_t publication_id,
     }
     xqc_int_t n = xqc_moqt_name_encode(&m.track_namespace, &m.track_name,
                                        NULL, 0);
+    if (n < 0) {
+        return n;
+    }
     size_t length = sizeof(publication_id) + n;
     xqc_var_buf_t *key = xqc_moqt_buffer_create(s, length, sizeof(*key));
     if (key == NULL) {
@@ -1003,8 +1024,12 @@ xqc_moqt_publish_track(xqc_moqt_request_t *r, uint64_t publication_id,
         return -XQC_EMALLOC;
     }
     xqc_memcpy(key->data, &publication_id, sizeof(publication_id));
-    xqc_moqt_name_encode(&m.track_namespace, &m.track_name,
-                          key->data + sizeof(publication_id), n);
+    n = xqc_moqt_name_encode(&m.track_namespace, &m.track_name,
+                             key->data + sizeof(publication_id), n);
+    if (n < 0) {
+        xqc_moqt_buffer_free(s, key, sizeof(*key));
+        return n;
+    }
     key->data_len = length;
     xqc_list_head_t *pos;
     xqc_list_for_each(pos, &r->publications) {
@@ -1038,7 +1063,7 @@ xqc_moqt_publish_track(xqc_moqt_request_t *r, uint64_t publication_id,
         return -XQC_EMALLOC;
     }
     size_t prefix_count = state->track_namespace.count;
-    if (publication != NULL && s->stream_count < s->config.max_streams) {
+    if (publication != NULL) {
         *publication = xqc_moqt_request_open(s, &m);
         if (*publication != NULL) {
             return XQC_OK;
@@ -1130,7 +1155,8 @@ xqc_moqt_authorize(xqc_moqt_request_t *r, const xqc_moqt_message_t *m,
         const xqc_moq_message_parameter_t *p = &m->parameters[i];
         if (p->type == XQC_MOQT_PARAM_AUTHORIZATION_TOKEN) {
             uint64_t len;
-            xqc_int_t n = xqc_vi64_read(p->value, p->value + p->length, &len);
+            xqc_int_t n = xqc_moqt_vi64_read(p->value, p->value + p->length,
+                                             &len);
             struct iovec value = {p->value + n, len};
             xqc_moqt_token_t *token = &tokens[token_count];
             *session_error = xqc_moqt_token_decode(
@@ -1227,6 +1253,8 @@ xqc_moqt_request_input(xqc_moqt_stream_t *st, const uint8_t *data, size_t len)
         }
         uint64_t error = xqc_moqt_record_id(s, m.request_id);
         if (error) {
+            /* Draft-22 6.4.2.1: ID history spans all request streams. */
+            xqc_moqt_session_close(s, error);
             return error;
         }
         if (initial) {

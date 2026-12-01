@@ -76,6 +76,7 @@ typedef struct {
     unsigned                    request_errors;
     unsigned                    request_goaways;
     unsigned                    request_closed;
+    unsigned                    stream_refusals;
     uint64_t                    last_id;
     uint64_t                    last_error;
     uint64_t                    normalized_error;
@@ -255,6 +256,11 @@ moqt_request_closed(xqc_moqt_request_t *r, const xqc_moqt_error_t *error,
 {
     moqt_endpoint_t *ep = data;
     ep->request_closed++;
+    if (error != NULL && error->context == XQC_MOQT_ERROR_RESET
+        && error->code == XQC_MOQT_RESET_EXCESSIVE_LOAD)
+    {
+        ep->stream_refusals++;
+    }
     if (ep->request == r) {
         ep->request = NULL;
     }
@@ -1028,8 +1034,8 @@ moqt_delivery(moqt_endpoint_t *client, moqt_endpoint_t *server,
     xqc_moqt_message_t m = {.type = XQC_MOQT_MSG_SUBSCRIBE,
         .track_name = {"video", 5}};
     uint8_t timeout[16];
-    xqc_int_t n = xqc_vi64_write(timeout, timeout + sizeof(timeout),
-                                  XQC_MOQT_TEST_DELIVERY_MS);
+    xqc_int_t n = xqc_moqt_vi64_write(timeout, timeout + sizeof(timeout),
+                                      XQC_MOQT_TEST_DELIVERY_MS);
     m.parameter_count = 1;
     m.parameters[0] = (xqc_moq_message_parameter_t){
         XQC_MOQT_PARAM_SUBGROUP_DELIVERY_TIMEOUT, n, timeout};
@@ -1216,11 +1222,12 @@ moqt_fetch(moqt_endpoint_t *client, moqt_endpoint_t *server, xqc_int_t errors)
         xqc_moqt_check(st != NULL);
         if (errors) {
             /* Section 11.4: a first Object cannot inherit G/O or priority. */
-            uint8_t invalid[2 * XQC_VI64_MAX_LEN + 2];
+            uint8_t invalid[2 * XQC_MOQT_VI64_MAX_LEN + 2];
             uint8_t *end = invalid + sizeof(invalid);
-            xqc_int_t len = xqc_vi64_write(invalid, end, XQC_MOQT_FETCH_STREAM);
-            len += xqc_vi64_write(invalid + len, end,
-                                  xqc_moqt_fetch_info(fetch)->request_id);
+            xqc_int_t len = xqc_moqt_vi64_write(invalid, end,
+                                                XQC_MOQT_FETCH_STREAM);
+            len += xqc_moqt_vi64_write(invalid + len, end,
+                                       xqc_moqt_fetch_info(fetch)->request_id);
             invalid[len++] = 0; /* Missing first Group/Object and Priority. */
             invalid[len++] = 0;
             xqc_moqt_check(xqc_stream_send(st->transport_stream, invalid,
@@ -1940,7 +1947,7 @@ moqt_requests(xqc_int_t errors, moqt_test_mode_t mode)
     xqc_moqt_check(client.last_id == 2 && server.last_id == 2);
     xqc_moqt_check(server.candidate_prefix == 'b');
 
-    if (errors) {
+    if (errors == 1) {
         prefix[2] = '!';
         xqc_moqt_check(xqc_moqt_request_send(request, &message) == XQC_OK);
         xqc_complex_case_pump(peers, 2, XQC_MOQT_HANDSHAKE_WAIT_MS);
@@ -1956,7 +1963,14 @@ moqt_requests(xqc_int_t errors, moqt_test_mode_t mode)
         xqc_moqt_check(client.last_error == XQC_MOQT_TEST_UNKNOWN_ERROR);
         xqc_moqt_check(client.normalized_error
                        == XQC_MOQT_REQUEST_INTERNAL_ERROR);
-    } else {
+        server.session->config.max_streams = server.session->stream_count;
+        message.track_namespace.fields[0].iov_base = "b";
+        xqc_moqt_check(xqc_moqt_request_open(client.session, &message) != NULL);
+        xqc_complex_case_pump(peers, 2, XQC_MOQT_HANDSHAKE_WAIT_MS);
+        xqc_moqt_check(client.stream_refusals == 1);
+        xqc_moqt_check(client.closed == 0 && server.closed == 0);
+        server.session->config.max_streams = config.max_streams;
+    } else if (!errors) {
         xqc_moqt_message_t goaway;
         xqc_memzero(&goaway, sizeof(goaway));
         goaway.type = XQC_MOQT_MSG_GOAWAY;
@@ -1984,7 +1998,24 @@ moqt_requests(xqc_int_t errors, moqt_test_mode_t mode)
     xqc_moqt_check(xqc_moqt_request_finish(reverse) == XQC_OK);
     xqc_moqt_check(xqc_moqt_request_finish(client.request) == XQC_OK);
     xqc_complex_case_pump(peers, 2, XQC_MOQT_HANDSHAKE_WAIT_MS);
-    if (errors) {
+    if (errors == 2) {
+        /* Seed receiver history locally, then send one ordinary update. */
+        xqc_moqt_session_t *s = server.session;
+        for (size_t i = 1; i < XQC_MOQT_REQUEST_ID_RANGES; i++) {
+            s->request_ids[i].low = s->request_ids[i].high = 3 * i;
+        }
+        s->request_id_ranges = XQC_MOQT_REQUEST_ID_RANGES;
+        client.session->next_request_id =
+            (s->request_ids[s->request_id_ranges - 1].high + 2)
+            * XQC_MOQT_REQUEST_ID_STEP;
+        message = (xqc_moqt_message_t){.type = XQC_MOQT_MSG_REQUEST_UPDATE};
+        xqc_moqt_check(xqc_moqt_request_send(request, &message) == XQC_OK);
+        xqc_complex_case_pump(peers, 2, XQC_MOQT_HANDSHAKE_WAIT_MS);
+        xqc_moqt_check(server.updates == 1);
+        xqc_moqt_check(client.application_error && server.application_error);
+        xqc_moqt_check(client.error == XQC_MOQT_INTERNAL_ERROR
+                       && server.error == XQC_MOQT_INTERNAL_ERROR);
+    } else if (errors) {
         /* Section 6.4.2.1: reuse ID 0 on a new bidi stream is session-fatal. */
         xqc_connection_t *conn = xqc_engine_conns_hash_find(
             client.base.engine, &client.base.cid, 's');
@@ -2060,7 +2091,8 @@ main(int argc, char **argv)
         return moqt_requests(0, XQC_MOQT_TEST_REQUESTS);
     }
     if (argc == 2 && strcmp(argv[1], "request-errors") == 0) {
-        return moqt_requests(1, XQC_MOQT_TEST_REQUESTS);
+        return moqt_requests(1, XQC_MOQT_TEST_REQUESTS)
+               || moqt_requests(2, XQC_MOQT_TEST_REQUESTS);
     }
     if (argc == 2 && strcmp(argv[1], "subscriptions") == 0) {
         return moqt_requests(0, XQC_MOQT_TEST_SUBSCRIPTIONS);

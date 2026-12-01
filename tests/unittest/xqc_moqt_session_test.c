@@ -6,6 +6,7 @@
 #include "moq/moqt/xqc_moqt_session.h"
 #include "moq/moqt/xqc_moqt_codec.h"
 #include "src/transport/xqc_stream.h"
+#include "src/transport/xqc_frame.h"
 #include "src/transport/xqc_datagram.h"
 #include "src/transport/xqc_send_queue.h"
 
@@ -191,6 +192,23 @@ xqc_test_moqt_options(xqc_moqt_stream_t *st, const xqc_moqt_kv_t *options,
     xqc_moqt_message_t msg = {XQC_MOQT_MSG_SETUP, {body, len}};
     xqc_int_t n = xqc_moqt_frame_encode(&msg, wire, sizeof(wire));
     return xqc_moqt_stream_input(st, wire, n, 0);
+}
+
+static void
+xqc_test_moqt_stream_fragment(xqc_stream_t *stream, const uint8_t *data,
+    size_t len)
+{
+    xqc_stream_frame_t *frame = xqc_calloc(1, sizeof(*frame));
+    CU_ASSERT_PTR_NOT_NULL_FATAL(frame);
+    frame->data = xqc_malloc(len);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(frame->data);
+    xqc_memcpy(frame->data, data, len);
+    frame->data_length = len;
+    frame->data_offset = stream->stream_data_in.merged_offset_end;
+    CU_ASSERT_EQUAL_FATAL(xqc_insert_stream_frame(stream->stream_conn, stream,
+                                                  frame), XQC_OK);
+    CU_ASSERT_EQUAL(stream->stream_if->stream_read_notify(stream,
+                    stream->user_data), XQC_OK);
 }
 
 void
@@ -664,11 +682,27 @@ xqc_test_moqt_session_lifecycle(void)
     xqc_test_moqt_destroy(&f);
 
     xqc_test_moqt_init(&f, 0);
-    f.session->config.max_streams = 2;
+    f.session->config.max_streams = XQC_MOQT_CONTROL_STREAM_COUNT;
+    xqc_stream_t *peer = xqc_create_stream_with_conn(f.conn, XQC_SVR_UNI,
+        XQC_SVR_UNI, NULL, NULL);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(peer);
+    const uint8_t setup[] = {0xaf, 0, 0, 0};
+    xqc_test_moqt_stream_fragment(peer, setup, 1);
+    CU_ASSERT_EQUAL(f.session->stream_count, 0);
     xqc_test_moqt_start(&f);
-    CU_ASSERT_PTR_NOT_NULL(xqc_test_moqt_incoming(&f));
+    xqc_stream_t *early = xqc_create_stream_with_conn(f.conn, XQC_SVR_UNI + 4,
+        XQC_SVR_UNI, NULL, NULL);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(early);
+    const uint8_t type = XQC_MOQT_SUBGROUP_FIXED_BITS;
+    xqc_test_moqt_stream_fragment(early, &type, sizeof(type));
+    CU_ASSERT(early->stream_flag & XQC_STREAM_FLAG_STOP_SENDING_SENT);
+    CU_ASSERT_EQUAL(f.session->stream_count, 1);
+    xqc_test_moqt_stream_fragment(peer, setup + 1, sizeof(setup) - 1);
+    CU_ASSERT_EQUAL(f.ready, 1);
+    CU_ASSERT_PTR_EQUAL(f.session->control_rx, peer->user_data);
     CU_ASSERT_PTR_NULL(xqc_test_moqt_incoming(&f));
-    CU_ASSERT_EQUAL(f.error, XQC_MOQT_INTERNAL_ERROR);
+    CU_ASSERT_EQUAL(f.session->stream_count, XQC_MOQT_CONTROL_STREAM_COUNT);
+    CU_ASSERT_FALSE(f.session->closed);
     xqc_test_moqt_destroy(&f);
 }
 
@@ -689,15 +723,15 @@ xqc_test_moqt_padding_and_goaway_errors(void)
         xqc_test_moqt_destroy(&f);
     }
     xqc_test_moqt_init(&f, 0);
-    uint8_t padding[XQC_VI64_MAX_LEN];
-    xqc_int_t n = xqc_vi64_write(padding, padding + sizeof(padding),
-                                 XQC_MOQT_PADDING_STREAM);
+    uint8_t padding[XQC_MOQT_VI64_MAX_LEN];
+    xqc_int_t n = xqc_moqt_vi64_write(padding, padding + sizeof(padding),
+                                      XQC_MOQT_PADDING_STREAM);
     xqc_moqt_stream_t *st = xqc_test_moqt_incoming(&f);
     CU_ASSERT_EQUAL(xqc_moqt_stream_input(st, padding, n, 1), XQC_OK);
     CU_ASSERT_EQUAL(st->kind, XQC_MOQT_STREAM_PADDING);
     CU_ASSERT_EQUAL(xqc_moqt_stream_input(st, padding, n, 0), XQC_OK);
-    n = xqc_vi64_write(padding, padding + sizeof(padding),
-                       XQC_MOQT_PADDING_DATAGRAM);
+    n = xqc_moqt_vi64_write(padding, padding + sizeof(padding),
+                            XQC_MOQT_PADDING_DATAGRAM);
     size_t allocated = f.session->buffered_bytes;
     xqc_moqt_datagram_callbacks.datagram_read_notify(f.conn, f.session,
                                                      padding, n, 0);
@@ -1063,6 +1097,10 @@ xqc_test_moqt_request_ids(void)
         xqc_test_moqt_request_init(&f, server);
         xqc_moqt_message_t m = {0};
         m.type = XQC_MOQT_MSG_PUBLISH_NAMESPACE;
+        f.session->config.max_streams = f.session->stream_count;
+        CU_ASSERT_PTR_NULL(xqc_moqt_request_open(f.session, &m));
+        CU_ASSERT_FALSE(f.session->closed);
+        f.session->config.max_streams = XQC_MOQT_DEFAULT_STREAMS;
         xqc_moqt_request_t *a = xqc_moqt_request_open(f.session, &m);
         xqc_moqt_request_t *b = xqc_moqt_request_open(f.session, &m);
         CU_ASSERT_PTR_NOT_NULL_FATAL(a);
@@ -1094,6 +1132,35 @@ xqc_test_moqt_request_ids(void)
         xqc_test_moqt_request_input(xqc_test_moqt_request_stream(&f), &m,
                                     m.type, 0) < 0);
     CU_ASSERT_EQUAL(f.error, XQC_MOQT_INVALID_REQUEST_ID);
+    xqc_test_moqt_destroy(&f);
+
+    /* Draft-22 6.4.2.1: updates share the session's request ID history. */
+    xqc_test_moqt_request_init(&f, 1);
+    f.reply = 1;
+    xqc_moqt_stream_t *st = xqc_test_moqt_request_stream(&f);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(st);
+    m = (xqc_moqt_message_t){.type = XQC_MOQT_MSG_SUBSCRIBE_NAMESPACE};
+    CU_ASSERT_EQUAL_FATAL(xqc_test_moqt_request_input(st, &m, m.type, 0),
+                          XQC_OK);
+    xqc_moqt_session_t *s = f.session;
+    for (size_t i = 1; i < XQC_MOQT_REQUEST_ID_RANGES; i++) {
+        s->request_ids[i].low = s->request_ids[i].high = 3 * i;
+    }
+    s->request_id_ranges = XQC_MOQT_REQUEST_ID_RANGES;
+    uint64_t context = m.type;
+    m.type = XQC_MOQT_MSG_REQUEST_UPDATE;
+    m.request_id = XQC_MOQT_REQUEST_ID_STEP;
+    CU_ASSERT_EQUAL(xqc_test_moqt_request_input(st, &m, context, 0), XQC_OK);
+    CU_ASSERT_EQUAL(s->request_ids[0].high, 1);
+    CU_ASSERT_EQUAL(s->request_id_ranges, XQC_MOQT_REQUEST_ID_RANGES);
+    CU_ASSERT_FALSE(s->closed);
+
+    m.request_id = (s->request_ids[s->request_id_ranges - 1].high + 2)
+                   * XQC_MOQT_REQUEST_ID_STEP;
+    CU_ASSERT(xqc_test_moqt_request_input(st, &m, context, 0) < 0);
+    CU_ASSERT_TRUE(s->closed);
+    CU_ASSERT_EQUAL(f.error, XQC_MOQT_INTERNAL_ERROR);
+    CU_ASSERT_EQUAL(f.messages, 2);
     xqc_test_moqt_destroy(&f);
 }
 
@@ -1804,11 +1871,11 @@ xqc_test_moqt_subscription_boundaries(void)
             XQC_MOQT_PARAM_LOCATION_FILTER, next_object ? 1 : 2, filter};
         xqc_moqt_request_t *r = xqc_moqt_request_open(f.session, &m);
         CU_ASSERT_PTR_NOT_NULL_FATAL(r);
-        uint8_t largest[XQC_VI64_MAX_LEN * 2];
-        xqc_int_t n = xqc_vi64_write(largest, largest + sizeof(largest),
-                                     UINT64_MAX);
-        n += xqc_vi64_write(largest + n, largest + sizeof(largest),
-                            UINT64_MAX);
+        uint8_t largest[XQC_MOQT_VI64_MAX_LEN * 2];
+        xqc_int_t n = xqc_moqt_vi64_write(largest, largest + sizeof(largest),
+                                          UINT64_MAX);
+        n += xqc_moqt_vi64_write(largest + n, largest + sizeof(largest),
+                                 UINT64_MAX);
         ok.type = XQC_MOQT_MSG_SUBSCRIBE_OK;
         ok.parameter_count = 1;
         ok.parameters[0] = (xqc_moq_message_parameter_t){
@@ -2371,6 +2438,10 @@ xqc_test_moqt_subgroup_send(void)
     f.session->callbacks.on_stream_closed = xqc_test_moqt_subgroup_closed;
     f.session->callbacks.on_writable = xqc_test_moqt_subgroup_writable;
     CU_ASSERT_PTR_NULL(xqc_moqt_subgroup_open(NULL, 1, 2, 7, 1, 1));
+    f.session->config.max_streams = f.session->stream_count;
+    CU_ASSERT_PTR_NULL(xqc_moqt_subgroup_open(sub, 1, 2, 7, 1, 1));
+    CU_ASSERT_FALSE(f.session->closed);
+    f.session->config.max_streams = XQC_MOQT_DEFAULT_STREAMS;
     xqc_moqt_stream_t *st = xqc_moqt_subgroup_open(sub, 1, 2, 7, 1, 1);
     CU_ASSERT_PTR_NOT_NULL_FATAL(st);
     CU_ASSERT_PTR_NULL(sub->track->groups);
@@ -2637,7 +2708,7 @@ xqc_test_moqt_subgroup_limits(void)
     CU_ASSERT_PTR_NOT_NULL_FATAL(wire);
     xqc_memzero(properties, XQC_MOQT_KV_MAX_VALUE);
     xqc_moqt_kv_t kv = {1, {.bytes = {properties,
-        XQC_MOQT_KV_MAX_VALUE - 1 - xqc_vi64_len(XQC_MOQT_KV_MAX_VALUE)}}};
+        XQC_MOQT_KV_MAX_VALUE - 1 - xqc_moqt_vi64_len(XQC_MOQT_KV_MAX_VALUE)}}};
     xqc_int_t props = xqc_moqt_kv_encode(&kv, 0, wire, XQC_MOQT_RX_LIMIT);
     CU_ASSERT_EQUAL(props, XQC_MOQT_KV_MAX_VALUE);
     xqc_memcpy(properties, wire, props);
@@ -2849,13 +2920,18 @@ xqc_test_moqt_delivery_timeout(void)
         xqc_moqt_stream_t *st = xqc_moqt_subgroup_open(sub, 0, 0, 7, 0, 0);
         CU_ASSERT_PTR_NOT_NULL_FATAL(st);
         size_t budget = f.session->config.max_buffered_bytes;
-        f.session->config.max_buffered_bytes = f.session->buffered_bytes;
+        size_t used = f.session->buffered_bytes;
+        /* Even an empty FIN needs one byte of buffer capacity. */
+        f.session->config.max_buffered_bytes = used + sizeof(xqc_var_buf_t);
         CU_ASSERT_EQUAL(xqc_moqt_stream_finish(st), -XQC_EAGAIN);
+        CU_ASSERT_EQUAL(f.session->buffered_bytes, used);
+        CU_ASSERT_FALSE(st->tx_fin);
         xqc_usec_t origin = st->state.data.finish_time;
         CU_ASSERT_NOT_EQUAL(origin, 0);
-        f.session->config.max_buffered_bytes = budget;
+        f.session->config.max_buffered_bytes = used + XQC_MOQT_TX_OVERHEAD + 1;
         CU_ASSERT_EQUAL(xqc_moqt_stream_finish(st), XQC_OK);
         CU_ASSERT_TRUE(st->tx_fin_sent);
+        f.session->config.max_buffered_bytes = budget;
         CU_ASSERT_EQUAL(st->state.data.finish_time, origin);
         CU_ASSERT_EQUAL(xqc_moqt_subgroup_deadline(st), origin + 10000);
         /* UPDATE changes the bound without moving its origin. */
@@ -3169,6 +3245,10 @@ xqc_test_moqt_fetch_send(void)
         CU_ASSERT_EQUAL(xqc_test_moqt_fetch_response(r, 3, 9), XQC_OK);
         CU_ASSERT_EQUAL(fetch->info.group_order, order);
         CU_ASSERT_TRUE(fetch->info.has_fill_timeout);
+        f.session->config.max_streams = f.session->stream_count;
+        CU_ASSERT_PTR_NULL(xqc_moqt_fetch_open(fetch));
+        CU_ASSERT_FALSE(f.session->closed);
+        f.session->config.max_streams = XQC_MOQT_DEFAULT_STREAMS;
         xqc_moqt_stream_t *st = xqc_moqt_fetch_open(fetch);
         CU_ASSERT_PTR_NOT_NULL_FATAL(st);
         CU_ASSERT_PTR_NULL(xqc_moqt_fetch_open(fetch));
@@ -3694,9 +3774,20 @@ xqc_test_moqt_fill_lifecycle(void)
         if (!blocked) {
             f.session->callbacks.on_fetch_ready = NULL;
         }
+        xqc_moqt_stream_t *spare = xqc_test_moqt_incoming(&f);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(spare);
+        f.session->config.max_streams = f.session->stream_count;
         CU_ASSERT_EQUAL(xqc_test_moqt_fill_response(r, 1), XQC_OK);
         xqc_moqt_fetch_t *fetch = f.session->fetches;
         CU_ASSERT_PTR_NOT_NULL_FATAL(fetch);
+        if (!blocked) {
+            CU_ASSERT_TRUE(fetch->reset_pending);
+            CU_ASSERT_EQUAL(f.fetch_closed, 0);
+            CU_ASSERT_PTR_NULL(xqc_moqt_fetch_open(fetch));
+        }
+        CU_ASSERT_FALSE(f.session->closed);
+        xqc_moqt_stream_callbacks.stream_close_notify(spare->transport_stream,
+                                                      spare);
         xqc_moqt_stream_t *st = blocked ? xqc_moqt_fetch_open(fetch)
                                         : fetch->stream;
         CU_ASSERT_PTR_NOT_NULL_FATAL(st);
@@ -3731,6 +3822,18 @@ xqc_test_moqt_fill_lifecycle(void)
         CU_ASSERT_EQUAL(xqc_moqt_request_send(r, &done), XQC_OK);
         xqc_test_moqt_destroy(&f);
     }
+
+    moqt_fixture_t f;
+    uint8_t empty = 0;
+    xqc_moqt_request_t *r = xqc_test_moqt_fill_request(&f, 1, &empty, 1, 1,
+        XQC_MOQT_FILTER_NONE);
+    f.session->config.max_streams = f.session->stream_count;
+    f.session->callbacks.on_fetch_ready = NULL;
+    CU_ASSERT_EQUAL(xqc_test_moqt_fill_response(r, 1), XQC_OK);
+    CU_ASSERT_TRUE(f.session->fetches->reset_pending);
+    xqc_moqt_request_cancel(r, XQC_MOQT_RESET_CANCELLED);
+    xqc_test_moqt_destroy(&f);
+    CU_ASSERT_EQUAL(f.fetch_closed, 1);
 }
 
 void

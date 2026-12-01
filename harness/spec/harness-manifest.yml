@@ -362,6 +362,9 @@ modules:
         validation:
           level: targeted
           unit:
+            - xqc_test_moqt_vi64_vectors
+            - xqc_test_moqt_vi64_bounds
+            - xqc_test_moqt_vi64_nonminimal
             - xqc_test_moqt_subgroup_codec
             - xqc_test_moqt_subgroup_codec_errors
             - xqc_test_moqt_subgroup_scheduling

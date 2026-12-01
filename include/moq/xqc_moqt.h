@@ -30,6 +30,7 @@ typedef struct {
     xqc_moqt_version_t      version;
     const xqc_moqt_kv_t    *setup_options;
     size_t                  setup_option_count;
+    /* Retained local and peer streams, including both control streams. */
     size_t                  max_streams;
     size_t                  max_buffered_bytes;
     xqc_usec_t              timeout; /* SETUP/partial message timeout in us. */
@@ -66,6 +67,24 @@ const xqc_cid_t *xqc_moqt_connect(xqc_engine_t *engine,
 #define XQC_MOQT_NAME_MAX_LEN 4096
 #define XQC_MOQT_MESSAGE_MAX_BODY UINT16_MAX
 #define XQC_MOQT_KV_MAX_VALUE UINT16_MAX
+
+/* MoQT draft-22 section 8.1. */
+#define XQC_MOQT_VI64_MAX_LEN 9
+
+XQC_EXPORT_PUBLIC_API
+size_t xqc_moqt_vi64_len(uint64_t value);
+
+/*
+ * Read/write one vi64 in [p, end), returning its byte count or -1 if short.
+ * Failure preserves the output. Write uses the minimum width and read accepts
+ * non-minimum widths. Pointers must designate valid buffer storage.
+ */
+XQC_EXPORT_PUBLIC_API
+xqc_int_t xqc_moqt_vi64_write(uint8_t *p, const uint8_t *end, uint64_t value);
+
+XQC_EXPORT_PUBLIC_API
+xqc_int_t xqc_moqt_vi64_read(const uint8_t *p, const uint8_t *end,
+    uint64_t *value);
 
 typedef enum {
     XQC_MOQT_MSG_REQUEST_UPDATE       = 0x02,

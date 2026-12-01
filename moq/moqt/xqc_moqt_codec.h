@@ -9,6 +9,17 @@
 
 #define XQC_MOQT_MICROS_PER_MILLISECOND 1000
 
+static inline xqc_int_t
+xqc_moqt_vi64_append(uint8_t **p, const uint8_t *end, uint64_t value)
+{
+    xqc_int_t n = xqc_moqt_vi64_write(*p, end, value);
+    if (n < 0) {
+        return -XQC_ENOBUF;
+    }
+    *p += n;
+    return XQC_OK;
+}
+
 xqc_int_t xqc_moqt_is_initial_request(uint64_t type);
 xqc_int_t xqc_moqt_is_namespace_request(uint64_t type);
 xqc_int_t xqc_moqt_fill_parameters_decode(

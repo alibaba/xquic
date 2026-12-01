@@ -2,12 +2,75 @@
  * @copyright Copyright (c) 2026, Alibaba Group Holding Limited
  */
 
+#include <limits.h>
 #include "xqc_moqt_codec.h"
 #include "src/common/utils/vint/xqc_variable_len_int.h"
 
+#define XQC_MOQT_VI64_PREFIX_BIT 0x80u
 #define XQC_MOQT_KV_BYTES_BIT 1u
 
 static xqc_int_t xqc_moqt_message_type_valid(uint64_t type);
+
+size_t
+xqc_moqt_vi64_len(uint64_t value)
+{
+    size_t len = 1;
+
+    while (value >= XQC_MOQT_VI64_PREFIX_BIT && len < XQC_MOQT_VI64_MAX_LEN) {
+        value >>= CHAR_BIT - 1;
+        len++;
+    }
+
+    return len;
+}
+
+xqc_int_t
+xqc_moqt_vi64_write(uint8_t *p, const uint8_t *end, uint64_t value)
+{
+    size_t len = xqc_moqt_vi64_len(value);
+
+    if (p > end || (size_t)(end - p) < len) {
+        return -1;
+    }
+
+    for (size_t i = len - 1; i > 0; i--) {
+        p[i] = (uint8_t)value;
+        value >>= CHAR_BIT;
+    }
+
+    p[0] = (uint8_t)(UINT8_MAX << (XQC_MOQT_VI64_MAX_LEN - len))
+           | (uint8_t)value;
+    return (xqc_int_t)len;
+}
+
+xqc_int_t
+xqc_moqt_vi64_read(const uint8_t *p, const uint8_t *end, uint64_t *value)
+{
+    if (p >= end) {
+        return -1;
+    }
+
+    uint64_t result = *p;
+    uint8_t mask = XQC_MOQT_VI64_PREFIX_BIT;
+    size_t len = 1;
+
+    while (result & mask) {
+        result &= ~(uint64_t)mask;
+        mask >>= 1;
+        len++;
+    }
+
+    if ((size_t)(end - p) < len) {
+        return -1;
+    }
+
+    for (size_t i = 1; i < len; i++) {
+        result = (result << CHAR_BIT) | p[i];
+    }
+
+    *value = result;
+    return (xqc_int_t)len;
+}
 
 static xqc_int_t
 xqc_moqt_message_type_valid(uint64_t type)
@@ -52,7 +115,7 @@ xqc_moqt_frame_encode(const xqc_moqt_message_t *msg, uint8_t *buf, size_t cap)
         return -XQC_EPARAM;
     }
 
-    size_t len = xqc_vi64_len(msg->type) + sizeof(uint16_t)
+    size_t len = xqc_moqt_vi64_len(msg->type) + sizeof(uint16_t)
                  + msg->body.iov_len;
     if (buf == NULL) {
         return (xqc_int_t)len;
@@ -61,7 +124,10 @@ xqc_moqt_frame_encode(const xqc_moqt_message_t *msg, uint8_t *buf, size_t cap)
         return -XQC_ENOBUF;
     }
 
-    uint8_t *p = buf + xqc_vi64_write(buf, buf + len, msg->type);
+    uint8_t *p = buf;
+    if (xqc_moqt_vi64_append(&p, buf + len, msg->type) != XQC_OK) {
+        return -XQC_ENOBUF;
+    }
     p = xqc_put_uint16be(p, (uint16_t)msg->body.iov_len);
     if (msg->body.iov_len && msg->body.iov_base != p) {
         xqc_memcpy(p, msg->body.iov_base, msg->body.iov_len);
@@ -80,7 +146,7 @@ xqc_moqt_frame_decode(const uint8_t *buf, size_t len, xqc_moqt_message_t *msg)
     }
 
     uint64_t type;
-    xqc_int_t n = xqc_vi64_read(buf, buf + len, &type);
+    xqc_int_t n = xqc_moqt_vi64_read(buf, buf + len, &type);
     if (n < 0) {
         return -XQC_EAGAIN;
     }
@@ -119,7 +185,7 @@ xqc_moqt_name_encode(const xqc_moqt_namespace_t *ns, const struct iovec *name,
     }
 
     size_t bytes = 0;
-    size_t len = xqc_vi64_len(ns->count);
+    size_t len = xqc_moqt_vi64_len(ns->count);
     for (size_t i = 0; i < ns->count; i++) {
         const struct iovec *field = &ns->fields[i];
         if (field->iov_len == 0
@@ -129,7 +195,7 @@ xqc_moqt_name_encode(const xqc_moqt_namespace_t *ns, const struct iovec *name,
             return -XQC_EPARAM;
         }
         bytes += field->iov_len;
-        len += xqc_vi64_len(field->iov_len) + field->iov_len;
+        len += xqc_moqt_vi64_len(field->iov_len) + field->iov_len;
     }
     if (name != NULL) {
         if ((name->iov_len
@@ -138,7 +204,7 @@ xqc_moqt_name_encode(const xqc_moqt_namespace_t *ns, const struct iovec *name,
         {
             return -XQC_EPARAM;
         }
-        len += xqc_vi64_len(name->iov_len) + name->iov_len;
+        len += xqc_moqt_vi64_len(name->iov_len) + name->iov_len;
     }
     if (buf == NULL) {
         return (xqc_int_t)len;
@@ -147,10 +213,15 @@ xqc_moqt_name_encode(const xqc_moqt_namespace_t *ns, const struct iovec *name,
         return -XQC_ENOBUF;
     }
 
-    uint8_t *p = buf + xqc_vi64_write(buf, buf + len, ns->count);
+    uint8_t *p = buf, *end = buf + len;
+    if (xqc_moqt_vi64_append(&p, end, ns->count) != XQC_OK) {
+        return -XQC_ENOBUF;
+    }
     for (size_t i = 0; i < ns->count + (name != NULL); i++) {
         const struct iovec *field = i < ns->count ? &ns->fields[i] : name;
-        p += xqc_vi64_write(p, buf + len, field->iov_len);
+        if (xqc_moqt_vi64_append(&p, end, field->iov_len) != XQC_OK) {
+            return -XQC_ENOBUF;
+        }
         if (field->iov_len) {
             xqc_memcpy(p, field->iov_base, field->iov_len);
             p += field->iov_len;
@@ -171,7 +242,7 @@ xqc_moqt_name_decode(const uint8_t *buf, size_t len, xqc_moqt_namespace_t *ns,
     }
 
     uint64_t count;
-    xqc_int_t n = xqc_vi64_read(buf, buf + len, &count);
+    xqc_int_t n = xqc_moqt_vi64_read(buf, buf + len, &count);
     if (n < 0) {
         return -XQC_EAGAIN;
     }
@@ -187,7 +258,7 @@ xqc_moqt_name_decode(const uint8_t *buf, size_t len, xqc_moqt_namespace_t *ns,
     size_t bytes = 0;
     for (size_t i = 0; i < result.count + (name != NULL); i++) {
         uint64_t field_len;
-        n = xqc_vi64_read(buf + pos, buf + len, &field_len);
+        n = xqc_moqt_vi64_read(buf + pos, buf + len, &field_len);
         if (n < 0) {
             return -XQC_EAGAIN;
         }
@@ -241,7 +312,7 @@ xqc_moqt_kv_encode(const xqc_moqt_kv_t *kv, uint64_t previous_type,
         return -XQC_EPARAM;
     }
 
-    size_t len = xqc_vi64_len(kv->type - previous_type);
+    size_t len = xqc_moqt_vi64_len(kv->type - previous_type);
     if (kv->type & XQC_MOQT_KV_BYTES_BIT) {
         if (kv->value.bytes.iov_len > XQC_MOQT_KV_MAX_VALUE
             || (kv->value.bytes.iov_len
@@ -249,11 +320,11 @@ xqc_moqt_kv_encode(const xqc_moqt_kv_t *kv, uint64_t previous_type,
         {
             return -XQC_EPARAM;
         }
-        len += xqc_vi64_len(kv->value.bytes.iov_len)
+        len += xqc_moqt_vi64_len(kv->value.bytes.iov_len)
                + kv->value.bytes.iov_len;
 
     } else {
-        len += xqc_vi64_len(kv->value.integer);
+        len += xqc_moqt_vi64_len(kv->value.integer);
     }
     if (buf == NULL) {
         return (xqc_int_t)len;
@@ -262,15 +333,20 @@ xqc_moqt_kv_encode(const xqc_moqt_kv_t *kv, uint64_t previous_type,
         return -XQC_ENOBUF;
     }
 
-    uint8_t *p = buf + xqc_vi64_write(buf, buf + len, kv->type - previous_type);
+    uint8_t *p = buf, *end = buf + len;
+    if (xqc_moqt_vi64_append(&p, end, kv->type - previous_type) != XQC_OK) {
+        return -XQC_ENOBUF;
+    }
     if (kv->type & XQC_MOQT_KV_BYTES_BIT) {
-        p += xqc_vi64_write(p, buf + len, kv->value.bytes.iov_len);
+        if (xqc_moqt_vi64_append(&p, end, kv->value.bytes.iov_len) != XQC_OK) {
+            return -XQC_ENOBUF;
+        }
         if (kv->value.bytes.iov_len) {
             xqc_memcpy(p, kv->value.bytes.iov_base, kv->value.bytes.iov_len);
         }
 
-    } else {
-        xqc_vi64_write(p, buf + len, kv->value.integer);
+    } else if (xqc_moqt_vi64_append(&p, end, kv->value.integer) != XQC_OK) {
+        return -XQC_ENOBUF;
     }
     return (xqc_int_t)len;
 }
@@ -287,7 +363,7 @@ xqc_moqt_kv_decode(const uint8_t *buf, size_t len, uint64_t previous_type,
     }
 
     uint64_t delta, value;
-    xqc_int_t n = xqc_vi64_read(buf, buf + len, &delta);
+    xqc_int_t n = xqc_moqt_vi64_read(buf, buf + len, &delta);
     if (n < 0) {
         return -XQC_EAGAIN;
     }
@@ -296,7 +372,7 @@ xqc_moqt_kv_decode(const uint8_t *buf, size_t len, uint64_t previous_type,
     }
 
     size_t pos = (size_t)n;
-    n = xqc_vi64_read(buf + pos, buf + len, &value);
+    n = xqc_moqt_vi64_read(buf + pos, buf + len, &value);
     if (n < 0) {
         return -XQC_EAGAIN;
     }
@@ -334,7 +410,7 @@ xqc_moqt_datagram_decode(const uint8_t *buf, size_t len, uint64_t *alias,
     }
     const uint8_t *p = buf, *end = p + len;
     uint64_t type, track_alias;
-    xqc_int_t n = xqc_vi64_read(p, end, &type);
+    xqc_int_t n = xqc_moqt_vi64_read(p, end, &type);
     if (n < 0) {
         return -XQC_EILLEGAL_FRAME;
     }
@@ -357,7 +433,7 @@ xqc_moqt_datagram_decode(const uint8_t *buf, size_t len, uint64_t *alias,
         count--;
     }
     for (size_t i = 0; i < count; i++) {
-        n = xqc_vi64_read(p, end, fields[i]);
+        n = xqc_moqt_vi64_read(p, end, fields[i]);
         if (n < 0) {
             return -XQC_EILLEGAL_FRAME;
         }
@@ -371,7 +447,7 @@ xqc_moqt_datagram_decode(const uint8_t *buf, size_t len, uint64_t *alias,
     }
     if (type & XQC_MOQT_DATAGRAM_PROPERTIES) {
         uint64_t length;
-        n = xqc_vi64_read(p, end, &length);
+        n = xqc_moqt_vi64_read(p, end, &length);
         if (n < 0 || length == 0 || length > (size_t)(end - p - n)) {
             return -XQC_EILLEGAL_FRAME;
         }
@@ -382,7 +458,7 @@ xqc_moqt_datagram_decode(const uint8_t *buf, size_t len, uint64_t *alias,
     }
     if (type & XQC_MOQT_DATAGRAM_STATUS) {
         uint64_t status;
-        n = xqc_vi64_read(p, end, &status);
+        n = xqc_moqt_vi64_read(p, end, &status);
         if (n < 0
             || p + n != end
             || (status != XQC_MOQT_OBJECT_NORMAL
@@ -445,13 +521,13 @@ xqc_moqt_datagram_encode(uint64_t alias, const xqc_moqt_object_t *o,
     uint64_t fields[] = {flags, alias, o->group_id, o->object_id};
     size_t len = sizeof(o->priority);
     for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
-        len += xqc_vi64_len(fields[i]);
+        len += xqc_moqt_vi64_len(fields[i]);
     }
     if (o->properties.iov_len) {
-        len += xqc_vi64_len(o->properties.iov_len) + o->properties.iov_len;
+        len += xqc_moqt_vi64_len(o->properties.iov_len) + o->properties.iov_len;
     }
     if (flags & XQC_MOQT_DATAGRAM_STATUS) {
-        len += xqc_vi64_len(o->status);
+        len += xqc_moqt_vi64_len(o->status);
     }
     if (o->payload.iov_len > INT32_MAX - len) {
         return -XQC_ELIMIT;
@@ -465,16 +541,22 @@ xqc_moqt_datagram_encode(uint64_t alias, const xqc_moqt_object_t *o,
     }
     uint8_t *p = buf, *end = buf + len;
     for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
-        p += xqc_vi64_write(p, end, fields[i]);
+        if (xqc_moqt_vi64_append(&p, end, fields[i]) != XQC_OK) {
+            return -XQC_ENOBUF;
+        }
     }
     *p++ = o->priority;
     if (o->properties.iov_len) {
-        p += xqc_vi64_write(p, end, o->properties.iov_len);
+        if (xqc_moqt_vi64_append(&p, end, o->properties.iov_len) != XQC_OK) {
+            return -XQC_ENOBUF;
+        }
         xqc_memcpy(p, o->properties.iov_base, o->properties.iov_len);
         p += o->properties.iov_len;
     }
     if (flags & XQC_MOQT_DATAGRAM_STATUS) {
-        xqc_vi64_write(p, end, o->status);
+        if (xqc_moqt_vi64_append(&p, end, o->status) != XQC_OK) {
+            return -XQC_ENOBUF;
+        }
     } else if (o->payload.iov_len) {
         xqc_memcpy(p, o->payload.iov_base, o->payload.iov_len);
     }
@@ -485,12 +567,19 @@ xqc_int_t
 xqc_moqt_subgroup_header_decode(const uint8_t *buf, size_t len,
     uint64_t *alias, uint64_t *flags, xqc_moqt_object_t *object)
 {
+    if (alias == NULL
+        || flags == NULL
+        || object == NULL
+        || (buf == NULL && len))
+    {
+        return -XQC_EPARAM;
+    }
     if (len == 0) {
         return -XQC_EAGAIN;
     }
     const uint8_t *p = buf, *end = p + len;
     uint64_t type, track_alias;
-    xqc_int_t n = xqc_vi64_read(p, end, &type);
+    xqc_int_t n = xqc_moqt_vi64_read(p, end, &type);
     if (n < 0) {
         return -XQC_EAGAIN;
     }
@@ -509,7 +598,7 @@ xqc_moqt_subgroup_header_decode(const uint8_t *buf, size_t len,
         count--;
     }
     for (size_t i = 0; i < count; i++) {
-        n = xqc_vi64_read(p, end, fields[i]);
+        n = xqc_moqt_vi64_read(p, end, fields[i]);
         if (n < 0) {
             return -XQC_EAGAIN;
         }
@@ -531,6 +620,9 @@ xqc_int_t
 xqc_moqt_subgroup_header_encode(uint64_t alias, uint64_t flags,
     const xqc_moqt_object_t *o, uint8_t *buf, size_t cap)
 {
+    if (o == NULL || (buf == NULL && cap)) {
+        return -XQC_EPARAM;
+    }
     uint64_t fields[] = {flags, alias, o->group_id, o->subgroup_id};
     size_t count = sizeof(fields) / sizeof(fields[0]);
     if (!(flags & XQC_MOQT_SUBGROUP_EXPLICIT_ID)) {
@@ -538,7 +630,7 @@ xqc_moqt_subgroup_header_encode(uint64_t alias, uint64_t flags,
     }
     size_t len = !(flags & XQC_MOQT_SUBGROUP_DEFAULT_PRIORITY);
     for (size_t i = 0; i < count; i++) {
-        len += xqc_vi64_len(fields[i]);
+        len += xqc_moqt_vi64_len(fields[i]);
     }
     if (buf == NULL) {
         return (xqc_int_t)len;
@@ -548,7 +640,9 @@ xqc_moqt_subgroup_header_encode(uint64_t alias, uint64_t flags,
     }
     uint8_t *p = buf, *end = buf + len;
     for (size_t i = 0; i < count; i++) {
-        p += xqc_vi64_write(p, end, fields[i]);
+        if (xqc_moqt_vi64_append(&p, end, fields[i]) != XQC_OK) {
+            return -XQC_ENOBUF;
+        }
     }
     if (!(flags & XQC_MOQT_SUBGROUP_DEFAULT_PRIORITY)) {
         *p = o->priority;
@@ -561,13 +655,16 @@ xqc_moqt_object_header_decode(const uint8_t *buf, size_t len,
     uint64_t flags, const xqc_moqt_object_t *previous,
     xqc_moqt_object_t *object)
 {
+    if (object == NULL || (buf == NULL && len)) {
+        return -XQC_EPARAM;
+    }
     if (len == 0) {
         return -XQC_EAGAIN;
     }
     const uint8_t *p = buf, *end = buf + len;
     xqc_moqt_object_t o = *object;
     uint64_t delta, length, status;
-    xqc_int_t n = xqc_vi64_read(p, end, &delta);
+    xqc_int_t n = xqc_moqt_vi64_read(p, end, &delta);
     if (n < 0) {
         return -XQC_EAGAIN;
     }
@@ -584,7 +681,7 @@ xqc_moqt_object_header_decode(const uint8_t *buf, size_t len,
     o.properties.iov_base = NULL;
     o.properties.iov_len = 0;
     if (flags & XQC_MOQT_SUBGROUP_PROPERTIES) {
-        n = xqc_vi64_read(p, end, &length);
+        n = xqc_moqt_vi64_read(p, end, &length);
         if (n < 0) {
             return -XQC_EAGAIN;
         }
@@ -599,14 +696,14 @@ xqc_moqt_object_header_decode(const uint8_t *buf, size_t len,
         o.properties.iov_len = length;
         p += length;
     }
-    n = xqc_vi64_read(p, end, &o.payload_length);
+    n = xqc_moqt_vi64_read(p, end, &o.payload_length);
     if (n < 0) {
         return -XQC_EAGAIN;
     }
     p += n;
     o.status = XQC_MOQT_OBJECT_NORMAL;
     if (o.payload_length == 0) {
-        n = xqc_vi64_read(p, end, &status);
+        n = xqc_moqt_vi64_read(p, end, &status);
         if (n < 0) {
             return -XQC_EAGAIN;
         }
@@ -637,6 +734,9 @@ xqc_moqt_object_header_encode(uint64_t flags,
     const xqc_moqt_object_t *previous, const xqc_moqt_object_t *o,
     uint8_t *buf, size_t cap)
 {
+    if (o == NULL || (buf == NULL && cap)) {
+        return -XQC_EPARAM;
+    }
     /* A Datagram cannot be encoded as a stream Object. */
     if (o->datagram || o->range) {
         return -XQC_EPARAM;
@@ -672,12 +772,13 @@ xqc_moqt_object_header_encode(uint64_t flags,
     }
     uint64_t delta = previous == NULL ? o->object_id
         : o->object_id - previous->object_id - 1;
-    size_t len = xqc_vi64_len(delta) + xqc_vi64_len(o->payload_length);
+    size_t len = xqc_moqt_vi64_len(delta)
+                 + xqc_moqt_vi64_len(o->payload_length);
     if (flags & XQC_MOQT_SUBGROUP_PROPERTIES) {
-        len += xqc_vi64_len(o->properties.iov_len) + o->properties.iov_len;
+        len += xqc_moqt_vi64_len(o->properties.iov_len) + o->properties.iov_len;
     }
     if (o->payload_length == 0) {
-        len += xqc_vi64_len(o->status);
+        len += xqc_moqt_vi64_len(o->status);
     }
     if (buf == NULL) {
         return (xqc_int_t)len;
@@ -686,17 +787,23 @@ xqc_moqt_object_header_encode(uint64_t flags,
         return -XQC_ENOBUF;
     }
     uint8_t *p = buf, *end = buf + len;
-    p += xqc_vi64_write(p, end, delta);
+    if (xqc_moqt_vi64_append(&p, end, delta) != XQC_OK) {
+        return -XQC_ENOBUF;
+    }
     if (flags & XQC_MOQT_SUBGROUP_PROPERTIES) {
-        p += xqc_vi64_write(p, end, o->properties.iov_len);
+        if (xqc_moqt_vi64_append(&p, end, o->properties.iov_len) != XQC_OK) {
+            return -XQC_ENOBUF;
+        }
         if (o->properties.iov_len) {
             xqc_memcpy(p, o->properties.iov_base, o->properties.iov_len);
             p += o->properties.iov_len;
         }
     }
-    p += xqc_vi64_write(p, end, o->payload_length);
-    if (o->payload_length == 0) {
-        xqc_vi64_write(p, end, o->status);
+    if (xqc_moqt_vi64_append(&p, end, o->payload_length) != XQC_OK
+        || (o->payload_length == 0
+            && xqc_moqt_vi64_append(&p, end, o->status) != XQC_OK))
+    {
+        return -XQC_ENOBUF;
     }
     return (xqc_int_t)len;
 }
@@ -734,12 +841,15 @@ xqc_int_t
 xqc_moqt_fetch_header_decode(const uint8_t *buf, size_t len, uint8_t order,
     xqc_moqt_fetch_history_t *h, xqc_moqt_object_t *object)
 {
+    if (h == NULL || object == NULL || (buf == NULL && len)) {
+        return -XQC_EPARAM;
+    }
     if (!len) {
         return -XQC_EAGAIN;
     }
     const uint8_t *p = buf, *end = buf + len;
     uint64_t flags, delta;
-    xqc_int_t n = xqc_vi64_read(p, end, &flags);
+    xqc_int_t n = xqc_moqt_vi64_read(p, end, &flags);
     if (n < 0) {
         return -XQC_EAGAIN;
     }
@@ -761,12 +871,12 @@ xqc_moqt_fetch_header_decode(const uint8_t *buf, size_t len, uint8_t order,
             return -XQC_EILLEGAL_FRAME;
         }
         /* Section 11.4.1.2: Range endpoints carry absolute locations. */
-        n = xqc_vi64_read(p, end, &o.group_id);
+        n = xqc_moqt_vi64_read(p, end, &o.group_id);
         if (n < 0) {
             return -XQC_EAGAIN;
         }
         p += n;
-        n = xqc_vi64_read(p, end, &o.object_id);
+        n = xqc_moqt_vi64_read(p, end, &o.object_id);
         if (n < 0) {
             return -XQC_EAGAIN;
         }
@@ -781,7 +891,7 @@ xqc_moqt_fetch_header_decode(const uint8_t *buf, size_t len, uint8_t order,
         }
         o.group_id = h->location.group_id;
         if (flags & XQC_MOQT_FETCH_GROUP) {
-            n = xqc_vi64_read(p, end, &delta);
+            n = xqc_moqt_vi64_read(p, end, &delta);
             if (n < 0) {
                 return -XQC_EAGAIN;
             }
@@ -804,7 +914,7 @@ xqc_moqt_fetch_header_decode(const uint8_t *buf, size_t len, uint8_t order,
         if (!o.datagram) {
             uint64_t mode = flags & XQC_MOQT_FETCH_SUBGROUP_MASK;
             if (mode == XQC_MOQT_FETCH_SUBGROUP_EXPLICIT) {
-                n = xqc_vi64_read(p, end, &o.subgroup_id);
+                n = xqc_moqt_vi64_read(p, end, &o.subgroup_id);
                 if (n < 0) {
                     return -XQC_EAGAIN;
                 }
@@ -824,7 +934,7 @@ xqc_moqt_fetch_header_decode(const uint8_t *buf, size_t len, uint8_t order,
         }
         delta = 1;
         if (flags & XQC_MOQT_FETCH_OBJECT) {
-            n = xqc_vi64_read(p, end, &delta);
+            n = xqc_moqt_vi64_read(p, end, &delta);
             if (n < 0) {
                 return -XQC_EAGAIN;
             }
@@ -851,7 +961,7 @@ xqc_moqt_fetch_header_decode(const uint8_t *buf, size_t len, uint8_t order,
         }
         if (flags & XQC_MOQT_FETCH_PROPERTIES) {
             uint64_t length;
-            n = xqc_vi64_read(p, end, &length);
+            n = xqc_moqt_vi64_read(p, end, &length);
             if (n < 0) {
                 return -XQC_EAGAIN;
             }
@@ -866,7 +976,7 @@ xqc_moqt_fetch_header_decode(const uint8_t *buf, size_t len, uint8_t order,
             o.properties.iov_len = length;
             p += length;
         }
-        n = xqc_vi64_read(p, end, &o.payload_length);
+        n = xqc_moqt_vi64_read(p, end, &o.payload_length);
         if (n < 0) {
             return -XQC_EAGAIN;
         }
@@ -885,6 +995,9 @@ xqc_moqt_fetch_header_encode(uint8_t order,
     const xqc_moqt_fetch_history_t *h, const xqc_moqt_object_t *o,
     uint8_t *buf, size_t cap)
 {
+    if (h == NULL || o == NULL || (buf == NULL && cap)) {
+        return -XQC_EPARAM;
+    }
     if (xqc_moqt_fetch_order_check(order, h, o) != XQC_OK) {
         return -XQC_EPARAM;
     }
@@ -941,12 +1054,13 @@ xqc_moqt_fetch_header_encode(uint8_t order,
     fields[0] = flags;
     size_t len = 0;
     for (size_t i = 0; i < count; i++) {
-        len += xqc_vi64_len(fields[i]);
+        len += xqc_moqt_vi64_len(fields[i]);
     }
     if (!o->range) {
-        len += sizeof(o->priority) + xqc_vi64_len(o->payload_length);
+        len += sizeof(o->priority) + xqc_moqt_vi64_len(o->payload_length);
         if (flags & XQC_MOQT_FETCH_PROPERTIES) {
-            len += xqc_vi64_len(o->properties.iov_len) + o->properties.iov_len;
+            len += xqc_moqt_vi64_len(o->properties.iov_len)
+                   + o->properties.iov_len;
         }
     }
     if (buf == NULL) {
@@ -957,16 +1071,24 @@ xqc_moqt_fetch_header_encode(uint8_t order,
     }
     uint8_t *p = buf, *end = buf + len;
     for (size_t i = 0; i < count; i++) {
-        p += xqc_vi64_write(p, end, fields[i]);
+        if (xqc_moqt_vi64_append(&p, end, fields[i]) != XQC_OK) {
+            return -XQC_ENOBUF;
+        }
     }
     if (!o->range) {
         *p++ = o->priority;
         if (flags & XQC_MOQT_FETCH_PROPERTIES) {
-            p += xqc_vi64_write(p, end, o->properties.iov_len);
+            if (xqc_moqt_vi64_append(&p, end, o->properties.iov_len)
+                != XQC_OK)
+            {
+                return -XQC_ENOBUF;
+            }
             xqc_memcpy(p, o->properties.iov_base, o->properties.iov_len);
             p += o->properties.iov_len;
         }
-        xqc_vi64_write(p, end, o->payload_length);
+        if (xqc_moqt_vi64_append(&p, end, o->payload_length) != XQC_OK) {
+            return -XQC_ENOBUF;
+        }
     }
     return (xqc_int_t)len;
 }

@@ -9,7 +9,7 @@ completion percentages, historical steps, review conclusions, nor run results.
 
 | Layer | Capabilities and dependencies |
 | --- | --- |
-| Codec/transport integration | Common vi64, framing, names/KVP, explicit version, Native QUIC ALPN |
+| Codec/transport integration | MoQT vi64, framing, names/KVP, explicit version, Native QUIC ALPN |
 | Session/Request | SETUP, directional credit, ID/response FIFO, authorization, updates, closure, budgets |
 | Subscription/live delivery | Track/Subscription/Alias, Location/FORWARD, Datagram/Subgroup, shared summaries, completion |
 | Historical delivery | Standalone FETCH, Fill snapshots/live concurrency; application Objects/existence |

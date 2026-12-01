@@ -29,9 +29,9 @@ resumption under its dedicated design; never import legacy fast-RTT state.
 - Track shares a binary Full Track Name. Group/Subgroup retain active
   cross-stream summaries only. Object is borrowed, without an Object tree or
   payload history cache. Full historical validation remains incomplete.
-- Reuse byte views, parameter layout, var_buf/list_buf, vi64, timers, and QUIC.
-  Extend only necessary members. vi64 does not replace QUIC varint, and
-  parameter values do not use KVP parity encoding. Separate codec readers and
+- Reuse byte views, parameter layout, var_buf/list_buf, timers, and QUIC.
+  The MoQT codec implements §8.1 vi64. QUIC uses its own varint.
+  Parameter values do not use KVP parity encoding. Separate codec readers and
   writers; field failure returns immediately without cross-layer error state.
 - Retain active references during callbacks, releasing after transport
   callbacks/current stack. Borrowed bytes cannot outlive a callback.

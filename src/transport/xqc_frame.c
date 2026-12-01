@@ -2105,6 +2105,28 @@ xqc_process_path_challenge_frame(xqc_connection_t *conn, xqc_packet_in_t *packet
             path_challenge_data, xqc_dcid_str(conn->engine, &packet_in->pi_pkt.pkt_dcid));
 
     ret = xqc_write_path_response_frame_to_packet(conn, path, path_challenge_data);
+    if (ret == -XQC_ELIMIT) {
+        /*
+         * The per-connection send queue budget is exhausted and this response
+         * was already dropped and logged by the sender. Skip the remaining
+         * frames of this packet the same way the draining state does, so one
+         * datagram packed with PATH_CHALLENGE frames cannot emit one log line
+         * per frame. The packet is tolerated, so report success.
+         *
+         * Accepted trade-off: this also skips any non-PATH_CHALLENGE frame that
+         * follows in the same datagram, while the datagram is still
+         * acknowledged because PATH_CHALLENGE is ack-eliciting. That needs the
+         * budget to be exhausted at the same time as a peer batches other
+         * frames with its challenges; under that overload the connection is
+         * already unable to write stream or datagram data through the same
+         * budget, so dropping the tail is consistent with RFC 9000 Section
+         * 21.9, which lets an endpoint react to a non-productive flood by
+         * dropping packets.
+         */
+        packet_in->pos = packet_in->last;
+        return XQC_OK;
+    }
+
     if (ret != XQC_OK) {
         xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_write_path_response_frame_to_packet error|%d|", ret);
         return ret;

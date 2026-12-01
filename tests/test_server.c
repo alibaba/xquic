@@ -48,6 +48,8 @@
 #define XQC_TEST_CASE_RELIABLE_RESET_DIRECTION_ERROR 744
 #define XQC_TEST_CASE_RELIABLE_RESET_ZERO_FIN 745
 #define XQC_TEST_CASE_RELIABLE_RESET_ZERO_CLOSE 746
+#define XQC_TEST_CASE_PATH_RESPONSE_COALESCED 747
+#define XQC_TEST_CASE_PATH_RESPONSE_BUDGET_DROP 748
 #define XQC_TEST_CASE_KEY_UPDATE_STALE_DEADLINE 905
 #define XQC_TEST_CASE_RESET_0RTT_DOWNGRADE 909
 #define XQC_TEST_CASE_RESET_0RTT_UPGRADE 910
@@ -1270,6 +1272,13 @@ xqc_server_h3_conn_close_notify(xqc_h3_conn_t *h3_conn, const xqc_cid_t *cid, vo
                || g_test_case == XQC_TEST_CASE_H3_H2_RESERVED_CONTROL_FRAME)
     {
         printf("[h3-control-frame-test]|case:%d|conn_err:%d|\n",
+               g_test_case, stats.conn_err);
+        fflush(stdout);
+
+    } else if (g_test_case == XQC_TEST_CASE_PATH_RESPONSE_COALESCED
+               || g_test_case == XQC_TEST_CASE_PATH_RESPONSE_BUDGET_DROP)
+    {
+        printf("[path-response-flood]|server_conn_close|case:%d|conn_err:%d|\n",
                g_test_case, stats.conn_err);
         fflush(stdout);
     }
@@ -3236,6 +3245,13 @@ int main(int argc, char *argv[]) {
         conn_settings.extended_ack_features = 2;
         conn_settings.max_receive_timestamps_per_ack = 45;
         conn_settings.receive_timestamps_exponent = 0;
+    }
+
+    /* Shrink the per-connection send queue budget so a PATH_CHALLENGE flood
+     * exhausts it within one burst, which is what makes the drop path in
+     * xqc_write_path_response_frame_to_packet observable. */
+    if (g_test_case == XQC_TEST_CASE_PATH_RESPONSE_BUDGET_DROP) {
+        conn_settings.sndq_packets_used_max = 64;
     }
 
     /* Set larger blocked buffer limits for QPACK to avoid triggering limits in tests */

@@ -922,6 +922,21 @@ main(int argc, char *argv[])
                         "xqc_test_stop_sending_spares_other_streams",
                         xqc_test_stop_sending_spares_other_streams)
         || !CU_add_test(pSuite, "xqc_test_process_frame", xqc_test_process_frame)
+        /* CWE-770: PATH_CHALLENGE flood response amplification */
+        || !CU_add_test(pSuite, "xqc_test_path_response_coalescing_single_datagram",
+                        xqc_test_path_response_coalescing_single_datagram)
+        || !CU_add_test(pSuite, "xqc_test_path_response_coalescing_spill_boundary",
+                        xqc_test_path_response_coalescing_spill_boundary)
+        || !CU_add_test(pSuite, "xqc_test_path_response_single_challenge_unchanged",
+                        xqc_test_path_response_single_challenge_unchanged)
+        || !CU_add_test(pSuite, "xqc_test_path_response_no_coalesce_into_probe_packet",
+                        xqc_test_path_response_no_coalesce_into_probe_packet)
+        || !CU_add_test(pSuite, "xqc_test_path_response_no_coalesce_across_paths",
+                        xqc_test_path_response_no_coalesce_across_paths)
+        || !CU_add_test(pSuite, "xqc_test_path_response_budget_exhausted_drops",
+                        xqc_test_path_response_budget_exhausted_drops)
+        || !CU_add_test(pSuite, "xqc_test_path_response_budget_allows_coalesce",
+                        xqc_test_path_response_budget_allows_coalesce)
         || !CU_add_test(pSuite, "xqc_test_multipath_frames_require_negotiation",
                         xqc_test_multipath_frames_require_negotiation)
         || !CU_add_test(pSuite, "xqc_test_multipath_version_requires_negotiation",

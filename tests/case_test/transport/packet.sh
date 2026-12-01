@@ -93,8 +93,90 @@ else
 fi
 
 
-
 }
+
+# CWE-770: one datagram packing 130 PATH_CHALLENGE frames must be answered by
+# one datagram, not by 130 padded ones (RFC 9000 Section 8.2.2 constrains the
+# datagram, not the frame count per datagram).
+case_transport_packet_path_response_coalesced()
+{
+    local client_result
+    local client_marker
+    local server_close
+    local coalesced_count
+    local errlog
+
+    case_test_stop_server
+    rm -f test_session tp_localhost xqc_token path_response_coalesced_client.out \
+        path_response_coalesced_server.out
+    clear_log
+    case_test_start_server ${SERVER_BIN} -l d -e -x 747 \
+        > path_response_coalesced_server.out
+
+    ${CLIENT_BIN} -s 1024 -l d -t 1 -E -x 747 \
+        > path_response_coalesced_client.out 2>&1
+    case_test_wait_for_log path_response_coalesced_server.out \
+        "\\[path-response-flood\\]|server_conn_close|case:747|" 30 0.1 || true
+
+    client_result=`grep ">>>>>>>> pass:1" path_response_coalesced_client.out`
+    client_marker=`grep "\\[path-response-flood\\]|case:747|datagrams:1|challenges:130|" \
+        path_response_coalesced_client.out`
+    server_close=`grep "\\[path-response-flood\\]|server_conn_close|case:747|conn_err:0|" \
+        path_response_coalesced_server.out`
+
+    # the first response allocates a packet, the other 129 coalesce into it
+    coalesced_count=`grep -c "|coalesced|path:0|" slog || true`
+    errlog=`grep_err_log`
+
+    echo "[path-response-flood]|coalesced:${coalesced_count}|errlog:${errlog}|"
+
+    [ -n "${client_result}" ] && [ -n "${client_marker}" ] \
+        && [ -n "${server_close}" ] && [ -z "${errlog}" ] \
+        && [ "${coalesced_count}" -eq 129 ]
+}
+
+
+# CWE-770: once the per-connection send queue budget is exhausted, further path
+# validation responses are dropped and logged once per datagram instead of
+# piling up until the compile-time unacked-packet backstop kills the connection.
+case_transport_packet_path_response_budget_drop()
+{
+    local client_marker
+    local server_close
+    local server_error_close
+    local drop_count
+    local unack_limit_log
+
+    case_test_stop_server
+    rm -f test_session tp_localhost xqc_token path_response_budget_client.out \
+        path_response_budget_server.out
+    clear_log
+    case_test_start_server ${SERVER_BIN} -l d -e -x 748 \
+        > path_response_budget_server.out
+
+    ${CLIENT_BIN} -s 1024 -l d -t 1 -E -x 748 \
+        > path_response_budget_client.out 2>&1
+    case_test_wait_for_log path_response_budget_server.out \
+        "\\[path-response-flood\\]|server_conn_close|case:748|" 60 0.1 || true
+
+    client_marker=`grep "\\[path-response-flood\\]|case:748|datagrams:200|challenges:26000|" \
+        path_response_budget_client.out`
+    server_close=`grep "\\[path-response-flood\\]|server_conn_close|case:748|conn_err:0|" \
+        path_response_budget_server.out`
+    server_error_close=`grep "\\[path-response-flood\\]|server_conn_close|case:748|" \
+        path_response_budget_server.out | grep -v "conn_err:0|"`
+    drop_count=`grep -c "path response dropped, send queue budget exhausted" slog || true`
+    unack_limit_log=`grep "sndq unack packets exceed" slog`
+
+    echo "[path-response-flood]|dropped_datagrams:${drop_count}|"
+
+    # dropping must not escalate into a connection error, and the loose
+    # compile-time backstop must never be reached
+    [ -n "${client_marker}" ] && [ -n "${server_close}" ] \
+        && [ -z "${server_error_close}" ] && [ -z "${unack_limit_log}" ] \
+        && [ "${drop_count}" -gt 0 ]
+}
+
 
 case_transport_packet_large_ack_range_with_30_percent_loss()
 {
@@ -473,6 +555,10 @@ case_test_case "duplicate_packet" --id native --mode self-reporting --run case_t
 case_test_case "packet_with_wrong_cid" --id native --mode self-reporting --run case_transport_packet_packet_with_wrong_cid
 case_test_case "retry_packet_send" --id native --mode self-reporting --run case_transport_packet_retry_packet_send
 case_test_case "large_ack_range_with_30_percent_loss" --id native --mode self-reporting --run case_transport_packet_large_ack_range_with_30_percent_loss --timeout 120
+case_test_case "path_response_coalesced" --id 747 \
+    --run case_transport_packet_path_response_coalesced
+case_test_case "path_response_budget_drop" --id 748 \
+    --run case_transport_packet_path_response_budget_drop
 case_test_case "client_initial_dcid_corruption" --id native --mode self-reporting --run case_transport_packet_client_initial_dcid_corruption
 case_test_case "client_initial_scid_corruption" --id native --mode self-reporting --run case_transport_packet_client_initial_scid_corruption
 case_test_case "server_initial_dcid_corruption" --id native --mode self-reporting --run case_transport_packet_server_initial_dcid_corruption

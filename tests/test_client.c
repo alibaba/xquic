@@ -23,6 +23,7 @@
 #include "src/transport/xqc_conn.h"
 #include "src/transport/xqc_engine.h"
 #include "src/transport/xqc_packet_out.h"
+#include "src/transport/xqc_send_queue.h"
 #include "src/transport/xqc_frame_parser.h"
 #include "src/tls/xqc_crypto.h"
 #include "src/tls/xqc_tls.h"
@@ -124,6 +125,8 @@ printf_null(const char *format, ...)
 #define XQC_TEST_CASE_RELIABLE_RESET_DIRECTION_ERROR 744
 #define XQC_TEST_CASE_RELIABLE_RESET_ZERO_FIN 745
 #define XQC_TEST_CASE_RELIABLE_RESET_ZERO_CLOSE 746
+#define XQC_TEST_CASE_PATH_RESPONSE_COALESCED 747
+#define XQC_TEST_CASE_PATH_RESPONSE_BUDGET_DROP 748
 #define XQC_TEST_CASE_RESET_0RTT_DOWNGRADE 909
 #define XQC_TEST_CASE_RESET_0RTT_UPGRADE 910
 #define XQC_TEST_CASE_RESET_0RTT_DISABLED 911
@@ -2605,6 +2608,80 @@ xqc_client_send_sparse_stream_frames(xqc_connection_t *conn)
 }
 
 
+/*
+ * Pack PATH_CHALLENGE frames into whole datagrams, the shape RFC 9000
+ * Section 8.2.1 asks a peer to avoid and Section 21.9 asks a receiver to
+ * treat as an attack indicator: about 130 nine-byte frames fit in one
+ * 1200-byte datagram, and each one used to be answered with its own padded
+ * 1200-byte datagram.
+ *
+ * Every frame carries the same data, which is also written into
+ * path_challenge_data, so the echoed PATH_RESPONSE frames match and are
+ * accepted instead of being logged as unmatched. xqc_path_validate() only acts
+ * on a VALIDATING path, so accepting them is a no-op here.
+ */
+static void
+xqc_client_send_path_challenge_flood(xqc_connection_t *conn, int datagrams,
+    int frames_per_datagram)
+{
+    xqc_path_ctx_t *path = conn->conn_initial_path;
+    unsigned char data[XQC_PATH_CHALLENGE_DATA_LEN];
+    size_t frame_len = 1 + XQC_PATH_CHALLENGE_DATA_LEN;
+    int d, i, challenges = 0, sent_datagrams = 0;
+
+    if (path == NULL) {
+        return;
+    }
+
+    for (i = 0; i < XQC_PATH_CHALLENGE_DATA_LEN; i++) {
+        data[i] = (unsigned char) (0xC0 + i);
+    }
+    memcpy(path->path_challenge_data, data, XQC_PATH_CHALLENGE_DATA_LEN);
+
+    for (d = 0; d < datagrams; d++) {
+        xqc_packet_out_t *packet_out = xqc_write_new_packet(conn, XQC_PTYPE_SHORT_HEADER);
+        unsigned char *p;
+        int frames = 0;
+
+        if (packet_out == NULL) {
+            break;
+        }
+
+        p = packet_out->po_buf + packet_out->po_used_size;
+        /* keep the datagram within the 1200-byte expansion target so it looks
+         * like an ordinary path validation probe on the wire */
+        while (frames < frames_per_datagram
+               && packet_out->po_used_size + frame_len <= XQC_PATH_RESPONSE_COALESCE_LIMIT
+               && xqc_get_po_remained_size(packet_out) >= frame_len)
+        {
+            *p++ = 0x1a;
+            memcpy(p, data, XQC_PATH_CHALLENGE_DATA_LEN);
+            p += XQC_PATH_CHALLENGE_DATA_LEN;
+            packet_out->po_used_size += frame_len;
+            frames++;
+        }
+
+        if (frames == 0) {
+            xqc_maybe_recycle_packet_out(packet_out, conn);
+            continue;
+        }
+
+        packet_out->po_frame_types |= XQC_FRAME_BIT_PATH_CHALLENGE;
+        /* high priority bypasses this client's own congestion window, so the
+         * whole flood leaves in one burst and reaches the server before any
+         * acknowledgment can drain the server send queue */
+        xqc_send_queue_move_to_high_pri(&packet_out->po_list, conn->conn_send_queue);
+
+        challenges += frames;
+        sent_datagrams++;
+    }
+
+    printf("[path-response-flood]|case:%d|datagrams:%d|challenges:%d|\n",
+           g_test_case, sent_datagrams, challenges);
+    fflush(stdout);
+}
+
+
 static xqc_int_t
 xqc_client_reset_test_read(xqc_stream_t *stream, void *user_data)
 {
@@ -3145,6 +3222,19 @@ xqc_client_h3_conn_handshake_finished(xqc_h3_conn_t *h3_conn, void *user_data)
         || g_test_case == XQC_TEST_CASE_CONN_STREAM_FRAME_RELEASE)
     {
         xqc_client_send_sparse_stream_frames(h3_conn->conn);
+        xqc_conn_continue_send(p_ctx->engine, &user_conn->cid);
+    }
+
+    if (g_test_case == XQC_TEST_CASE_PATH_RESPONSE_COALESCED) {
+        /* one packed datagram: the server must answer it with one datagram */
+        xqc_client_send_path_challenge_flood(h3_conn->conn, 1, 130);
+        xqc_conn_continue_send(p_ctx->engine, &user_conn->cid);
+    }
+
+    if (g_test_case == XQC_TEST_CASE_PATH_RESPONSE_BUDGET_DROP) {
+        /* a burst wide enough to exhaust the server's shrunken send queue
+         * budget before any acknowledgment comes back */
+        xqc_client_send_path_challenge_flood(h3_conn->conn, 200, 130);
         xqc_conn_continue_send(p_ctx->engine, &user_conn->cid);
     }
 

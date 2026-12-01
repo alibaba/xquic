@@ -7,6 +7,15 @@
 
 void xqc_test_process_frame();
 
+/* CWE-770: PATH_CHALLENGE flood response amplification */
+void xqc_test_path_response_coalescing_single_datagram(void);
+void xqc_test_path_response_coalescing_spill_boundary(void);
+void xqc_test_path_response_single_challenge_unchanged(void);
+void xqc_test_path_response_no_coalesce_into_probe_packet(void);
+void xqc_test_path_response_no_coalesce_across_paths(void);
+void xqc_test_path_response_budget_exhausted_drops(void);
+void xqc_test_path_response_budget_allows_coalesce(void);
+
 void xqc_test_multipath_frames_require_negotiation(void);
 
 void xqc_test_multipath_version_requires_negotiation(void);

@@ -1457,6 +1457,9 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite, "xqc_test_new_path_mtu_validation",
                         xqc_test_new_path_mtu_validation)
         || !CU_add_test(pSuite,
+                        "xqc_test_new_path_mtu_challenge_keeps_payload",
+                        xqc_test_new_path_mtu_challenge_keeps_payload)
+        || !CU_add_test(pSuite,
                         "xqc_test_path_validation_timer_not_extended_by_packet",
                         xqc_test_path_validation_timer_not_extended_by_packet)
         || !CU_add_test(pSuite, "xqc_test_multipath_mark_path_wakes_conn",

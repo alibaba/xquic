@@ -152,6 +152,13 @@ struct xqc_path_ctx_s {
     /* Path_state */
     xqc_path_state_t    path_state;
     unsigned char       path_challenge_data[XQC_PATH_CHALLENGE_DATA_LEN];
+    /*
+     * RFC 9000 Section 8.2.3: once path_challenge_prev_set, the payload of
+     * the PATH_CHALLENGE sent before the current one, which a PATH_RESPONSE
+     * still matches
+     */
+    unsigned char       path_challenge_prev[XQC_PATH_CHALLENGE_DATA_LEN];
+    xqc_bool_t          path_challenge_prev_set;
 
     xqc_path_flag_t     path_flag;
 
@@ -303,6 +310,9 @@ void xqc_stream_path_metrics_on_recv(xqc_connection_t *conn, xqc_stream_t *strea
 xqc_msec_t xqc_path_get_idle_timeout(xqc_path_ctx_t *path);
 
 xqc_usec_t xqc_path_get_validation_timeout(xqc_path_ctx_t *path);
+
+xqc_bool_t xqc_path_challenge_data_match(const xqc_path_ctx_t *path,
+    const unsigned char *data);
 
 void xqc_path_validate(xqc_path_ctx_t *path);
 

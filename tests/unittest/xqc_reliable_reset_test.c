@@ -356,16 +356,15 @@ xqc_test_reliable_reset_transport_params(void)
     xqc_conn_settings_t settings = { .proto_version = XQC_VERSION_V1 };
     char cached_streams[] = "initial_max_streams_uni=25x";
     xqc_conn_ssl_config_t ssl = {
+        .transport_parameter_data = cached_streams,
         .transport_parameter_data_len = sizeof(cached_streams) - 1,
     };
-    CU_ASSERT_PTR_NULL(xqc_connect(engine, &settings, NULL, 0, "", 0,
-        &ssl, NULL, 0, "transport", NULL));
-    ssl.transport_parameter_data = cached_streams;
-    CU_ASSERT_PTR_NULL(xqc_connect(engine, &settings, NULL, 0, "", 0,
-        &ssl, NULL, 0, "transport", NULL));
-    ssl.transport_parameter_data_len--; /* Now the declared value is 25. */
-    CU_ASSERT_PTR_NOT_NULL(xqc_connect(engine, &settings, NULL, 0, "", 0,
-        &ssl, NULL, 0, "transport", NULL));
+    const xqc_cid_t *cid = xqc_connect(engine, &settings, NULL, 0, "", 0,
+                                       &ssl, NULL, 0, "transport", NULL);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(cid);
+    conn = xqc_engine_get_conn_by_scid(engine, cid);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    CU_ASSERT_FALSE(xqc_conn_is_ready_to_send_early_data(conn));
     xqc_engine_destroy(engine);
 }
 

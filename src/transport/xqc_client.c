@@ -294,8 +294,10 @@ xqc_client_create_connection(xqc_engine_t *engine, xqc_cid_t dcid, xqc_cid_t sci
         goto fail;
     }
 
-    /* recover server's transport parameter */
-    if (conn_ssl_config->transport_parameter_data_len > 0) {
+    /* RFC 9000 Section 7.4.1: restore cached parameters for 0-RTT. */
+    if (conn_ssl_config->transport_parameter_data_len > 0
+        && xqc_conn_is_ready_to_send_early_data(xc))
+    {
         if (conn_ssl_config->transport_parameter_data == NULL) {
             xqc_log(xc->log, XQC_LOG_ERROR, "|missing cached transport parameter data|");
             XQC_CONN_ERR(xc, TRA_TRANSPORT_PARAMETER_ERROR);

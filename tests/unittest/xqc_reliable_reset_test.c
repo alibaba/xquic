@@ -277,7 +277,6 @@ xqc_test_reliable_reset_transport_params(void)
     CU_ASSERT(xqc_read_transport_params(stored, n + appended, &decoded)
         == -XQC_TLS_MALFORMED_TRANSPORT_PARAM);
 
-    /* Match the internal decimal parser and reset-only cache validation. */
     const char *valid_reset = "reset_stream_at=0001\n";
     strcpy(stored + n, valid_reset);
     CU_ASSERT(xqc_read_transport_params(stored, n + strlen(valid_reset),
@@ -298,6 +297,45 @@ xqc_test_reliable_reset_transport_params(void)
         strcpy(stored + n, invalid_reset[i]);
         CU_ASSERT(xqc_read_transport_params(stored,
             n + strlen(invalid_reset[i]), &decoded)
+            == -XQC_TLS_MALFORMED_TRANSPORT_PARAM);
+    }
+
+    const char records[] = "max_ack_delay=20\n"
+                           " max_ack_delay=25\n"
+                           "max_ack_delay_extra=invalid\n"
+                           "unknown record\n"
+                           "initial_max_data=4611686018427387903";
+    char bounded[sizeof(records) - 1];
+    xqc_memcpy(bounded, records, sizeof(bounded));
+    CU_ASSERT(xqc_read_transport_params(bounded, sizeof(bounded), &decoded)
+        == XQC_OK);
+    CU_ASSERT(decoded.max_ack_delay == 25);
+    CU_ASSERT(decoded.initial_max_data == XQC_VINT_MAX);
+    CU_ASSERT(memcmp(bounded, records, sizeof(bounded)) == 0);
+
+    char terminated[] = "reset_stream_at=1";
+    CU_ASSERT(xqc_read_transport_params(terminated, sizeof(terminated),
+        &decoded) == XQC_OK);
+    CU_ASSERT(decoded.reset_stream_at == XQC_TRUE);
+    CU_ASSERT(xqc_read_transport_params(NULL, 0, &decoded) == XQC_OK);
+    CU_ASSERT(decoded.reset_stream_at == XQC_FALSE);
+    CU_ASSERT(xqc_read_transport_params(NULL, 1, &decoded)
+        == -XQC_TLS_MALFORMED_TRANSPORT_PARAM);
+
+    char embedded_nul[] = "max_ack_delay=25\0x\ninitial_max_data=1";
+    CU_ASSERT(xqc_read_transport_params(embedded_nul,
+        sizeof(embedded_nul) - 1, &decoded)
+        == -XQC_TLS_MALFORMED_TRANSPORT_PARAM);
+
+    char invalid_decimal[][40] = {
+        "max_ack_delay=25x", "max_ack_delay=",
+        "initial_max_data=4611686018427387904",
+    };
+    for (size_t i = 0;
+         i < sizeof(invalid_decimal) / sizeof(invalid_decimal[0]); i++)
+    {
+        CU_ASSERT(xqc_read_transport_params(invalid_decimal[i],
+            strlen(invalid_decimal[i]), &decoded)
             == -XQC_TLS_MALFORMED_TRANSPORT_PARAM);
     }
 }

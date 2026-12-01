@@ -15,6 +15,7 @@
 #include "src/transport/xqc_conn.h"
 #include "src/transport/xqc_multipath.h"
 #include "src/transport/xqc_transport_params.h"
+#include "src/transport/xqc_packet_in.h"
 #include "src/transport/xqc_packet_out.h"
 #include "src/transport/xqc_frame.h"
 #include "src/congestion_control/xqc_cubic.h"
@@ -338,6 +339,130 @@ xqc_test_new_path_mtu_validation(void)
         CU_ASSERT_EQUAL(memcmp(first, path->path_challenge_data,
                                sizeof(first)) != 0, unpadded);
 
+        xqc_test_path_validation_destroy_path(path);
+    }
+
+    xqc_engine_destroy(conn->engine);
+}
+
+
+/* count the PATH_RESPONSE frames ignored as echoing no PATH_CHALLENGE */
+static void
+xqc_test_path_response_log_write(xqc_log_level_t lvl, const void *buf,
+    size_t size, void *user_data)
+{
+    int    *ignored = user_data;
+    char    line[XQC_MAX_LOG_LEN];
+
+    size = xqc_min(size, sizeof(line) - 1);
+    memcpy(line, buf, size);
+    line[size] = '\0';
+
+    if (strstr(line, "|no match path challenge data|") != NULL) {
+        (*ignored)++;
+    }
+}
+
+
+/*
+ * a server receives a PATH_RESPONSE frame echoing data on path 1: whether it
+ * ignores it as echoing no PATH_CHALLENGE that it sent
+ */
+static xqc_bool_t
+xqc_test_path_response_ignored(xqc_connection_t *conn,
+    const unsigned char *data)
+{
+    unsigned char           frame[1 + XQC_PATH_CHALLENGE_DATA_LEN];
+    xqc_packet_in_t         packet_in;
+    xqc_log_callbacks_t     callbacks = {0};
+    xqc_log_callbacks_t    *log_callbacks;
+    void                   *log_user_data;
+    int                     ignored = 0;
+
+    /* the type of a PATH_RESPONSE frame, then its data */
+    frame[0] = 0x1b;
+    memcpy(frame + 1, data, XQC_PATH_CHALLENGE_DATA_LEN);
+
+    memset(&packet_in, 0, sizeof(packet_in));
+    packet_in.pos = frame;
+    packet_in.last = frame + sizeof(frame);
+    packet_in.pi_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+    packet_in.pi_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    packet_in.pi_path_id = 1;
+
+    callbacks.xqc_log_write_err = xqc_test_path_response_log_write;
+    log_callbacks = conn->log->log_callbacks;
+    log_user_data = conn->log->user_data;
+    conn->log->log_callbacks = &callbacks;
+    conn->log->user_data = &ignored;
+
+    CU_ASSERT_EQUAL(xqc_process_frames(conn, &packet_in), XQC_OK);
+
+    conn->log->log_callbacks = log_callbacks;
+    conn->log->user_data = log_user_data;
+
+    return ignored > 0;
+}
+
+
+/*
+ * RFC 9000 Sections 8.2.1 and 8.2.3: a PTO sends the unexpanded
+ * PATH_CHALLENGE of a new path twice when no ACK told the server of its loss.
+ * The PATH_RESPONSE to one copy validates the path, which is challenged again
+ * for its MTU with a new payload, and the PATH_RESPONSE to the other copy
+ * still matches, also when that PATH_CHALLENGE cannot be written. A payload
+ * that no PATH_CHALLENGE carried does not.
+ */
+void
+xqc_test_new_path_mtu_challenge_keeps_payload(void)
+{
+    xqc_connection_t *conn = test_engine_connect();
+    unsigned char sent[XQC_PATH_CHALLENGE_DATA_LEN];
+    unsigned char other[XQC_PATH_CHALLENGE_DATA_LEN];
+    xqc_path_ctx_t *path;
+    size_t pkt_out_size;
+    int queued;
+
+    CU_ASSERT_FATAL(conn != NULL);
+    conn->conn_type = XQC_CONN_TYPE_SERVER;
+    conn->enable_multipath = XQC_TRUE;
+    pkt_out_size = conn->pkt_out_size;
+
+    for (int write_fails = 0; write_fails <= 1; write_fails++) {
+        path = xqc_test_path_validation_create_path(conn);
+        CU_ASSERT_FATAL(path != NULL);
+        xqc_list_add_tail(&path->path_list, &conn->conn_paths_list);
+        CU_ASSERT_EQUAL(xqc_path_init(path, conn), XQC_OK);
+
+        /* its PATH_CHALLENGE went out unexpanded, in two copies */
+        path->path_challenge_unpadded = XQC_TRUE;
+        xqc_memcpy(sent, path->path_challenge_data, sizeof(sent));
+        queued = xqc_test_queued_path_challenges(conn);
+
+        /* the header of the next packet does not fit */
+        if (write_fails) {
+            conn->pkt_out_size = 0;
+        }
+
+        /* the PATH_RESPONSE to the first copy validates the path */
+        CU_ASSERT_FALSE(xqc_test_path_response_ignored(conn, sent));
+        conn->pkt_out_size = pkt_out_size;
+        CU_ASSERT_EQUAL(path->path_state, XQC_PATH_STATE_ACTIVE);
+        CU_ASSERT_EQUAL(xqc_test_queued_path_challenges(conn),
+                        queued + !write_fails);
+
+        /* the PATH_RESPONSE to the second copy */
+        CU_ASSERT_FALSE(xqc_test_path_response_ignored(conn, sent));
+
+        /* data that differs from both payloads */
+        xqc_memcpy(other, sent, sizeof(other));
+        other[0] ^= 0xff;
+        other[1] = path->path_challenge_data[1] ^ 0xff;
+#ifndef XQC_DISABLE_LOG
+        CU_ASSERT_TRUE(xqc_test_path_response_ignored(conn, other));
+#endif
+
+        xqc_list_del_init(&path->path_list);
         xqc_test_path_validation_destroy_path(path);
     }
 

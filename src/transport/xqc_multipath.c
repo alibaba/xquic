@@ -184,6 +184,16 @@ xqc_path_challenge_mtu(xqc_path_ctx_t *path)
     xqc_connection_t *conn = path->parent_conn;
     xqc_int_t ret;
 
+    /*
+     * RFC 9000 Section 8.2.3: a PATH_RESPONSE to the unexpanded PATH_CHALLENGE
+     * still matches. A PTO sends it twice when no ACK told of its loss, and
+     * the PATH_RESPONSE to one copy comes after the one to the other
+     * validated the path.
+     */
+    xqc_memcpy(path->path_challenge_prev, path->path_challenge_data,
+               XQC_PATH_CHALLENGE_DATA_LEN);
+    path->path_challenge_prev_set = XQC_TRUE;
+
     ret = xqc_generate_path_challenge_data(conn, path);
     if (ret == XQC_OK) {
         ret = xqc_write_path_challenge_frame_to_packet(conn, path, XQC_FALSE);
@@ -1443,6 +1453,22 @@ xqc_path_get_validation_timeout(xqc_path_ctx_t *path)
 
     /* RFC 9000 Section 8.2.4: allow multiple PTOs before abandoning. */
     return 3 * xqc_max(current_pto, new_path_pto);
+}
+
+/* PATH_RESPONSE data echoing the current or the previous PATH_CHALLENGE */
+xqc_bool_t
+xqc_path_challenge_data_match(const xqc_path_ctx_t *path,
+    const unsigned char *data)
+{
+    if (memcmp(path->path_challenge_data, data,
+               XQC_PATH_CHALLENGE_DATA_LEN) == 0)
+    {
+        return XQC_TRUE;
+    }
+
+    return path->path_challenge_prev_set
+           && memcmp(path->path_challenge_prev, data,
+                     XQC_PATH_CHALLENGE_DATA_LEN) == 0;
 }
 
 void

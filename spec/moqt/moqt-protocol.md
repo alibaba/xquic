@@ -2253,4 +2253,4 @@ percentages or append historical snapshots elsewhere.
 [tasks]: ../../openspec/changes/moqt-22-minimum/tasks.md
 [interop]: #interop-acceptance
 [unit-registration]: ../../tests/unittest/main.c
-[endpoint-cases]: ../../case_test/moq/request.sh
+[endpoint-cases]: ../../tests/case_test/moq/request.sh

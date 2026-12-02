@@ -337,7 +337,7 @@ errors, and reclamation, not just process exit.
 | Failure/resources | Healthy delivery continues, bounded queues/timers/routes reclaimed | Isolated slow-peer termination, malformed-upstream containment, all-upstream loss terminates affected delivery, no async UAF |
 | Overlapping migration | New subscription succeeds before old cancellation; independent delivery and deduplication during overlap | B1 does not migrate B2; new Sessions inherit neither Aliases nor credentials |
 
-Regression entry point: `case_test/moq/relay.sh`. Case 1475 covers routing,
+Regression entry point: `tests/case_test/moq/relay.sh`. Case 1475 covers routing,
 discovery, filters/pause, Datagrams, and overlapping migration; 1476 covers
 slow-subscriber, authorization, and malformed-Track isolation. Cases 1477/1478
 cover FETCH/Fill success and live delivery after history failure; 1479/1480

@@ -249,7 +249,7 @@ Context:
 Decision:
 
 - Keep `scripts/case_test.sh` as the public endpoint case-test entry point.
-- Add `case_test/manifest.yml` for endpoint case group metadata.
+- Add `tests/case_test/manifest.yml` for endpoint case group metadata.
 - Keep the manifest group-level only: source paths, module labels, feature
   labels, runner paths, execution state, and stable port offsets.
 - Register endpoint cases in their owning group script with `case_test_case`.
@@ -278,8 +278,8 @@ Consequences:
 
 Evidence:
 
-- `case_test/manifest.yml`
-- `case_test/<module>/`
+- `tests/case_test/manifest.yml`
+- `tests/case_test/<module>/`
 - `scripts/case_test.sh`
 - `harness/spec/validation.md`
 - `harness/spec/harness-manifest.yml`

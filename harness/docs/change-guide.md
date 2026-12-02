@@ -82,13 +82,13 @@ Read:
 
 - `harness/spec/validation.md`
 - `harness/spec/harness-manifest.yml`
-- `case_test/manifest.yml`
-- `case_test/README.md`
+- `tests/case_test/manifest.yml`
+- `tests/case_test/README.md`
 
 Update when affected:
 
-- `case_test/manifest.yml` for endpoint group metadata and stable shard ports.
-- `case_test/<module>/` when native case registrations or selected endpoint
+- `tests/case_test/manifest.yml` for endpoint group metadata and stable shard ports.
+- `tests/case_test/<module>/` when native case registrations or selected endpoint
   execution change.
 - `harness/spec/harness-manifest.yml` for test-routing entry points.
 - `harness/spec/validation.md` when validation contracts change.
@@ -100,5 +100,5 @@ Validate:
 - `bash scripts/case_test.sh --from-path <path> --dry-run`
 - `bash scripts/case_test.sh --execute --from-path <path>` only for groups
   marked `execution: implemented`.
-- `case_test/lib/architecture_check.rb "$(pwd)" --all` after runner,
+- `tests/case_test/lib/architecture_check.rb "$(pwd)" --all` after runner,
   selector, or compatibility-wrapper changes.

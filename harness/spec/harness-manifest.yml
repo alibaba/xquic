@@ -61,7 +61,7 @@ global_docs:
     - harness/skills/issue-check/SKILL.md
 
 test_routing:
-  case_manifest: case_test/manifest.yml
+  case_manifest: tests/case_test/manifest.yml
 
 modules:
   webtransport:
@@ -73,7 +73,7 @@ modules:
       - demo/demo_server.c
       - tests/unittest/xqc_webtransport*
       - tests/complex_case/test_webtransport.c
-      - case_test/webtransport/*
+      - tests/case_test/webtransport/*
     read:
       - harness/spec/webtransport/spec.md
       - harness/spec/http3-settings-registration/spec.md
@@ -117,7 +117,7 @@ modules:
       - demo/*
     read:
       - harness/spec/architecture.md
-      - case_test/README.md
+      - tests/case_test/README.md
     validation:
       level: targeted
 
@@ -336,7 +336,7 @@ modules:
       - include/moq/*
       - moq/*
       - spec/moqt/*
-      - case_test/moq/*
+      - tests/case_test/moq/*
     read:
       - spec/moqt/moqt-protocol.md
       - spec/moqt/moqt-relay.md
@@ -359,7 +359,7 @@ modules:
           - moq/moqt/*
           - tests/unittest/xqc_moqt_*_test.*
           - tests/complex_case/test_moqt_negotiation.c
-          - case_test/moq/*
+          - tests/case_test/moq/*
         feature_flags:
           - XQC_ENABLE_MOQ=ON
         validation:

@@ -376,11 +376,11 @@ contents so validation does not leave a source diff.
 ## Targeted Endpoint Case Discovery
 
 Endpoint case routing is discovered through `scripts/case_test.sh` selector
-mode, `case_test/manifest.yml`, and native registrations in group runner
+mode, `tests/case_test/manifest.yml`, and native registrations in group runner
 scripts. The harness manifest remains the source of truth for repository module
 ownership. The case-test manifest owns group-level routing: source paths,
 module labels, feature labels, runner paths, and stable shard ports. New
-endpoint cases belong in the relevant `case_test/<module>/<group>.sh` runner
+endpoint cases belong in the relevant `tests/case_test/<module>/<group>.sh` runner
 and are registered with `case_test_case`; they do not require per-case manifest
 entries.
 
@@ -394,14 +394,14 @@ bash scripts/case_test.sh --from-path src/transport/xqc_stream.c --dry-run
 bash scripts/case_test.sh --feature fec --dry-run
 bash scripts/case_test.sh --execution-plan
 bash scripts/case_test.sh --execute --parallel --jobs 4 --module transport
-case_test/lib/architecture_check.rb "$(pwd)" --all
+tests/case_test/lib/architecture_check.rb "$(pwd)" --all
 ```
 
 Running `scripts/case_test.sh` without selector arguments executes all
 implemented native groups sequentially. Do not report selector output as a
 passing endpoint case result; report it as identified coverage until the
 selected case body is executable. Selected execution schedules only groups
-marked `execution: implemented` in `case_test/manifest.yml`. The architecture
+marked `execution: implemented` in `tests/case_test/manifest.yml`. The architecture
 check verifies complete and unique native case ownership, runner syntax, mock
 parallel scheduling, stable per-shard port/work-dir assignment, and failed-case
 reporting.

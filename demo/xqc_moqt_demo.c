@@ -533,7 +533,7 @@ xqc_demo_moqt_wt_create(xqc_wt_session_t *wt, xqc_http_headers_t *headers,
         channel->session = xqc_moqt_session_create_webtransport_compat(wt,
             &app->config, &callbacks, channel);
     }
-    printf("WT READY status=%u protocol=%s\n",
+    printf("WT READY status=%u protocol=%s compat_draft07=1\n",
         xqc_wt_session_get_response_status(wt), selected);
     if (!channel->session) {
         return XQC_ERROR;

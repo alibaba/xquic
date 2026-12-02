@@ -39,7 +39,7 @@ and working-branch gates before editing.
 ## Change Rules
 
 - Keep changes scoped to the requested behavior. Preserve unrelated edits,
-  staged changes, and untracked files. Leave `third_party/` alone.
+  staged changes, and untracked files.
 - Stop and ask before destructive operations, protected-branch pushes, use of
   required private context, or public protocol changes without a source of truth.
   Never push directly to remote `main` or `master`.

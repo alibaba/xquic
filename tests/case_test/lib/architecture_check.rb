@@ -659,6 +659,11 @@ def parallel_failure_selftest(root)
   groups.each do |group_id, result|
     runner_path = File.join(work_dir, "#{group_id.tr(".", "_")}.sh")
     write_selftest_runner(runner_path, root, group_id, nil, result: result)
+    File.write(runner_path, File.read(runner_path).sub(
+      "selftest_run()\n{\n",
+      "selftest_run()\n{\n" \
+        "    echo '#{group_id} diagnostic' > \"${CASE_TEST_WORK_DIR}/run_tests.log\"\n"
+    ))
   end
 
   manifest = {
@@ -689,6 +694,10 @@ def parallel_failure_selftest(root)
   unless output.include?("[case-test] selftest.fail result=fail") &&
       output.include?("[case-test:selftest.fail] selftest.fail >>>>>>>> pass:0")
     raise "failure selftest did not report failed case\n#{output}"
+  end
+  unless output.include?("[case-test:selftest.fail:cunit] selftest.fail diagnostic") &&
+      !output.include?("selftest.pass diagnostic")
+    raise "failure selftest did not preserve isolated CUnit diagnostics\n#{output}"
   end
 
   puts "parallel_failure_selftest=pass"

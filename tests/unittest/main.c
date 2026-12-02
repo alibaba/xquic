@@ -119,6 +119,12 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite, "xqc_test_h3_optional_frame_errors",
                         xqc_test_h3_optional_frame_errors)
 #ifdef XQC_ENABLE_WEBTRANSPORT
+        || !CU_add_test(pSuite, "xqc_test_wt_connect_headers",
+                        xqc_test_wt_connect_headers)
+        || !CU_add_test(pSuite, "xqc_test_wt_connect_headers_errors",
+                        xqc_test_wt_connect_headers_errors)
+        || !CU_add_test(pSuite, "xqc_test_wt_connect_headers_send_error",
+                        xqc_test_wt_connect_headers_send_error)
         || !CU_add_test(pSuite, "xqc_test_wt_msg_send",
                         xqc_test_wt_msg_send)
         || !CU_add_test(pSuite, "xqc_test_wt_msg_receive",
@@ -191,6 +197,10 @@ main(int argc, char *argv[])
                         xqc_test_wt_datagram_quota)
         || !CU_add_test(pSuite, "xqc_test_wt_server_response_status",
                         xqc_test_wt_server_response_status)
+        || !CU_add_test(pSuite, "xqc_test_wt_session_user_data",
+                        xqc_test_wt_session_user_data)
+        || !CU_add_test(pSuite, "xqc_test_wt_session_user_data_failures",
+                        xqc_test_wt_session_user_data_failures)
         || !CU_add_test(pSuite, "xqc_test_wt_pending_session_limit",
                         xqc_test_wt_pending_session_limit)
         || !CU_add_test(pSuite, "xqc_test_wt_datagram_tracking",

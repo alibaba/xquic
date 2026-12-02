@@ -417,6 +417,10 @@ run_group()
         tail -n "${failure_context_lines}" "${log_file}" |
             sed 's/pass:/raw-pass:/g' |
             sed "s/^/[case-test:${group_id}] /"
+        if [[ -f "${work_dir}/run_tests.log" ]]; then
+            sed "s/^/[case-test:${group_id}:cunit] /" \
+                "${work_dir}/run_tests.log"
+        fi
         return 1
     fi
 

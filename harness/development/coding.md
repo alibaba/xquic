@@ -1,6 +1,8 @@
-# Documentation Specification
+# Coding and Documentation
 
-This specification governs durable comments and repository documentation.
+Follow the [Nginx-derived C style](../../CONTRIBUTING.md#code-style) for
+source changes.
+The rules below govern durable comments and repository documentation.
 
 ## Purpose
 
@@ -37,8 +39,8 @@ or summaries that can be regenerated from nearby code.
 
 - Add implementation comments only for non-obvious invariants, protocol rules,
   lifetime constraints, or compatibility requirements.
-- For protocol behavior, cite the exact RFC or draft section when it materially
-  explains the invariant.
+- For protocol behavior, cite the exact RFC or draft section in a test or a
+  nearby implementation comment when it materially explains the invariant.
 - Do not comment mechanics that are clear from the code.
 
 For comment-only changes, use the [documentation validation rules](validation.md#required-coverage-contract).

@@ -168,10 +168,11 @@ never enter the discoverable set.
 
 After NAMESPACE, C10 uses St to request Tracks. Once Relay accepts St, it
 supplies matching, authorized, established publication sources to
-`xqc_moqt_request_publish`. A source-instance ID is stable for the lifetime of
-one publication; a new publication after reconnection uses a new ID. Reusable
-pointer addresses must not serve as instance IDs. Repeated enumeration when
-sources appear lets the endpoint suppress previously offered/skipped entries.
+`xqc_moqt_request_publish`. Allocate monotonically increasing source-instance
+IDs without reuse within a Relay. A publication keeps its ID for its lifetime;
+a new publication after reconnection gets a new ID. Reusable pointer addresses
+must not serve as instance IDs. Repeated enumeration when sources appear lets
+the endpoint suppress previously offered/skipped entries.
 Relay enumerates authorized publishers whose Namespaces intersect. Each
 publisher peer shares one upstream St with an empty prefix, authorized on
 that hop; do not create overlapping upstream St for multiple downstreams.
@@ -349,14 +350,17 @@ interoperability evidence.
 
 For Relay delivery, apply the
 [MoQT acceptance gate](moqt-protocol.md#implementation-acceptance-and-evidence)
-to a separate primary diff. Measure production-delta coverage against the
-endpoint baseline, including necessary endpoint extensions in that diff.
-Keep the current-head MoQ compatibility matrix, both TLS regression profiles,
-and pinned external runner evidence distinct from local three-node results.
+in an independent PR with the primary diff submitted for review. Require at
+least 90% remote production-delta coverage on the published head, measured
+against the endpoint baseline and including necessary endpoint extensions in
+that diff. Verify the MoQ compatibility matrix and both TLS unit/regression
+profiles on the same head. Record unavailable jobs as acceptance gaps. Keep
+pinned external runner evidence distinct from local three-node results.
 
 Prove routing, rights, multi-publisher behavior, fanout, FETCH/Fill, unknown
-properties, slow consumers, timeouts, and disconnects separately. Endpoint
-self-tests do not validate Relay. Cross-check independent draft-22
+properties, slow consumers, timeouts, and disconnects separately. Verify both
+pending SUB/St arrival orders, including cancellation and re-enumeration.
+Endpoint self-tests do not validate Relay. Cross-check independent draft-22
 publishers/subscribers where possible; record unsupported-peer gaps.
 
 A future cache extension separately defines keys, MAX_CACHE_DURATION, field

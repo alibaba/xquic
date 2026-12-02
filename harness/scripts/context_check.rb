@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "open3"
 require_relative "routing"
 
 def check_markdown(root, relative, errors)
@@ -14,8 +15,17 @@ def check_markdown(root, relative, errors)
       errors << "#{relative}: missing or external local link #{target}"
     end
   end
+end
+
+def check_public_source(root, relative, errors)
+  return if relative == "harness/scripts/context_check.rb"
+
+  content = File.read(File.join(root, relative), encoding: "UTF-8")
   if %r{/(?:Users|home)/[A-Za-z0-9._-]+/}.match(content)
     errors << "#{relative}: user-specific absolute home path"
+  end
+  if %r{\.claude/skills|docs_ai/harness_manifest\.yml}.match(content)
+    errors << "#{relative}: dependency on a retired agent adapter"
   end
   if %r{build/harness|harness/ai_docs/|harness/docs/|harness/pipelines/|harness/spec/harness-manifest\.yml}.match(content)
     errors << "#{relative}: reference to retired harness path"
@@ -24,6 +34,24 @@ def check_markdown(root, relative, errors)
       %r{git@github\.com:|(?:ssh://git@|git://)github\.com/|https://github\.com/[^\s]+\.git}.match(content)
     errors << "#{relative}: resolve Git remotes from contributor configuration"
   end
+end
+
+def check_adapters(root, errors)
+  tracked, = Open3.capture2("git", "-C", root, "ls-files", "-z", "--",
+                           "CLAUDE.md", ".claude/", ".agents/", "harness/private/",
+                           ".ai-context/harness/", binmode: true, err: File::NULL)
+  tracked.force_encoding("UTF-8").split("\0").each do |path|
+    errors << "#{path}: agent adapter or local harness state must remain untracked"
+  end
+
+  path = File.join(root, "CLAUDE.md")
+  return unless File.file?(path)
+
+  content = File.read(path, encoding: "UTF-8")
+  unless content.include?("harness/")
+    errors << "CLAUDE.md: local adapter must point to the repository harness"
+  end
+  check_public_source(root, "CLAUDE.md", errors)
 end
 
 def check_pr_body(root, body_path, errors)
@@ -67,7 +95,7 @@ begin
     errors << "AGENTS.md must expose context selection"
   end
 
-  retired = %w[AGENT.md AGENTS.override.md CLAUDE.md openspec spec case_test
+  retired = %w[AGENT.md AGENTS.override.md openspec spec case_test
                docs_ai harness/ai_docs harness/docs harness/pipelines]
   retired.each do |path|
     absolute = File.join(root, path)
@@ -75,6 +103,7 @@ begin
       errors << "retired instruction or layout path: #{path}"
     end
   end
+  check_adapters(root, errors)
 
   ignores = File.read(File.join(root, ".gitignore"), encoding: "UTF-8").lines.map(&:strip)
   %w[.ai-context/ build/ harness/private/].each do |path|
@@ -89,6 +118,7 @@ begin
 
   raw = %w[task.md plan.md progress.md failures.md handoff.md evidence.md issue-check.md]
   docs = %w[AGENTS.md README.md]
+  sources = docs.dup
   Dir.glob(File.join(root, "harness/**/*")).each do |file|
     next unless File.file?(file)
 
@@ -100,8 +130,13 @@ begin
       errors << "#{relative}: task artifacts belong under .ai-context/harness/"
     end
     docs << relative if name.end_with?(".md")
+    sources << relative if name.end_with?(".md", ".rb", ".sh", ".yml", ".yaml")
+  end
+  Dir.glob(File.join(root, ".github/workflows/*.{yml,yaml}")).each do |file|
+    sources << file[(root.length + 1)..-1] if File.file?(file)
   end
   docs.each { |file| check_markdown(root, file, errors) }
+  sources.each { |file| check_public_source(root, file, errors) }
   check_pr_body(root, ENV["XQC_PR_BODY_PATH"], errors)
   abort errors.uniq.join("\n") unless errors.empty?
 

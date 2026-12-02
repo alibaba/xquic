@@ -41,10 +41,10 @@ diagnosis, review-comment fixes, or code review.
    `Local regression: Complete` or concise failed cases, and `CI: Complete` or
    only incomplete check names.
 10. Write multiline descriptions or comments to a Markdown file first.
-11. After the development pipeline's validation gate passes and the branch is
-    already pushed, create every new code pull request as draft through the
-    available GitHub client using that file. Keep follow-up updates in draft
-    unless the active task is to move the current published head toward review.
+11. Follow the [publication workflow](../../development/delivery.md#publication-workflow)
+    after validation and push. Use the prepared body in the available GitHub
+    client. Keep follow-up updates in draft unless the active task is to move
+    the current published head toward review.
 12. After any code push changes the published PR head, rerun this skill against
     the current base-to-head diff before the PR is updated or moved forward.
     Update the mechanism, validation cases, and aggregate gate summary so they

@@ -3,9 +3,9 @@
 XQUIC validation is layered so local development can get fast feedback while
 pull requests can provide broader evidence.
 
-See the [project instructions](README.md) for related
-architecture and pull-request contracts. Agents executing these commands
-should use the [`xquic-build` skill](../skills/xquic-build/SKILL.md) for
+See the [development workflow](README.md) for requirement and branch gates
+and the [delivery contract](delivery.md) for pull requests. Use the
+[`xquic-build` skill](../skills/xquic-build/SKILL.md) for
 build-only platform orientation and the
 [`validate` skill](../skills/validate/SKILL.md) for test or validation gates.
 
@@ -106,6 +106,7 @@ pre-PR evidence for a production behavior change.
 
 Runs the Build level and then the verbose CTest unit suite. The validator
 extracts and records CUnit's `Total`, `Ran`, `Passed`, and `Failed` counts.
+Resolve a failed build before continuing with tests.
 With `XQC_TEST_NAME` unset, the complete-suite gate requires `Ran == Total`
 and `Failed == 0`. A top-level `CTest 1/1` result alone does not satisfy this
 gate.

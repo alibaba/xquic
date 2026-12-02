@@ -24,6 +24,8 @@ description: Debug and fix failing GitHub PR checks for xquic. Use when a PR, br
    fixed and compare the original and UTF-8 locales.
 5. Query `ruby harness/scripts/context.rb --task ci --path <path>` after
    locating the failure.
+   For an implementation fix, select `code` and follow its development
+   preflight before planning the change or inspecting implementation paths.
    Fix the proven cause, rerun the relevant step, and record commands,
    results, and unrun gates in the [task run](../../config/run-state.md).
 

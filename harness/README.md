@@ -26,6 +26,8 @@ task names and missing context files fail. Unmatched paths are explicit.
 A task with `module_context: references` exposes module documents as optional
 and suppresses module validation hints. A combined task that requires
 module context takes precedence.
+Apply the [validation rules](development/validation.md) before executing a
+hint, especially the explicit full-suite gate.
 
 ## Ownership
 
@@ -48,8 +50,11 @@ a feature for public validation profiles. Register specifications in a
 `read` or `references` list. Required glob patterns must match the tree.
 
 Public harness content should work without private state. Keep private
-context in ignored `harness/private/`. Resolve contributor-specific remotes
-from Git. The [run-state contract](config/run-state.md) governs local evidence.
+context in ignored `harness/private/`. Local adapters may point to this harness
+but cannot supply required public steps. Resolve contributor-owned remotes and
+workspace locations from Git or the user request. Keep personal forks and
+absolute home paths out of public procedures. The
+[run-state contract](config/run-state.md) governs local evidence.
 
 ## Maintain and verify
 

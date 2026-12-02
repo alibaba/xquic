@@ -111,6 +111,21 @@ regression incomplete and must be named concisely as a blocker.
 Apply the [case ID publication scan](case-ids.md) before advancing a
 new-case PR or a case-ID-changing draft.
 
+## Publication Workflow
+
+When the local gate passes, use the
+[`git` route](../skills/xquic-safe-push/SKILL.md) to push the scoped branch and
+the [`pr` route](../skills/xquic-pr-formatting/SKILL.md) to create a draft or
+update the existing PR. An explicit local-only stop ends work before
+publication. Resolve push-target ambiguity and apply the root confirmation
+rules before pushing.
+
+Verify the published result after every submission or update. Fetch the PR
+and check its number, URL, base and head SHAs, title, body and line breaks,
+applicable issue/RFC linkage, aggregate gate, and review state. Rerun PR
+formatting after any published head change. Follow the case-ID scan and
+published-head pre-review gates before advancing a code PR to review.
+
 ## Aggregate Gate
 
 Use exactly one aggregate `CONTRIBUTING.md` section. Mark local regression and

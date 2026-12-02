@@ -12,6 +12,8 @@ that the default branch implements every capability or automatically follows
 later drafts. Current specification completeness, implementation status, and
 interop dependencies are maintained in the [capability table][completeness].
 Existing draft-05 and private fast-RTT/0-RTT paths must remain compatible.
+For legacy video framing, receiver behavior, and test evidence, see the
+[legacy video compatibility contract](legacy-video.md).
 
 ## Stable Naming and Compatibility Boundaries
 
@@ -1937,12 +1939,18 @@ within one HTTP/3 connection. Media tooling has its own acceptance scope.
 
 For production changes, cover MoQ enabled/disabled, legacy regression,
 paired unit and endpoint behavior, and at least 90% production delta
-coverage. Verify a MoQ compatibility matrix and both TLS unit and regression
+coverage. Run the applicable harness and formatting checks. Verify a MoQ
+compatibility matrix and both TLS unit and regression
 profiles at the current head. Record a gap when a required matrix or
 profile is unavailable on the published workflow. Record unrun independent
 interoperability, sanitizers, and media combinations. Bind evidence to
 the reviewed commit and allocate new cases through the
 [case ID registry](../../development/case-ids.md).
+
+Deliver remaining capabilities as separate commits with a primary diff and
+user review before starting the next capability. Documentation-only changes
+use their applicable document checks and keep prior runtime evidence tied to
+its original commit.
 
 Normal/abnormal paths above SHALL have unit tests. Also execute these direct
 client/server scenarios, including at least one role reversal. The table

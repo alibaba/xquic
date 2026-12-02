@@ -42,6 +42,31 @@ class HarnessTest < Minitest::Test
     end
   end
 
+  def test_root_entry_links_to_development_constraints
+    guide = File.read(File.join(ROOT, "AGENTS.md"), encoding: "UTF-8")
+    %w[README.md coding.md validation.md delivery.md].each do |name|
+      assert_match(%r{\]\(harness/development/#{Regexp.escape(name)}(?:#[^)]+)?\)}, guide)
+    end
+  end
+
+  def test_project_tasks_disclose_their_development_constraints
+    workflow = "harness/development/README.md"
+    coding = "harness/development/coding.md"
+    validation = "harness/development/validation.md"
+    delivery = "harness/development/delivery.md"
+    {
+      "code" => [workflow, "CONTRIBUTING.md", coding, validation],
+      "docs" => [coding],
+      "build" => [validation],
+      "test" => [validation],
+      "pr" => ["CONTRIBUTING.md", delivery],
+      "pr-review" => ["CONTRIBUTING.md", delivery],
+    }.each do |task, required|
+      read = select_context(ROOT, "--task", task).fetch("read")
+      assert_empty required - read, "#{task} is missing required development context"
+    end
+  end
+
   def test_utf8_input_path_matches_or_reports_under_ascii_locale
     with_fixture do |root|
       result = select_context(root, "--task", "docs", "--path", "docs/中文.md")

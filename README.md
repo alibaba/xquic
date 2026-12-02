@@ -162,8 +162,9 @@ sh ../scripts/xquic_test.sh
 ## Optional WebTransport
 
 Native WebTransport is disabled by default. Configure with
-`-DXQC_ENABLE_WEBTRANSPORT=ON` to enable it. Validation and CI builds enable
-it by default. Use `XQC_ENABLE_WEBTRANSPORT=OFF ./scripts/validate.sh test`
+`-DXQC_ENABLE_WEBTRANSPORT=ON` to enable it. Local validation and the
+[lab runner](scripts/xquic_test.sh) enable it by default. Use
+`XQC_ENABLE_WEBTRANSPORT=OFF ./scripts/validate.sh test`
 for disabled local validation. See
 [the WebTransport specification](harness/spec/webtransport/protocol.md) for APIs,
 demos and endpoint checks.

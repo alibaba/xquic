@@ -9,7 +9,9 @@ description: Address actionable GitHub pull request review comments for xquic. U
 
 1. Fetch PR review comments and unresolved threads. Prefer thread-level state when available so resolved items are not reworked.
 2. Classify each comment as actionable, already addressed, question-only, stale, or blocked.
-3. For actionable items, inspect the surrounding source and caller path before editing.
+3. For actionable edits to source, tests, or tooling, select `code` and follow
+   the [mandatory preflight](../../development/README.md) before planning or
+   inspecting implementation paths. Inspect the surrounding source and caller path.
 4. Apply the smallest edits needed to satisfy the comment. Keep unrelated files and user-owned changes untouched.
 5. Re-read the modified path and verify the reviewer concern is actually handled.
 6. Follow `harness/skills/validate/SKILL.md` when the edit affects code, build, or tests.

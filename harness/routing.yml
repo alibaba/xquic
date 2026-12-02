@@ -4,7 +4,11 @@ version: 4
 tasks:
   code:
     when: Implement or change code, tests, or tooling
-    read: [harness/development/README.md]
+    read:
+      - harness/development/README.md
+      - CONTRIBUTING.md
+      - harness/development/coding.md
+      - harness/development/validation.md
   docs:
     when: Edit documentation or comments without changing behavior
     module_context: references
@@ -14,15 +18,18 @@ tasks:
     references: [harness/spec/architecture.md]
   test:
     when: Choose, run, or verify tests and regressions
+    read: [harness/development/validation.md]
     skills: [validate]
   build:
     when: Configure or compile XQUIC and diagnose local build setup
+    read: [harness/development/validation.md]
     skills: [xquic-build]
   ci:
     when: Investigate a failed hosted check or GitHub Actions result
     skills: [gh-fix-ci]
   harness:
     when: Change agent instructions, routing, skills, or harness checks
+    read: [harness/README.md]
     skills: [harness-review]
   long-task:
     when: Persist a plan, continue a task, or hand work off
@@ -41,9 +48,11 @@ tasks:
     skills: [xquic-safe-push]
   pr:
     when: Prepare or update a pull request body or draft
+    read: [CONTRIBUTING.md, harness/development/delivery.md]
     skills: [xquic-pr-formatting]
   pr-review:
     when: Pre-review the published head before moving a draft to review
+    read: [CONTRIBUTING.md, harness/development/delivery.md]
     skills: [xquic-pr-pre-review]
   pr-comments:
     when: Address actionable review comments
@@ -354,6 +363,7 @@ modules:
       - harness/spec/moq/*
       - tests/case_test/moq/*
     references:
+      - harness/spec/moq/legacy-video.md
       - harness/spec/moq/moqt-protocol.md
       - harness/spec/moq/moqt-relay.md
       - harness/spec/architecture.md
@@ -384,7 +394,6 @@ modules:
           - moq/tests/video_jitter_buffer_test.c
           - scripts/moq_scripts/moq_alpn_test.py
           - scripts/moq_scripts/moq_case_test.sh
-          - tests/case_test/moq/negotiation.sh
           - moq/demo/xqc_moq_demo_client.c
           - moq/demo/xqc_moq_demo_server.c
         read: [harness/spec/moq/legacy-video.md]
@@ -397,6 +406,17 @@ modules:
           - tests/unittest/xqc_moqt_*_test.*
           - tests/case_test/moq/request.sh
         read: [harness/spec/moq/moqt-protocol.md]
+      alpn_compatibility:
+        paths:
+          - tests/complex_case/test_moqt_negotiation.c
+          - tests/case_test/moq/negotiation.sh
+        read:
+          - harness/spec/moq/moqt-protocol.md
+          - harness/spec/moq/legacy-video.md
+        update_when:
+          version_selection_changed:
+            - harness/spec/moq/moqt-protocol.md
+            - harness/spec/moq/legacy-video.md
       moqt_relay:
         paths:
           - include/moq/xqc_moqt_relay.h
@@ -404,7 +424,7 @@ modules:
           - tests/complex_case/test_moqt_relay.c
           - tests/unittest/xqc_moqt_relay_test.*
           - tests/case_test/moq/relay.sh
-        read: [harness/spec/moq/moqt-relay.md]
+        read: [harness/spec/moq/moqt-relay.md, harness/spec/moq/moqt-protocol.md]
         update_when:
           relay_contract_changed: [harness/spec/moq/moqt-relay.md]
     features:
@@ -577,7 +597,7 @@ modules:
       - cmake/*
       - xqc_configure.h.in
       - scripts/validate.sh
-    references:
+    read:
       - harness/development/validation.md
     update_when:
       build_behavior_changed:
@@ -590,9 +610,13 @@ modules:
     paths:
       - tests/case_test/*
       - scripts/case_test.sh
-    references: [tests/case_test/README.md]
+    references: [tests/case_test/README.md, harness/development/case-ids.md]
     validation:
       level: targeted
+    submodules:
+      registration:
+        paths: [tests/case_test/manifest.yml]
+        read: [harness/development/case-ids.md]
 
   ci:
     paths:
@@ -600,7 +624,13 @@ modules:
       - harness/scripts/xqc_harness_check.sh
       - harness/scripts/harness_manifest_check.rb
       - scripts/xquic_test.sh
-    references: [harness/development/validation.md]
+    read: [harness/development/validation.md]
+    submodules:
+      harness_gate:
+        paths: [.github/workflows/build.yml]
+        validation:
+          level: harness
+          command: bash harness/scripts/xqc_harness_check.sh
 
   harness:
     paths:

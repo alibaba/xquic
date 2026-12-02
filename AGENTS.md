@@ -48,8 +48,8 @@ and working-branch gates before editing.
   client-to-server coverage and record missing or unrun case evidence as a gap.
 - Cite the exact RFC or draft section in a test or nearby implementation
   comment when it materially explains the protocol invariant.
-- Follow XQUIC's Nginx-derived C style: 4-space indentation, no `//` comments,
-  and an 80-column limit.
+- Run `ruby harness/scripts/check_c_style.rb <base-sha>` for C style
+  (4-space indentation, no `//`, 80 columns) and the `third_party/` boundary.
 - Run `bash harness/scripts/xqc_harness_check.sh` for harness changes.
 
 ## Done Evidence

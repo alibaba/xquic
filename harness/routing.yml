@@ -642,3 +642,9 @@ modules:
     validation:
       level: harness
       command: bash harness/scripts/xqc_harness_check.sh
+    submodules:
+      c_style:
+        paths: [.clang-format, harness/scripts/check_c_style.rb]
+        read: [harness/development/coding.md]
+        update_when:
+          style_check_changed: [harness/development/coding.md]

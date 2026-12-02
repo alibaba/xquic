@@ -73,6 +73,65 @@ class HarnessTest < Minitest::Test
     end
   end
 
+  def test_c_style_reports_formatting_only_on_changed_lines
+    with_c_style_checkout("int legacy=1;\nint before = 1;\n") do |root|
+      source = "int legacy=1;\nint after=2;\n"
+      File.write(File.join(root, "sample.c"), source)
+      legacy = "<replacement offset='10' length='0'> </replacement>"
+      result, status = run_c_style(root, legacy)
+      assert status.success?, result
+
+      changed = "<replacement offset='#{source.index('=2')}' length='0'> </replacement>"
+      result, status = run_c_style(root, legacy + changed)
+      refute status.success?, result
+      assert_match(/sample\.c:2:\d+:.*clang-format/, result)
+      refute_match(/sample\.c:1:/, result)
+      assert_equal source, File.read(File.join(root, "sample.c"))
+    end
+  end
+
+  def test_c_style_checks_line_width_and_lexes_line_comments
+    with_c_style_checkout("/* legacy // text */\n") do |root|
+      source = <<~'C'
+        /* legacy // text */
+        const char *url = "https://example.com";
+        const char *quoted = "\"// not a comment";
+        #include <keep//header.h>
+        int count; // actual comment
+        /\
+        / continued comment marker
+      C
+      source += "/* #{'x' * 81} */\n"
+      File.write(File.join(root, "sample.c"), source)
+      result, status = run_c_style(root)
+      refute status.success?, result
+      assert_match(/sample\.c:5:\d+:.*line comment/, result)
+      assert_match(/sample\.c:6:\d+:.*line comment/, result)
+      assert_match(/sample\.c:8:\d+:.*80 columns/, result)
+      refute_match(/sample\.c:[1-4]:/, result)
+    end
+  end
+
+  def test_c_style_rejects_new_vendor_path_without_a_formatter
+    with_c_style_checkout("int value;\n") do |root|
+      path = File.join(root, "third_party", "new.txt")
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, "vendor content\n")
+      assert system("git", "-C", root, "add", "--", "third_party/new.txt")
+      result, status = run_c_style(root, "", formatter: "/missing/clang-format")
+      refute status.success?, result
+      assert_includes result, "third_party/new.txt"
+    end
+  end
+
+  def test_c_style_keeps_legacy_lines_out_of_a_pure_rename
+    with_c_style_checkout("int legacy=1;\n") do |root|
+      assert system("git", "-C", root, "mv", "sample.c", "renamed file.c")
+      result, status = run_c_style(root, "", formatter: "/missing/clang-format")
+      assert status.success?, result
+    end
+  end
+
   def test_utf8_input_path_matches_or_reports_under_ascii_locale
     with_fixture do |root|
       result = select_context(root, "--task", "docs", "--path", "docs/中文.md")
@@ -153,6 +212,27 @@ class HarnessTest < Minitest::Test
   end
 
   private
+
+  def with_c_style_checkout(source)
+    Dir.mktmpdir("xquic-style") do |root|
+      assert system("git", "-C", root, "init", "-q", "--template=")
+      File.write(File.join(root, "sample.c"), source)
+      FileUtils.cp(File.join(ROOT, ".clang-format"), root)
+      assert system("git", "-C", root, "add", "--", "sample.c")
+      assert system("git", "-C", root, "-c", "user.name=Harness Test", "-c",
+                    "user.email=harness@example.test", "-c", "commit.gpgsign=false", "commit", "-qm", "Base")
+      yield root
+    end
+  end
+
+  def run_c_style(root, replacements = "", formatter: File.join(root, "formatter"))
+    if formatter == File.join(root, "formatter")
+      File.write(formatter, "#!/bin/sh\ncat >/dev/null\nprintf '%s' \"$FORMAT_OUTPUT\"\n")
+      File.chmod(0o755, formatter)
+    end
+    env = ASCII.merge("CLANG_FORMAT" => formatter, "FORMAT_OUTPUT" => "<replacements>#{replacements}</replacements>")
+    Open3.capture2e(env, RbConfig.ruby, File.join(ROOT, "harness/scripts/check_c_style.rb"), "HEAD", chdir: root)
+  end
 
   def with_fixture(prefix = "harness-test")
     Dir.mktmpdir(prefix) do |root|

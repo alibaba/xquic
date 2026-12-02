@@ -30,6 +30,25 @@ the [Nginx code style](https://nginx.org/en/docs/dev/development_guide.html#code
 - Put one space between `switch` and its condition. Put the opening brace on
   the same line and the closing brace on its own line. Align `case` with `switch`.
 
+## Static Check
+
+Run the check against the recorded task base before delivery:
+
+```bash
+ruby harness/scripts/check_c_style.rb <base-sha>
+```
+
+The check reports `third_party/` paths present in the Git diff. For added and
+modified C and header lines, it enforces the
+[formatter configuration](../../.clang-format), 80 columns, whitespace, and
+block-comment syntax. It checks the working tree against the given commit and
+reports diagnostics without rewriting files. Include newly created C and header
+files in the Git diff with `git add -N` or staging.
+
+Put `clang-format` on `PATH` or set `CLANG_FORMAT` to its executable. A diff
+with changed C lines requires the formatter. Use the C style rules above to
+review prototypes, macro names, and other conventions outside its checks.
+
 ## Purpose
 
 Documentation should preserve context that remains useful after the current

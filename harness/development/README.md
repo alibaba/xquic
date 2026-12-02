@@ -49,9 +49,10 @@ local changes in their original worktree. Name the branch for the task:
 
 ## Verify and deliver
 
-1. Run the applicable [validation gates](validation.md). Preserve actual
-   commands and outcome evidence in the task run. Record unrun tests and
-   environment blockers.
+1. Run the [C style and vendor check](coding.md#static-check) against the
+   recorded base and the applicable [validation gates](validation.md).
+   Preserve actual commands and outcome evidence in the task run. Record
+   unrun tests and environment blockers.
 2. Review staged and unstaged scope. Confirm links and commands resolve and
    generated or temporary artifacts stay out of the diff. Audit acceptance
    against evidence and promote reusable conclusions to the owning documents.

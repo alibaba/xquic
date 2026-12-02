@@ -34,8 +34,7 @@ Use PR-specific skills only when those tasks are explicitly in scope.
 ## Commit
 
 - Commit only the intended staged files.
-- Follow `CONTRIBUTING.md`: commit headers use `[<type>]: <subject>` with
-  `+`, `-`, `=`, or `~`.
+- Before committing, read the [commit convention](../../../CONTRIBUTING.md#commit-messages).
 - Use one concern per commit and keep debug/log-only commits out of the final
   branch history.
 - After commit, verify the new commit with `git log --oneline --decorate --max-count=3`.

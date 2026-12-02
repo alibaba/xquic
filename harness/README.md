@@ -16,7 +16,8 @@ ruby harness/scripts/context.rb --task analysis --task test --path tests/case_te
 and descriptions from frontmatter. A query selects matching modules by path
 and discloses:
 
-- `read`: required documents and selected skills.
+- `read`: required documents and selected skills for the chosen task or path.
+  Read their applicable sections and follow links under the stated condition.
 - `references`: supporting contracts, sources, or tests to choose by behavior.
 - `validation`: scope hints and registered tests for the selected paths.
 - `update_when`: owners to update when the named condition occurs.
@@ -48,6 +49,10 @@ potentially relevant contracts as references. Dedicated paths should disclose
 their owning contract directly. Use a submodule for context-only grouping and
 a feature for public validation profiles. Register specifications in a
 `read` or `references` list. Required glob patterns must match the tree.
+
+Use prose links to identify the action or decision that requires the target.
+For protocol rules, link to the exact RFC or implemented draft revision and
+the applicable section. Give examples and historical material a named purpose.
 
 Public harness content should work without private state. Keep private
 context in ignored `harness/private/`. Local adapters may point to this harness

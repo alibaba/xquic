@@ -15,11 +15,11 @@ requested base, branch, and Git status first.
   relying on private context, or changing public protocol behavior without
   an authoritative source. For wire changes, read the closest module contract
   and governing RFC or draft before editing.
-- Read [CONTRIBUTING.md](CONTRIBUTING.md) before code or PR work. Use the
-  [coding rules](harness/development/coding.md),
-  [validation rules](harness/development/validation.md), and
-  [PR delivery rules](harness/development/delivery.md) for their respective tasks.
-  [README.md](README.md) describes features and dependency setup.
+- Before code or PR work, read [CONTRIBUTING.md](CONTRIBUTING.md). Read the
+  [coding rules](harness/development/coding.md) for source, comments, or docs,
+  the [validation rules](harness/development/validation.md) for tests or build,
+  and the [delivery rules](harness/development/delivery.md) for PR work.
+- For feature availability or dependency setup, see [README.md](README.md).
 
 ## Select context
 
@@ -27,8 +27,10 @@ requested base, branch, and Git status first.
 2. Run `ruby harness/scripts/context.rb --task <task> --path <path>`.
    Repeat either option for combined tasks or several known paths. For a
    symptom, start with the task and query again after locating files.
-3. Read the returned `read` files. Choose from `references` based on the
-   behavior at issue. Inspect source for unmatched paths.
+3. Read the applicable sections of every returned `read` document and the
+   complete selected skills. Follow links when their stated condition applies.
+   Choose from `references` based on the behavior at issue. Inspect source for
+   unmatched paths.
 
 Select `docs` for comment-only work and read the closest owning contract for
 the edited text. Use `analysis` for behavior questions, `test` for validation,

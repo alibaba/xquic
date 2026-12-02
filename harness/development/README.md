@@ -1,19 +1,16 @@
 # Development Workflow
 
-Read this workflow in full before planning, inspecting implementation paths,
-or editing source, tests, build scripts, validation tooling, or automation.
-[CONTRIBUTING.md](../../CONTRIBUTING.md) owns contributor rules.
+Use this workflow for the development preflight in `AGENTS.md`.
 
 ## Understand
 
-1. Identify the affected modules in the [architecture map](../spec/architecture.md).
+1. Identify the affected modules from the path route. For a shared path or a
+   boundary change, read the [architecture map](../spec/architecture.md).
    Read the relevant source, callers, public headers, tests, and module docs.
-   For wire behavior, read the governing RFC or draft section and the closest
-   module contract. Establish current behavior, desired behavior, affected
-   boundaries, and the governing source before setting acceptance criteria.
+   Establish current behavior, desired behavior, affected boundaries, and the
+   governing source before setting acceptance criteria.
 2. For a reported protocol or behavior defect, run the
-   [issue-check skill](../skills/issue-check/SKILL.md) against the governing
-   RFC or draft and the current tree. Save the full report as
+   [issue-check skill](../skills/issue-check/SKILL.md) and keep its complete
    `issue-check.md` in the [task run](../config/run-state.md#task-runs).
    Implement only after `check_result: true` with the root-cause status and
    blocking evidence recorded. For `not-a-problem`, report the verified
@@ -33,8 +30,8 @@ or editing source, tests, build scripts, validation tooling, or automation.
    [task-specific branch pattern](../../CONTRIBUTING.md#working-branch).
    Keep unrelated local changes in their original worktree.
 2. Use the [validation coverage contract](validation.md#required-coverage-contract).
-   For new endpoint IDs, complete the [allocation and reservation scan](case-ids.md)
-   before implementation and repeat it at the required publication stages.
+   For new endpoint IDs, complete the [allocation and reservation scan](case-ids.md#client-to-server-case-id-namespace)
+   before implementation.
 3. For a reported defect, reread `issue-check.md` before editing production
    code. Rerun the check if an applicable claim, specification revision, or
    source path changes during the investigation.

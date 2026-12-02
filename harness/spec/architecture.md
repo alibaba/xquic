@@ -79,10 +79,10 @@ revision when a dependent protocol targets that exact version.
 
 | Protocol or capability | Governing draft | Primary implementation |
 |------------------------|-----------------|------------------------|
-| Reliable Stream Reset | [Reliable Stream Resets `-09`](https://datatracker.ietf.org/doc/html/draft-ietf-quic-reliable-stream-reset-09) | `src/transport/xqc_stream.*`, frame and recovery paths; see the [capability specification](transport/reliable-stream-reset.md) |
-| WebTransport over HTTP/3 | [WebTransport over HTTP/3 `-16`](https://www.ietf.org/archive/id/draft-ietf-webtrans-http3-16.html), [`-07`](https://www.ietf.org/archive/id/draft-ietf-webtrans-http3-07.html) | `src/webtransport/`; see the [capability specification](webtransport/protocol.md) |
-| Multipath QUIC | [Managing multiple paths for a QUIC connection](https://datatracker.ietf.org/doc/draft-ietf-quic-multipath/) | `src/transport/xqc_multipath.*`, `src/transport/scheduler/`, and `src/transport/reinjection_control/` |
-| MoQT | [Media over QUIC Transport](https://datatracker.ietf.org/doc/draft-ietf-moq-transport/) | Optional `moq/` and `include/moq/`, enabled with `XQC_ENABLE_MOQ` |
+| Reliable Stream Reset | [Implemented draft and applicable sections](transport/reliable-stream-reset.md#scope-and-authority) | `src/transport/xqc_stream.*`, frame and recovery paths |
+| WebTransport over HTTP/3 | [Native and compatibility draft bindings](webtransport/protocol.md#scope-and-authority) | `src/webtransport/` |
+| Multipath QUIC | [Draft `-10` for the negotiated XQUIC version](https://datatracker.ietf.org/doc/html/draft-ietf-quic-multipath-10) | `src/transport/xqc_multipath.*`, `src/transport/scheduler/`, and `src/transport/reinjection_control/` |
+| MoQ Transport | [Draft-22 endpoint contract](moq/moqt-protocol.md) and [draft-05 media compatibility](moq/legacy-video.md#version-and-media-selection) | Optional `moq/` and `include/moq/`, enabled with `XQC_ENABLE_MOQ` |
 
 ## Dependency Direction
 

@@ -3,9 +3,11 @@
 ## Scope and authority
 
 The native binding implements
-[draft-ietf-webtrans-http3-16](https://www.ietf.org/archive/id/draft-ietf-webtrans-http3-16.html)
+[draft-ietf-webtrans-http3-16](https://datatracker.ietf.org/doc/html/draft-ietf-webtrans-http3-16)
 and the compatibility binding from
-[draft-ietf-webtrans-http3-07](https://www.ietf.org/archive/id/draft-ietf-webtrans-http3-07.html).
+[draft-ietf-webtrans-http3-07](https://datatracker.ietf.org/doc/html/draft-ietf-webtrans-http3-07).
+For legacy version advertisement, use
+[draft-ietf-webtrans-http3-02 §6](https://datatracker.ietf.org/doc/html/draft-ietf-webtrans-http3-02#section-6).
 It uses HTTP/3 Extended CONNECT (RFC 9220), HTTP Datagrams and capsules
 (RFC 9297), QUIC DATAGRAM (RFC 9221), and
 [Reliable Stream Reset](../transport/reliable-stream-reset.md).

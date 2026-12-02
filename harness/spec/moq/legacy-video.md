@@ -2,10 +2,13 @@
 
 ## Version and media selection
 
-The [draft-22 transport](moqt-protocol.md) and draft-05 media API use distinct
-ALPNs. A client selecting draft-22 offers `moqt-22`. A peer offering only
-`moq-quic` rejects that handshake with `no_application_protocol`. The
-[demo](../../../moq/demo/xqc_moq_demo_client.c) selects draft-05 explicitly
+The [draft-22 transport](moqt-protocol.md#stable-naming-and-compatibility-boundaries)
+and legacy media API use distinct ALPNs. The legacy path uses the
+[draft-05 SETUP exchange](https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-05#section-3.2)
+over XQUIC's `moq-quic` ALPN. A client selecting draft-22 offers `moqt-22`.
+A peer offering only `moq-quic` rejects that handshake with
+`no_application_protocol`. The [demo](../../../moq/demo/xqc_moq_demo_client.c)
+selects draft-05 explicitly
 with `-v 05` for legacy peers. A server can register both ALPNs and dispatch
 on the negotiated value.
 

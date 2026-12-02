@@ -1992,11 +1992,13 @@ skip, per-case skip, pass, and fail. Separate endpoint/Relay roles, self-pairs,
 and independent peers. Independent interop requires at least one independent
 implementation passing.
 
-The reference catalog pins runner
-`41395bbf2aa484d7694757fe06620a1d4c0e7de9` and aiomoqt `0.14.1`
-generation/validation. Version changes require rechecking oracles, not
-inheriting results by case name.
-[Cases][interop-cases], [data contract][interop-data], [validator][interop-validator]
+The [case catalog][interop-cases] at runner
+`41395bbf2aa484d7694757fe06620a1d4c0e7de9` describes draft-18 scenarios.
+Use it to identify scenarios. Verify draft-22 wire behavior against the draft-22
+specification and actual negotiation. Use the [data contract][interop-data]
+for the shared fixture rules and the aiomoqt `0.14.1`
+[validator][interop-validator] for its per-case oracle. Recheck oracles and
+results when changing the runner or peer version.
 
 C numbers map dependencies in the [capability table][completeness]; they are
 not repository endpoint case IDs.
@@ -2273,17 +2275,10 @@ percentages or append historical snapshots elsewhere.
 [s6.2.1]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-6.2.1
 [s6.5]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-6.5
 [s7.1]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-7.1
-[s7.2]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-7.2
-[s7.3]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-7.3
-[s7.4]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-7.4
-[s7.4.1]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-7.4.1
 [s7.6]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-7.6
-[s7.6.1]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-7.6.1
 [s8.4]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-8.4
 [s8.5]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-8.5
 [s9.1.1]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-9.1.1
-[s9.20.5]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-9.20.5
-[s9.20.6]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-9.20.6
 [s9.20.16]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-9.20.16
 [s9.20.19]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-9.20.19
 [s9.20.21]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-9.20.21

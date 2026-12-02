@@ -156,7 +156,7 @@ Before merging a PR, squash any fix review feedback, typo, merged, and rebased s
 
 ## Code Style
 
-We follow the [Nginx code style](http://nginx.org/en/docs/dev/development_guide.html#code_style), with the following points requiring special attention.
+We follow the [Nginx code style](https://nginx.org/en/docs/dev/development_guide.html#code_style), with the following points requiring special attention.
 
 * maximum text width is 80 characters
 * indentation is 4 spaces

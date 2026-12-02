@@ -199,9 +199,15 @@ The `tls.handshake` group requires these real ticket-resumption cases:
 | 911, 912 | 0/0, 1/1 | Accept 0-RTT and complete the request with the matching reset capability. |
 
 Each case also resumes with the refreshed ticket and transport parameters,
-requiring accepted 0-RTT and the current capability. Cases 722, 723, 1014, and
-1020 cover ordinary reset final sizes and application close errors after
-sending has completed.
+requiring accepted 0-RTT and the current capability. Changes to ticket policy
+require all four combinations, PSK reuse after early-data rejection, and
+refreshed tickets. On BoringSSL and BabaSSL, cover default and configured
+48/80-byte keys and legacy unbound contexts in TLS units. On BabaSSL, also
+verify rejection of malformed ticket appdata and the subsequent refreshed
+tickets. Endpoint cases 701/702 retain the non-reset parameter checks.
+
+Cases 722, 723, 1014, and 1020 cover ordinary reset final sizes and application
+close errors after sending has completed.
 Existing receive-cancellation cases 21 and 28 require `Reset Read` on the
 receive side and retain the local application error. Per RFC 9000 Sections
 3.1 and 3.4, their send side can finish as `Data Recvd` if already

@@ -83,7 +83,7 @@ Apply these allocation rules before running a new case:
 
    For each result other than the current pull request, fetch
    `refs/pull/<number>/head`, verify that its fetched commit equals the reported
-   `headRefOid`, and search the runner and selector paths for the candidate as a
+   `head_sha`, and search the runner and selector paths for the candidate as a
    complete numeric token. For example:
 
    ```bash
@@ -115,8 +115,9 @@ Apply these allocation rules before running a new case:
    changes them, in draft. Immediately scan again with the current pull request
    included. This closes the race in which two contributors both passed their
    pre-publication scans. If no duplicate exists, retain the result locally and
-   the PR may move to review. If duplicate IDs exist, the lowest pull-request
-   number keeps each reservation. Every later pull request using that ID must
+   apply the [remaining review gates](delivery.md#aggregate-gate). If duplicate
+   IDs exist, the lowest pull-request number keeps each reservation. Every later
+   pull request using that ID must
    remain or return to draft, mark local regression incomplete, allocate a new
    ID, update all selectors and this registry, rerun the complete validation
    gate, and refresh its evidence. A reservation is released when its pull

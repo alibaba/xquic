@@ -3,12 +3,6 @@
 XQUIC validation is layered so local development can get fast feedback while
 pull requests can provide broader evidence.
 
-See the [development workflow](README.md) for requirement and branch gates
-and the [delivery contract](delivery.md) for pull requests. Use the
-[`xquic-build` skill](../skills/xquic-build/SKILL.md) for
-build-only platform orientation and the
-[`validate` skill](../skills/validate/SKILL.md) for test or validation gates.
-
 ## Entry Point
 
 Use the repository-wide script from the repository root:
@@ -18,7 +12,9 @@ Use the repository-wide script from the repository root:
 ./scripts/validate.sh test
 ```
 
-The commands are intentionally independent of issue and pull request numbers.
+Keep build and validation directories, commands, targets, options, and CI jobs
+independent of individual bugs, issues, and pull requests. Use feature profiles
+and registered tests to select coverage.
 Build and unit-test validation default to `build/validation/`. The explicit
 `full` level runs the full case suite. Use targeted selectors for focused
 endpoint validation.
@@ -61,22 +57,14 @@ use link, format, and command-syntax checks. Validation-tooling changes require
 the closest deterministic self-checks. The pull request must state why paired
 runtime coverage does not apply.
 
-Reliable-reset ticket policy changes must exercise all four saved/current
-capability combinations, PSK reuse after early-data rejection, and refreshed
-tickets. TLS units also cover default and configured 48/80-byte keys and
-legacy unbound contexts on both BoringSSL and BabaSSL. BabaSSL coverage also
-rejects malformed ticket appdata and checks subsequent refreshed tickets.
-Endpoint cases 909–912 verify
-the [reset ticket contract](../spec/transport/reliable-stream-reset.md#0-rtt-session-tickets);
-701/702 retain the existing non-reset parameter checks.
+For Reliable Reset TLS ticket policy changes, apply the
+[ticket validation contract](../spec/transport/reliable-stream-reset.md#validation-contract).
 
 Harness-only changes must also run:
 
 ```bash
 bash harness/scripts/xqc_harness_check.sh
 ```
-
-See [case ID allocation](case-ids.md) when adding a client-to-server case.
 
 ## Levels
 
@@ -132,10 +120,10 @@ an issue-specific build.
 
 Before creating or moving a production code pull request to review:
 
-1. Confirm the paired unit tests and paired client-to-server case tests exist.
-   For new cases, confirm their distinct IDs are registered in the correct
-   namespace, have never appeared in the current tree or Git history, and are
-   not reserved by another open pull request.
+1. Confirm the [required coverage](#required-coverage-contract). When
+   adding or changing a case ID, apply the
+   [case ID rules](case-ids.md#client-to-server-case-id-namespace), including
+   the pre- and post-publication scans when publishing a change.
 2. Run the complete local unit suite with no focused-test selector:
 
    ```bash
@@ -154,20 +142,16 @@ Before creating or moving a production code pull request to review:
    endpoint-visible behavior, report targeted case results when available;
    otherwise report the case-test gap instead of claiming local regression is
    complete.
-6. Repeat the [reservation scan](case-ids.md) for every new case ID before
-   creating or updating the pull request.
 
-Retain the detailed gate evidence locally: exact commands, CUnit counts, unit
-and case names, case IDs and namespaces, results, and reservation snapshots.
-The [delivery contract](delivery.md) owns the concise PR summary.
+Retain exact commands, paired unit and endpoint case names, case IDs and
+namespaces, endpoint results or gaps, CUnit counts, and reservation snapshots
+with the [local evidence](../config/run-state.md#task-runs).
 
 A focused unit test is iteration evidence only. A missing unit test, failed
 test, or environment blocker does not satisfy the gate; keep the pull request
 in draft until the accepted gate passes. Repeat the gate after every
 subsequent code change so the recorded evidence matches the pull request's
 current head.
-After publishing, follow the [case ID registry](case-ids.md) if a collision
-invalidates the gate.
 
 ## GitHub Actions evidence
 

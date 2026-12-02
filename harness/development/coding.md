@@ -19,7 +19,7 @@ or summaries that can be regenerated from nearby code.
   `harness/routing.yml`.
 - Put behavior contracts in `harness/spec/` and shared development
   requirements in `harness/development/`.
-- Put harness navigation in the [harness index](../README.md).
+- Put harness navigation in the [harness index](../README.md#ownership).
 - Keep design rationale under `harness/decisions/`. Reflect any ongoing
   requirement created by a decision in the owning specification.
 
@@ -32,8 +32,7 @@ or summaries that can be regenerated from nearby code.
   introduce independent requirements.
 - Decision records explain why a design was chosen; they do not replace the
   resulting specification.
-- Resolve conflicts using [document ownership](../README.md#ownership) and update stale
-  informative text in the same change.
+- Update stale informative text when it differs from the owning specification.
 
 ## Comments
 

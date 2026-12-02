@@ -909,12 +909,62 @@ xqc_moqt_subscription_data_update(xqc_moqt_subscription_t *sub)
     xqc_moqt_streams_release(head);
 }
 
+/* Draft-22 Section 10.3 ages each Object from its first received bytes. */
+typedef struct {
+    size_t        end_offset;
+    xqc_usec_t    received;
+} xqc_moqt_arrival_t;
+
+static xqc_int_t
+xqc_moqt_fetch_record_arrival(xqc_moqt_fetch_t *f, size_t end, xqc_usec_t now)
+{
+    xqc_moqt_arrival_t mark = {end, now};
+    xqc_moqt_session_t *s = f->session;
+    xqc_var_buf_t *buf = f->early_arrivals;
+    if (buf == NULL) {
+        buf = xqc_moqt_buffer_create(s, sizeof(mark), sizeof(*buf));
+        if (buf == NULL) {
+            return -XQC_EMALLOC;
+        }
+        f->early_arrivals = buf;
+    } else {
+        xqc_moqt_arrival_t *last = (void *)(buf->data + buf->data_len
+                                            - sizeof(mark));
+        if (last->end_offset == end || last->received == now) {
+            last->end_offset = end;
+            return XQC_OK;
+        }
+    }
+    size_t capacity = buf->buf_len;
+    buf->limit = capacity + (s->config.max_buffered_bytes - s->buffered_bytes);
+    xqc_int_t ret = xqc_var_buf_save_data(buf, (uint8_t *)&mark, sizeof(mark));
+    s->buffered_bytes += buf->buf_len - capacity;
+    return ret;
+}
+
+static xqc_usec_t
+xqc_moqt_object_arrival(xqc_moqt_fetch_t *f, size_t offset, xqc_usec_t now)
+{
+    xqc_var_buf_t *buf = f == NULL ? NULL : f->early_arrivals;
+    if (buf != NULL) {
+        while (buf->consumed_len < buf->data_len) {
+            xqc_moqt_arrival_t *mark = (void *)(buf->data + buf->consumed_len);
+            if (offset < mark->end_offset) {
+                return mark->received;
+            }
+            buf->consumed_len += sizeof(*mark);
+        }
+    }
+    return now;
+}
+
 xqc_int_t
 xqc_moqt_subgroup_input(xqc_moqt_stream_t *st, uint8_t fin)
 {
     xqc_moqt_session_t *s = st->session;
     xqc_moqt_data_stream_t *d = &st->state.data;
     xqc_var_buf_t *rx = &st->rx;
+    xqc_usec_t received = xqc_monotonic_timestamp();
     if (st->kind == XQC_MOQT_STREAM_FETCH) {
         if (d->track == NULL) {
             xqc_int_t ret = xqc_moqt_fetch_attach(st);
@@ -931,9 +981,16 @@ xqc_moqt_subgroup_input(xqc_moqt_stream_t *st, uint8_t fin)
         st->rx_fin = fin;
         /* Section 3.2.2: retain bounded data, including FIN, until FETCH_OK. */
         if (!d->fetch->ready) {
+            if (rx->data_len
+                && xqc_moqt_fetch_record_arrival(d->fetch, rx->data_len,
+                                                 received) != XQC_OK)
+            {
+                xqc_moqt_stream_cancel(st, XQC_MOQT_RESET_EXCESSIVE_LOAD);
+                return -XQC_EMALLOC;
+            }
             return XQC_OK;
         }
-        d->fetch->deadline = xqc_monotonic_timestamp() + s->config.timeout;
+        d->fetch->deadline = received + s->config.timeout;
     }
     if (d->track == NULL) {
         xqc_int_t n = xqc_moqt_subgroup_header_decode(
@@ -973,10 +1030,12 @@ xqc_moqt_subgroup_input(xqc_moqt_stream_t *st, uint8_t fin)
         rx->data_len -= n;
         memmove(rx->data, rx->data + n, rx->data_len);
     }
+    size_t initial_len = rx->data_len;
     while (rx->data_len && !st->discarded && !s->closed) {
         if (!d->object_header) {
             if (!d->object_time) {
-                d->object_time = xqc_monotonic_timestamp();
+                d->object_time = xqc_moqt_object_arrival(d->fetch,
+                    initial_len - rx->data_len, received);
             }
             xqc_moqt_object_t object = d->object;
             xqc_int_t n = st->kind == XQC_MOQT_STREAM_FETCH
@@ -1090,7 +1149,9 @@ xqc_moqt_stream_object_received_at(const xqc_moqt_stream_t *st)
 {
     if (st == NULL
         || (st->kind != XQC_MOQT_STREAM_SUBGROUP
-            && st->kind != XQC_MOQT_STREAM_FETCH))
+            && st->kind != XQC_MOQT_STREAM_FETCH)
+        || st->state.data.track == NULL
+        || st->state.data.track->local_publisher)
     {
         return 0;
     }

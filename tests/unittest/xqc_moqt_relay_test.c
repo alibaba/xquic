@@ -252,6 +252,16 @@ xqc_test_moqt_relay_config(void)
     CU_ASSERT_PTR_NULL(xqc_moqt_relay_peer_create(r, NULL, &endpoint,
                                                   &scope, NULL));
     CU_ASSERT_EQUAL(r->stats.bytes, sizeof(*r));
+    r->config.max_bytes = sizeof(*r) + sizeof(xqc_var_buf_t);
+    CU_ASSERT_PTR_NULL(xqc_moqt_relay_buffer(r, NULL, 0));
+    CU_ASSERT_EQUAL(r->stats.bytes, sizeof(*r));
+    r->config.max_bytes++;
+    xqc_var_buf_t *empty = xqc_moqt_relay_buffer(r, NULL, 0);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(empty);
+    CU_ASSERT_EQUAL(empty->data_len, 0);
+    CU_ASSERT_EQUAL(r->stats.bytes, r->config.max_bytes);
+    xqc_moqt_relay_buffer_free(r, empty);
+    CU_ASSERT_EQUAL(r->stats.bytes, sizeof(*r));
     CU_ASSERT_EQUAL(xqc_moqt_relay_deadline(UINT64_MAX, UINT64_MAX, 1),
                     UINT64_MAX);
     xqc_moqt_relay_destroy(r);
@@ -453,6 +463,7 @@ xqc_test_moqt_relay_delivery(void)
                                           sizeof(bytes) - 1, 0), XQC_OK);
     xqc_moqt_relay_stream_t *flow = f.relay->streams;
     xqc_moqt_stream_t *output = flow->output;
+    CU_ASSERT_EQUAL(xqc_moqt_stream_object_received_at(output), 0);
     xqc_moqt_session_t *destination = output->session;
     size_t budget = destination->config.max_buffered_bytes;
     destination->config.max_buffered_bytes = destination->buffered_bytes;

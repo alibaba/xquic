@@ -17,6 +17,7 @@ xqc_moqt_fetch_free(xqc_moqt_fetch_t *f)
     }
     *link = f->next;
     xqc_moqt_subscription_t *sub = f->subscription;
+    xqc_moqt_buffer_free(s, f->early_arrivals, sizeof(xqc_var_buf_t));
     xqc_moqt_track_release(s, f->track);
     s->buffered_bytes -= sizeof(*f);
     xqc_free(f);
@@ -438,6 +439,8 @@ xqc_moqt_fetch_ready(xqc_moqt_request_t *r, uint64_t id)
     if (f->stream != NULL && !f->closed && !f->track->local_publisher) {
         xqc_moqt_stream_input(f->stream, NULL, 0, f->stream->rx_fin);
     }
+    xqc_moqt_buffer_free(f->session, f->early_arrivals, sizeof(xqc_var_buf_t));
+    f->early_arrivals = NULL;
     xqc_moqt_timer_update(f->session);
     f->active--;
     xqc_moqt_fetch_free(f);

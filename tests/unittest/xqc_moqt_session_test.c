@@ -54,6 +54,7 @@ typedef struct {
     xqc_int_t               cancel_in_namespace;
     unsigned                objects;
     unsigned                object_bytes;
+    xqc_usec_t              fetch_arrivals[5];
     unsigned                priority_sum;
     unsigned                writable;
     xqc_moqt_object_t       object;
@@ -3129,6 +3130,9 @@ xqc_test_moqt_fetch_object(xqc_moqt_subscription_t *sub,
     moqt_fixture_t *f = data;
     CU_ASSERT_PTR_NOT_NULL(xqc_moqt_stream_fetch(st));
     CU_ASSERT_PTR_EQUAL(sub, st->state.data.fetch->subscription);
+    if (f->objects < sizeof(f->fetch_arrivals) / sizeof(f->fetch_arrivals[0])) {
+        f->fetch_arrivals[f->objects] = xqc_moqt_stream_object_received_at(st);
+    }
     f->objects++;
     f->object_bytes += o->payload.iov_len;
     f->object = *o;
@@ -3177,11 +3181,21 @@ xqc_test_moqt_fetch_response(xqc_moqt_request_t *r, uint64_t group,
         XQC_MOQT_MSG_FETCH, 0) : xqc_moqt_request_send(r, &ok);
 }
 
+static xqc_usec_t
+xqc_test_moqt_arrival_clock(void)
+{
+    return xqc_test_moqt_clock_value;
+}
+
 void
 xqc_test_moqt_fetch_receive(void)
 {
     /* Sections 3.2.2/11.4: retain early data across native physical close. */
-    for (unsigned early = 0; early < 2; early++) {
+    const uint8_t wire[] = {5, 0, 0x1f, 1, 0, 0, 7, 3, 'a', 'b', 'c',
+        0x80, 0x8c, 1, 2, 0x81, 0x0c, 1, 3, 0x82, 0x0c, 1, 4,
+        0x54, 1, 8, 0};
+    const size_t early_bytes[] = {0, sizeof(wire), 3};
+    for (size_t k = 0; k < sizeof(early_bytes) / sizeof(early_bytes[0]); k++) {
         moqt_fixture_t f;
         xqc_moqt_request_t *r = xqc_test_moqt_fetch_request(
             &f, 0, XQC_MOQT_GROUP_ASCENDING);
@@ -3190,29 +3204,43 @@ xqc_test_moqt_fetch_receive(void)
         CU_ASSERT_PTR_NOT_NULL_FATAL(fetch);
         CU_ASSERT_PTR_NULL(xqc_moqt_fetch_open(fetch));
         xqc_moqt_stream_t *st = xqc_test_moqt_incoming(&f);
-        const uint8_t wire[] = {5, 0, 0x1f, 1, 0, 0, 7, 3, 'a', 'b', 'c',
-            0x80, 0x8c, 1, 2, 0x81, 0x0c, 1, 3, 0x82, 0x0c, 1, 4,
-            0x54, 1, 8, 0};
-        if (early) {
-            for (size_t i = 0; i < sizeof(wire); i++) {
+        xqc_timestamp_pt clock = xqc_monotonic_timestamp;
+        xqc_usec_t start = clock();
+        xqc_test_moqt_clock_value = start;
+        xqc_monotonic_timestamp = xqc_test_moqt_arrival_clock;
+        size_t buffered = early_bytes[k];
+        if (buffered) {
+            for (size_t i = 0; i < buffered; i++) {
+                xqc_test_moqt_clock_value = start + i;
                 CU_ASSERT_EQUAL(xqc_moqt_stream_input(st, wire + i, 1,
                     i + 1 == sizeof(wire)), XQC_OK);
             }
             CU_ASSERT_EQUAL(f.objects, 0);
+        }
+        if (buffered == sizeof(wire)) {
             xqc_moqt_stream_callbacks.stream_close_notify(
                 st->transport_stream, st);
             CU_ASSERT_PTR_NULL(st->transport_stream);
             CU_ASSERT_PTR_EQUAL(fetch->stream, st);
         }
+        xqc_test_moqt_clock_value = start + sizeof(wire);
         CU_ASSERT_EQUAL(xqc_test_moqt_fetch_response(r, 3, 9), XQC_OK);
         CU_ASSERT_EQUAL(f.fetch_ready, 1);
-        if (!early) {
+        if (!buffered) {
             CU_ASSERT_EQUAL(xqc_moqt_request_finish(r), XQC_OK);
             xqc_moqt_stream_callbacks.stream_close_notify(
                 r->stream->transport_stream, r->stream);
             CU_ASSERT_PTR_NULL(fetch->request);
-            CU_ASSERT_EQUAL(xqc_moqt_stream_input(st, wire, sizeof(wire), 1),
-                            XQC_OK);
+        }
+        if (buffered < sizeof(wire)) {
+            CU_ASSERT_EQUAL(xqc_moqt_stream_input(st, wire + buffered,
+                sizeof(wire) - buffered, 1), XQC_OK);
+        }
+        xqc_monotonic_timestamp = clock;
+        const size_t headers[] = {2, 11, 15, 19, 23};
+        for (size_t i = 0; i < sizeof(headers) / sizeof(headers[0]); i++) {
+            size_t arrival = headers[i] < buffered ? headers[i] : sizeof(wire);
+            CU_ASSERT_EQUAL(f.fetch_arrivals[i], start + arrival);
         }
         CU_ASSERT_EQUAL(f.objects, 5);
         CU_ASSERT_EQUAL(f.object_bytes, 3);
@@ -3259,6 +3287,7 @@ xqc_test_moqt_fetch_send(void)
         xqc_moqt_object_t o = {.group_id = order == 1 ? 1 : 3,
             .priority = 7, .payload_length = 3, .payload = {"a", 1}};
         CU_ASSERT_EQUAL(xqc_moqt_stream_send_object(st, &o), XQC_OK);
+        CU_ASSERT_EQUAL(xqc_moqt_stream_object_received_at(st), 0);
         CU_ASSERT_EQUAL(xqc_moqt_stream_finish(st), -XQC_EPARAM);
         o.payload_offset = 1;
         o.group_id = 0;
@@ -3296,7 +3325,7 @@ xqc_test_moqt_fetch_send(void)
 void
 xqc_test_moqt_fetch_errors(void)
 {
-    for (unsigned scenario = 0; scenario < 9; scenario++) {
+    for (unsigned scenario = 0; scenario < 10; scenario++) {
         moqt_fixture_t f;
         xqc_moqt_request_t *r = xqc_test_moqt_fetch_request(
             &f, 0, XQC_MOQT_GROUP_ASCENDING);
@@ -3312,10 +3341,12 @@ xqc_test_moqt_fetch_errors(void)
             xqc_moqt_stream_t *duplicate = xqc_test_moqt_incoming(&f);
             CU_ASSERT_EQUAL(xqc_moqt_stream_input(duplicate, prefix,
                 sizeof(prefix), 0), -XQC_EILLEGAL_FRAME);
-        } else if (scenario == 3) {
+        } else if (scenario == 3 || scenario == 9) {
             f.session->config.max_buffered_bytes = f.session->buffered_bytes;
             uint8_t bytes[XQC_MOQT_TEST_CAPACITY] = {0};
-            CU_ASSERT_EQUAL(xqc_moqt_stream_input(st, bytes, sizeof(bytes), 0),
+            /* A byte fits in RX but its arrival mark also needs budget. */
+            size_t len = scenario == 9 ? 1 : sizeof(bytes);
+            CU_ASSERT_EQUAL(xqc_moqt_stream_input(st, bytes, len, 0),
                             -XQC_EMALLOC);
             CU_ASSERT_EQUAL(f.fetch_closed, 1);
             CU_ASSERT_FALSE(f.session->closed);

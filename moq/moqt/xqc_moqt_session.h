@@ -134,6 +134,7 @@ struct xqc_moqt_fetch_s {
     xqc_moqt_subscription_t    *subscription;
     xqc_moqt_stream_t          *stream;
     xqc_moqt_track_t           *track;
+    xqc_var_buf_t              *early_arrivals;
     xqc_moqt_fetch_info_t       info;
     xqc_usec_t                  deadline;
     uint64_t                    reset_code;

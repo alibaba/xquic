@@ -30,15 +30,15 @@ xqc_moqt_relay_free(xqc_moqt_relay_t *r, void *p, size_t size)
 xqc_var_buf_t *
 xqc_moqt_relay_buffer(xqc_moqt_relay_t *r, const void *data, size_t size)
 {
-    if (size > r->config.max_bytes - r->stats.bytes
-        || sizeof(xqc_var_buf_t) > r->config.max_bytes - r->stats.bytes - size)
-    {
+    size_t capacity = xqc_max(size, 1);
+    size_t available = r->config.max_bytes - r->stats.bytes;
+    if (capacity > available || sizeof(xqc_var_buf_t) > available - capacity) {
         r->stats.rejected++;
         return NULL;
     }
-    xqc_var_buf_t *buf = xqc_var_buf_create(size);
+    xqc_var_buf_t *buf = xqc_var_buf_create(capacity);
     if (buf != NULL) {
-        r->stats.bytes += sizeof(*buf) + size;
+        r->stats.bytes += sizeof(*buf) + buf->buf_len;
         if (data != NULL && size) {
             xqc_memcpy(buf->data, data, size);
         }
@@ -97,7 +97,8 @@ xqc_moqt_relay_parameter(const xqc_moqt_message_t *m, uint64_t type,
         const xqc_moq_message_parameter_t *p = &m->parameters[i];
         if (p->type == type) {
             uint64_t value;
-            if (xqc_moqt_vi64_read(p->value, p->value + p->length, &value) > 0) {
+            if (xqc_moqt_vi64_read(p->value, p->value + p->length, &value) > 0)
+            {
                 return value;
             }
         }

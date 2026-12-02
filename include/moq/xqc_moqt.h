@@ -469,7 +469,10 @@ XQC_EXPORT_PUBLIC_API
 void xqc_moqt_subscription_cancel(xqc_moqt_subscription_t *subscription,
     uint64_t error);
 
-/* True only for an established, forwarding subscription at this location. */
+/*
+ * Returns XQC_TRUE for an established subscription forwarding this location,
+ * and XQC_FALSE otherwise.
+ */
 XQC_EXPORT_PUBLIC_API
 xqc_int_t xqc_moqt_subscription_is_matching(
     const xqc_moqt_subscription_t *subscription,
@@ -535,7 +538,10 @@ xqc_int_t xqc_moqt_stream_finish(xqc_moqt_stream_t *stream);
 XQC_EXPORT_PUBLIC_API
 void xqc_moqt_stream_cancel(xqc_moqt_stream_t *stream, uint64_t error);
 
-/* Receive-side metadata; END_OF_GROUP takes effect only after complete FIN. */
+/*
+ * Reports the Subgroup header's END_OF_GROUP bit, including before FIN.
+ * A clean FIN identifies the final Object in the Group (draft-22, 11.3.1).
+ */
 XQC_EXPORT_PUBLIC_API
 xqc_bool_t xqc_moqt_stream_end_of_group(const xqc_moqt_stream_t *stream);
 

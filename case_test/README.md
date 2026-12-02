@@ -81,6 +81,10 @@ the shard log; use the per-shard `case_test.log`, `case_test.events`,
 `case-output-*.log`, and `case-logs/<case>/` files as the authoritative
 failure evidence.
 
+When a failed shard contains `run_tests.log`, the runner also emits that CUnit
+log with a diagnostic prefix so CI retains assertion details without adding
+duplicate test results.
+
 Shard observability is controlled by environment variables:
 
 - `CASE_TEST_HEARTBEAT_INTERVAL`: seconds between running-shard progress lines;

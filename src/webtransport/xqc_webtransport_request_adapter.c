@@ -678,17 +678,8 @@ xqc_wt_session_t *
 xqc_wt_client_open_session(xqc_h3_conn_t *h3c, const char *authority,
     const char *path, const char *origin, int *err)
 {
-    return xqc_wt_client_open_session_with_protocols(h3c, authority, path,
-        origin, NULL, 0, err);
-}
-
-xqc_wt_session_t *
-xqc_wt_client_open_session_with_protocols(xqc_h3_conn_t *h3c,
-    const char *authority, const char *path, const char *origin,
-    const char *const *protocols, size_t protocol_count, int *err)
-{
     xqc_wt_session_t *session = xqc_wt_client_open_session_with_headers(
-        h3c, authority, path, origin, protocols, protocol_count, err);
+        h3c, authority, path, origin, NULL, 0, err);
     if (session) {
         xqc_wt_client_send_request(session);
     }

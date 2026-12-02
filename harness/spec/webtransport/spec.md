@@ -332,7 +332,14 @@ stream echo
 (including embedded NUL bytes), FIN and a Datagram before closing the session.
 Adding `-H <length>` sends a private framed text message containing that many
 `d` bytes and verifies the echoed type, length and payload. Lengths must be
-1..16777216, and `-H` requires `-W`. `-j` changes the Origin for rejection checks.
+1..16777216. The two-operand form `-h key value` adds one CONNECT header through
+the public header API and can be repeated. Quote values containing spaces;
+use `""` for an empty value. The demo borrows argv strings until session
+creation, then copies each field through the add API. Invalid fields abort the
+connection before CONNECT is sent. Header values may start with `-`. Both `-h`
+and `-H` require `-W`. `-j` changes the Origin for rejection checks.
+`--help` prints usage and exits; unrecognized options also print usage.
+The short `-h` option remains reserved for adding a header.
 The existing `-K` option sets the total client lifetime in seconds; WT defaults
 to 10 seconds when omitted. Failure, rejection or timeout exits nonzero.
 These demos reuse their existing
@@ -344,6 +351,8 @@ From a build directory containing the existing `server.crt` and `server.key`:
 ./demo/demo_server -W -p 8443
 ./demo/demo_client -W -a 127.0.0.1 -p 8443
 ./demo/demo_client -W -H 65536 -a 127.0.0.1 -p 8443
+./demo/demo_client -W -h x-client native -h authorization 'Bearer example' \
+    -a 127.0.0.1 -p 8443
 ```
 
 ## Validation
@@ -388,6 +397,23 @@ input, size limits, and callback destruction. Malformed-message peer injection
 is covered by units rather than an extra demo command mode.
 The groups use named native cases and allocates no `test_client -x` numeric
 selectors.
+Session-context units cover initial NULL, overwrite/clear, isolation, invalid
+parameters, accepted non-2xx and invalid responses, send failure, and
+once-only cleanup including reentrant notification. Native transfers verify
+that create and close read the context stored during acceptance. Native
+`webtransport_session_context_reject` and its `draft07` counterpart verify
+status 403 and exactly one server cleanup after acceptance returns 1 without
+opening a session. Direct policy rejection retains no server close obligation.
+CONNECT header units cover copying, normalization, duplicate/empty fields,
+count/byte bounds, invalid names/values, managed-field rejection, add-state
+checks, ready/delayed sends, protocol-list coexistence, and session-owned
+cleanup before sending, after serialization or after a terminal send failure.
+Native `webtransport_connect_headers` and
+`webtransport_reject_headers` (also with the `draft07` prefix) verify exact
+ordered peer delivery after changing the input buffers and application
+authorization rejection with status 403. The demo header cases verify outgoing
+CONNECT fields, raw and framed echo, invalid CLI arguments, and Origin rejection
+with custom fields present.
 Use the repository validation entry point for the full unit suite, and:
 
 ```sh

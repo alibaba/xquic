@@ -215,13 +215,6 @@ XQC_EXPORT_PUBLIC_API
 xqc_wt_session_t *xqc_wt_client_open_session(xqc_h3_conn_t *h3_conn,
     const char *authority, const char *path, const char *origin, int *err);
 
-/* Send CONNECT as soon as ready, with draft-16 application protocols. */
-XQC_EXPORT_PUBLIC_API
-xqc_wt_session_t *xqc_wt_client_open_session_with_protocols(
-    xqc_h3_conn_t *h3_conn, const char *authority, const char *path,
-    const char *origin, const char *const *protocols, size_t protocol_count,
-    int *err);
-
 /*
  * Copy one NUL-terminated key/value into a client session before CONNECT.
  * The session owns all storage until destruction. Lowercase HTTP token names.

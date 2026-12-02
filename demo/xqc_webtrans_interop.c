@@ -1401,7 +1401,7 @@ xqc_wt_interop_client_open(xqc_h3_conn_t *h3_conn,
         xqc_wt_interop_fail("invalid REQUESTS", XQC_ERROR);
         return XQC_ERROR;
     }
-    ctx->session = xqc_wt_client_open_session_with_protocols(h3_conn,
+    ctx->session = xqc_wt_client_open_session_with_headers(h3_conn,
         authority, path, origin, ctx->protocols, ctx->protocol_count, &error);
     if (!ctx->session) {
         xqc_wt_interop_fail("open session", error);

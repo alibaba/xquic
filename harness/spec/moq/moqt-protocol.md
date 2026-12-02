@@ -1897,7 +1897,52 @@ short-prefix amplification, authenticated but unauthorized publication,
 unauthorized cache-hit subscription, and log injection. Congestion/security
 acceptance is separate from ordinary interop success.
 
+## Remaining implementation order
+
+The [capability table][completeness] owns implementation status. Implement
+codec and Native QUIC negotiation before Session and Request lifecycles,
+then live delivery, historical FETCH/Fill, and Namespace/Track discovery.
+Preserve separate native draft-22 and legacy ALPNs, independent resumption
+contexts, borrowed callback data lifetimes, and a separate Relay application.
+
+Continue in dependency order. Deliver each remaining item as a separate
+commit with its primary diff and obtain user review before starting the
+next item. CI results supplement that review.
+
+1. Native QUIC pipelining and 0-RTT. Cover acceptance, rejection, and
+   unavailable cache, with one retransmission owner and no state resurrection.
+2. Nonzero Range Filters. Cover Set ID combination, replacement/deletion,
+   limits, Fill snapshots, and FETCH gaps.
+3. Token Aliases. Cover directional accounting, response dependencies,
+   expiration/deletion, and reauthorization.
+4. Remaining prefix Track combinations. Confirm disputed Location/Fill
+   inheritance with an independent peer and apply filters after step 2.
+5. Remaining protocol validation. Cover scope/query/restart, property-set
+   replacement and Mandatory phases, original Subgroup first-Object overrides,
+   Prior Gap/history, and parameter allowlists/conflicts.
+6. Dynamic Groups and EXPIRES renewal. Cover creation, boundaries, delay,
+   and independent clocks. Track Relay aggregation in the [Relay contract](moqt-relay.md).
+7. Padding, overload, and deployment limits. Verify independent cancellation,
+   short-prefix and slow-peer budgets, hop authorization, and safe log handling.
+8. Pinned independent interoperability with a complete-Object oracle, media
+   fixtures, and versioned peer runners.
+
+The [Relay core](moqt-relay.md) is delivered separately and has local
+three-node cases for discovery and migration. External runner integration
+and Relay cache extensions remain separate work. WebTransport acceptance
+covers CONNECT and URI selection, binding, SETUP, datagrams, and isolation
+within one HTTP/3 connection. Media tooling has its own acceptance scope.
+
 ## Implementation Acceptance and Evidence
+
+For production changes, cover MoQ enabled/disabled, legacy regression,
+paired unit and endpoint behavior, and at least 90% production delta
+coverage. Verify a MoQ compatibility matrix and both TLS unit and regression
+profiles at the current head. Record a gap when a required matrix or
+profile is unavailable on the published workflow. Record unrun independent
+interoperability, sanitizers, and media combinations. Bind evidence to
+the reviewed commit and allocate new cases through the
+[case ID registry](../../development/case-ids.md).
 
 Normal/abnormal paths above SHALL have unit tests. Also execute these direct
 client/server scenarios, including at least one role reversal. The table
@@ -2187,20 +2232,20 @@ percentages or append historical snapshots elsewhere.
 [s15]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-15
 
 [s6.3.1]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-6.3.1
-[legacy-api]: ../../include/moq/xqc_moq.h
-[legacy-version]: ../../moq/moq_transport/xqc_moq_session.h
-[legacy-session]: ../../moq/moq_transport/xqc_moq_session.c
-[legacy-handler]: ../../moq/moq_transport/xqc_moq_message_handler.c
-[legacy-client]: ../../moq/demo/xqc_moq_demo_client.c
+[legacy-api]: ../../../include/moq/xqc_moq.h
+[legacy-version]: ../../../moq/moq_transport/xqc_moq_session.h
+[legacy-session]: ../../../moq/moq_transport/xqc_moq_session.c
+[legacy-handler]: ../../../moq/moq_transport/xqc_moq_message_handler.c
+[legacy-client]: ../../../moq/demo/xqc_moq_demo_client.c
 
 [s3.1.3]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-3.1.3
 [s3.2.4]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-3.2.4
 [s9.5]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-9.5
 [s11.4.1]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-11.4.1
-[legacy-stream-types]: ../../moq/moq_transport/xqc_moq_stream.h
-[legacy-track-types]: ../../moq/moq_transport/xqc_moq_track.h
-[legacy-subscribe-types]: ../../moq/moq_transport/xqc_moq_subscribe.h
-[legacy-message-types]: ../../moq/moq_transport/xqc_moq_message.h
+[legacy-stream-types]: ../../../moq/moq_transport/xqc_moq_stream.h
+[legacy-track-types]: ../../../moq/moq_transport/xqc_moq_track.h
+[legacy-subscribe-types]: ../../../moq/moq_transport/xqc_moq_subscribe.h
+[legacy-message-types]: ../../../moq/moq_transport/xqc_moq_message.h
 
 [s5.2]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-5.2
 [s11.3.2]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-11.3.2
@@ -2250,7 +2295,7 @@ percentages or append historical snapshots elsewhere.
 [interop-media]: https://github.com/englishm/moq-interop-runner/blob/41395bbf2aa484d7694757fe06620a1d4c0e7de9/builds/moqxr/client.py#L108
 
 [completeness]: #functional-completeness
-[tasks]: ../../openspec/changes/moqt-22-minimum/tasks.md
+[tasks]: #remaining-implementation-order
 [interop]: #interop-acceptance
-[unit-registration]: ../../tests/unittest/main.c
-[endpoint-cases]: ../../tests/case_test/moq/request.sh
+[unit-registration]: ../../../tests/unittest/main.c
+[endpoint-cases]: ../../../tests/case_test/moq/request.sh

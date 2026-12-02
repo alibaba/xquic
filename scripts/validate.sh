@@ -71,7 +71,7 @@ require "yaml"
 root = ARGV.fetch(0)
 feature_name = ARGV.fetch(1)
 mode = ARGV.fetch(2)
-manifest = YAML.load_file(File.join(root, "harness/spec/harness-manifest.yml"))
+manifest = YAML.load(File.read(File.join(root, "harness/routing.yml"), encoding: "UTF-8"))
 
 features = {}
 manifest.fetch("modules", {}).each do |module_name, route|

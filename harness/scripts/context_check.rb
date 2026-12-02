@@ -1,0 +1,111 @@
+# frozen_string_literal: true
+
+require_relative "routing"
+
+def check_markdown(root, relative, errors)
+  file = File.join(root, relative)
+  content = File.read(file, encoding: "UTF-8")
+  local_links = content.scan(/\]\(([^)\s]+)\)|^\[[^\]\n]+\]:[ \t]+([^\s]+)/).flatten.compact
+  local_links.each do |target|
+    next if /\A(?:[a-z]+:|#)/i.match(target) || target.include?("<")
+
+    path = File.expand_path(target.split("#", 2).first, File.dirname(file))
+    unless (path == root || path.start_with?(root + "/")) && File.exist?(path)
+      errors << "#{relative}: missing or external local link #{target}"
+    end
+  end
+  if %r{/(?:Users|home)/[A-Za-z0-9._-]+/}.match(content)
+    errors << "#{relative}: user-specific absolute home path"
+  end
+  if %r{build/harness|harness/ai_docs/|harness/docs/|harness/pipelines/|harness/spec/harness-manifest\.yml}.match(content)
+    errors << "#{relative}: reference to retired harness path"
+  end
+  if relative.start_with?("harness/skills/") &&
+      %r{git@github\.com:|(?:ssh://git@|git://)github\.com/|https://github\.com/[^\s]+\.git}.match(content)
+    errors << "#{relative}: resolve Git remotes from contributor configuration"
+  end
+end
+
+def check_pr_body(root, body_path, errors)
+  return if body_path.to_s.empty?
+
+  spans = File.read(body_path, encoding: "UTF-8").scan(/`([^`]*)`/).flatten
+  spans.each do |span|
+    span.delete("\n").split.each do |word|
+      path = word.sub(/\A[A-Za-z_][A-Za-z0-9_]*=/, "").sub(%r{\A\./}, "")
+      path = path.gsub(/\A['"]|['",.;:)]\z/, "")
+      next if path.start_with?("-", "$", "/", "http://", "https://")
+      next if path.include?("<") || path.include?(">")
+      next unless path.include?("/") || path.end_with?(".md", ".rb", ".sh", ".yml", ".yaml")
+
+      absolute = File.expand_path(path, root)
+      unless absolute.start_with?(root + "/") && File.exist?(absolute)
+        errors << "PR body references missing path #{path}"
+      end
+    end
+  end
+rescue SystemCallError => error
+  errors << "PR body: #{error.message}"
+end
+
+begin
+  root = HarnessRouting.utf8_path(File.realpath(ARGV.fetch(0)))
+  errors = []
+  required = %w[
+    AGENTS.md harness/README.md harness/routing.yml harness/config/run-state.md
+    harness/development/README.md harness/development/coding.md
+    harness/development/validation.md harness/development/case-ids.md
+    harness/development/delivery.md harness/spec/architecture.md
+    harness/decisions/records.md harness/scripts/context.rb
+    harness/scripts/xqc_harness_check.sh harness/scripts/harness_manifest_check.rb
+    scripts/validate.sh tests/harness/harness_test.rb
+  ]
+  required.each { |file| errors << "missing #{file}" unless File.file?(File.join(root, file)) }
+  entry = File.read(File.join(root, "AGENTS.md"), encoding: "UTF-8")
+  errors << "AGENTS.md exceeds 60 lines" if entry.lines.length > 60
+  unless entry.include?("harness/scripts/context.rb")
+    errors << "AGENTS.md must expose context selection"
+  end
+
+  retired = %w[AGENT.md AGENTS.override.md CLAUDE.md openspec spec case_test
+               docs_ai harness/ai_docs harness/docs harness/pipelines]
+  retired.each do |path|
+    absolute = File.join(root, path)
+    if File.exist?(absolute) || File.symlink?(absolute)
+      errors << "retired instruction or layout path: #{path}"
+    end
+  end
+
+  ignores = File.read(File.join(root, ".gitignore"), encoding: "UTF-8").lines.map(&:strip)
+  %w[.ai-context/ build/ harness/private/].each do |path|
+    errors << "local artifacts must be ignored: #{path}" unless ignores.include?(path)
+  end
+  %w[.github/workflows/build.yml scripts/validate.sh].zip(
+    ["harness/scripts/xqc_harness_check.sh", HarnessRouting::FILE]
+  ).each do |path, reference|
+    source = File.read(File.join(root, path), encoding: "UTF-8")
+    errors << "#{path} must reference #{reference}" unless source.include?(reference)
+  end
+
+  raw = %w[task.md plan.md progress.md failures.md handoff.md evidence.md issue-check.md]
+  docs = %w[AGENTS.md README.md]
+  Dir.glob(File.join(root, "harness/**/*")).each do |file|
+    next unless File.file?(file)
+
+    relative = file[(root.length + 1)..-1]
+    next if relative.start_with?("harness/private/")
+
+    name = File.basename(file)
+    if raw.include?(name) || name.end_with?(".log", ".tmp")
+      errors << "#{relative}: task artifacts belong under .ai-context/harness/"
+    end
+    docs << relative if name.end_with?(".md")
+  end
+  docs.each { |file| check_markdown(root, file, errors) }
+  check_pr_body(root, ENV["XQC_PR_BODY_PATH"], errors)
+  abort errors.uniq.join("\n") unless errors.empty?
+
+  puts "harness layout and links ok"
+rescue ArgumentError, IndexError, SystemCallError => error
+  abort error.message
+end

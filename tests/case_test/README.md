@@ -299,7 +299,7 @@ For a new FEC behavior, add the endpoint case to
 might use:
 
 - case ID: the next available ID in the `[1600, 1699]` FEC namespace from
-  `harness/spec/validation.md`;
+  [case ID registry](../../harness/development/case-ids.md);
 - case name: `fec_repair_timeout_closes_gap`;
 - client/server selector: matching `-x <id>` handling in
   `tests/test_client.c` and `tests/test_server.c`;
@@ -310,9 +310,9 @@ might use:
 - registration: one `case_test_case "fec_repair_timeout_closes_gap" --id
   <id> --run <function>` line in the same group script.
 
-Before reserving the ID, search the current tree, history, and open pull
-requests as described in `harness/spec/validation.md`. After implementing the
-case, use these checks as the minimum routing evidence:
+Before reserving the ID, follow the
+[allocation procedure](../../harness/development/case-ids.md).
+After implementing the case, use these checks as minimum routing evidence:
 
 ```bash
 bash scripts/case_test.sh --inventory

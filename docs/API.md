@@ -756,18 +756,10 @@ Error code of http3 request or QUIC Transport stream.
 
 
 ### xqc_h3_conn_settings_t
-HTTP/3 connection settings.
-#### max_field_section_size
-SETTINGS_MAX_FIELD_SECTION_SIZE parameter of http3 settings frame.
-
-#### max_pushes
-Max push streams, which is actually not used.
-
-#### qpack_max_table_capacity
-SETTINGS_QPACK_MAX_TABLE_CAPACITY parameter of http3 settings frame.
-
-#### qpack_blocked_streams
-SETTINGS_QPACK_BLOCKED_STREAMS parameter of http3 settings frame.
+See the [public header](../include/xquic/xqc_http3.h) for the built-in
+connection settings, including separate QPACK encoder and decoder capacities.
+See the [SETTINGS registration contract](../harness/spec/http3/settings-registration.md)
+for defaults, initialization, and extension fields.
 
 
 ### xqc_h3_conn_callbacks_t
@@ -882,12 +874,12 @@ void xqc_h3_conn_set_user_data(xqc_h3_conn_t *h3c, void *user_data);
 Set user_data for http3 connection, user_data could be the application layer context of  http3 connection.
 
 
-#### xqc_h3_conn_set_settings
-```
-void xqc_h3_conn_set_settings(xqc_h3_conn_t *h3c,
-    const xqc_h3_conn_settings_t *h3_conn_settings);
-```
-Set settings for h3 connection, users can invoke this functions when h3_conn_create_notify callback function is triggered.
+#### HTTP/3 connection settings
+
+Use the `h3_conn_init_settings` callback to configure a connection before
+its local SETTINGS frame is prepared. The
+[SETTINGS registration contract](../harness/spec/http3/settings-registration.md)
+describes context defaults, callback timing, and extension registration.
 
 #### xqc_h3_conn_get_peer_addr
 ```
@@ -1022,7 +1014,7 @@ callback, start it after the QUIC handshake, and destroy it in the
 connection-close callback. The required `on_setup` callback supplies policy;
 readiness additionally requires both SETUP messages to complete.
 
-The [MoQT protocol specification](../spec/moqt/moqt-protocol.md) defines
+The [MoQT protocol specification](../harness/spec/moq/moqt-protocol.md) defines
 request, subscription, incremental Object, FETCH/Fill, and discovery APIs,
 borrowed-view lifetimes, and current capability gaps. Existing `xqc_moq_*`
 interfaces retain their draft-05 behavior. Draft-22 resumption remains a
@@ -1045,7 +1037,7 @@ Session after handshake and destroy the Peer on connection close.
 
 Call `xqc_moqt_relay_process()` outside callbacks after engine processing and
 at the returned absolute monotonic deadline. Destroy Peers before the Relay.
-The [Relay specification](../spec/moqt/moqt-relay.md) defines hop-local IDs,
+The [Relay specification](../harness/spec/moq/moqt-relay.md) defines hop-local IDs,
 source/interest/delivery lifetimes, resource bounds, and acceptance gaps.
 The endpoint's read-only subscription and stream queries expose existing
 filter, Largest, termination, END_OF_GROUP, and Object-arrival state.

@@ -5,32 +5,22 @@ description: Fail closed on published draft XQUIC code pull requests before read
 
 # XQUIC PR Pre-Review
 
-Review the published pull request's exact base-to-head diff and write the
-result to
-`~/build/harness/pr-review-<number>/pr-review-<number>.md`. Require a GitHub
-PR number and URL; do not substitute a local branch candidate. Never stage or
-commit the report or other local review artifacts.
+Review the published pull request's exact base-to-head diff. Require its
+GitHub PR number and URL. Use the
+[local review directory](../../config/run-state.md#pr-pre-review) for the
+report and reusable review inputs.
 
 ## Local Review Workspace
-1. Expand `~` to the current user's home directory and use exactly
-   `~/build/harness/pr-review-<number>/` as the review directory. Do not place
-   the workspace under the repository checkout.
-2. Use `pr-review-<number>.md` as the single current retrospective. Before
+1. Use `pr-review-<number>.md` as the single current retrospective. Before
    rerunning a changed PR head, read the existing retrospective and local
    artifacts as hypotheses and reproduction inputs, then rewrite the current
    retrospective for the new head.
-3. Keep every reviewer-created abnormal-case source file, patch, build or run
-   script, peer input, packet, compiler output, and log inside the same review
-   directory. Use descriptive filenames and preserve reusable abnormal-case
-   code across iterations.
-4. Do not edit the submitted PR diff to construct a review case. Build or run
-   reviewer-created code from the local review directory against the exact
-   published PR head.
-5. Index every retained artifact in the retrospective with its relative path,
+2. Keep reusable reviewer-created source, patches, scripts, and inputs with
+   the report. Run them against the exact published PR head using the normal
+   build and test-runtime directories. Keep the submitted diff intact.
+3. Index every retained artifact in the retrospective with its relative path,
    purpose, reviewed head, exact reproduction command, and result. Mark stale
    artifacts explicitly; never treat a prior-head result as current evidence.
-6. Keep the entire review directory local and uncommitted. It is both the
-   output of the current review and an input to the next PR iteration.
 
 ## Inputs and Gate
 1. Fetch the pull request from GitHub. Record its number, URL, base commit,

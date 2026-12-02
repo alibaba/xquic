@@ -1,0 +1,49 @@
+# Legacy MoQ Video Compatibility
+
+## Version and media selection
+
+The [draft-22 transport](moqt-protocol.md) and draft-05 media API use distinct
+ALPNs. A client selecting draft-22 offers `moqt-22`. A peer offering only
+`moq-quic` rejects that handshake with `no_application_protocol`. The
+[demo](../../../moq/demo/xqc_moq_demo_client.c) selects draft-05 explicitly
+with `-v 05` for legacy peers. A server can register both ALPNs and dispatch
+on the negotiated value.
+
+On the legacy path, the
+[public media API](../../../include/moq/xqc_moq.h) sends video using
+[LOC framing](../../../moq/moq_media/xqc_moq_container_loc.c).
+[Catalog and track handling](../../../moq/moq_media/xqc_moq_catalog.c)
+identify the advertised media tracks. The
+[receive path](../../../moq/moq_media/xqc_moq_media_track.c) decodes and
+de-jitters frames before delivering type, sequence, timestamp, bytes, and
+length to the application. The
+[`xqc_moq_video_frame_ext_t` wrapper](../../../moq/moq_media/xqc_moq_av_frame_ext.h)
+carries internal Group/Object metadata through de-jittering. This tree
+exposes no negotiated video extension or automatic cross-draft downgrade.
+
+## Evidence
+
+Build with `./scripts/validate.sh build --feature moqt`. From the repository
+root select the registered case names:
+
+```bash
+XQC_BUILD_DIR=build/validation bash scripts/case_test.sh --execution-plan \
+  --group moqt.negotiation --case moqt_alpn_coexist --case moqt_alpn_reject
+```
+
+Use `--execute` in place of `--execution-plan` for live loopback evidence.
+The [ALPN runner](../../../tests/case_test/moq/negotiation.sh) and its
+[demo harness](../../../scripts/moq_scripts/moq_alpn_test.py) prove same-build
+ALPN selection, legacy callback activity, and the incompatible handshake
+boundary. The standalone [catalog](../../../moq/tests/catalog_test.c) and
+[video buffering](../../../moq/tests/video_jitter_buffer_test.c) programs
+exercise those components and report their output. The
+[legacy example runner](../../../scripts/moq_scripts/moq_case_test.sh)
+uses binaries built from the current tree.
+
+Cross-version media acceptance requires the specific old receiver build,
+a known fixture, an old-to-old control, and recorded negotiated ALPN.
+Compare the old receiver's callback sequence, payload length and bytes, and
+the received Group/Object identifiers when that behavior is under test.
+For display claims, record actual decoded or displayed frames.
+The same-build synthetic video smoke case leaves those assertions open.

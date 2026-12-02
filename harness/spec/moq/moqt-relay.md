@@ -347,6 +347,13 @@ allocation limits, state notifications, and callback cleanup. External runner
 results are separate; these three-node self-tests do not replace independent
 interoperability evidence.
 
+For Relay delivery, apply the
+[MoQT acceptance gate](moqt-protocol.md#implementation-acceptance-and-evidence)
+to a separate primary diff. Measure production-delta coverage against the
+endpoint baseline, including necessary endpoint extensions in that diff.
+Keep the current-head MoQ compatibility matrix, both TLS regression profiles,
+and pinned external runner evidence distinct from local three-node results.
+
 Prove routing, rights, multi-publisher behavior, fanout, FETCH/Fill, unknown
 properties, slow consumers, timeouts, and disconnects separately. Endpoint
 self-tests do not validate Relay. Cross-check independent draft-22

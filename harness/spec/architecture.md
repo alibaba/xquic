@@ -5,8 +5,8 @@ belongs in module documentation, public headers, tests, and the protocol
 specifications that XQUIC implements.
 
 See the
-[project instructions](PROJECT_INSTRUCTIONS.md) for related project contracts
-and the [development pipeline](../pipelines/dev-pipeline.md) for the execution
+[project instructions](../development/README.md) for related project contracts
+and the [development pipeline](../development/README.md) for the execution
 order.
 
 ## Repository Map
@@ -81,8 +81,8 @@ revision when a dependent protocol targets that exact version.
 
 | Protocol or capability | Governing draft | Primary implementation |
 |------------------------|-----------------|------------------------|
-| Reliable Stream Reset | [Reliable Stream Resets `-09`](https://datatracker.ietf.org/doc/html/draft-ietf-quic-reliable-stream-reset-09) | `src/transport/xqc_stream.*`, frame and recovery paths; see the [capability specification](reliable-stream-reset/spec.md) |
-| WebTransport over HTTP/3 | [WebTransport over HTTP/3 `-16`](https://www.ietf.org/archive/id/draft-ietf-webtrans-http3-16.html), [`-07`](https://www.ietf.org/archive/id/draft-ietf-webtrans-http3-07.html) | `src/webtransport/`; see the [capability specification](webtransport/spec.md) |
+| Reliable Stream Reset | [Reliable Stream Resets `-09`](https://datatracker.ietf.org/doc/html/draft-ietf-quic-reliable-stream-reset-09) | `src/transport/xqc_stream.*`, frame and recovery paths; see the [capability specification](transport/reliable-stream-reset.md) |
+| WebTransport over HTTP/3 | [WebTransport over HTTP/3 `-16`](https://www.ietf.org/archive/id/draft-ietf-webtrans-http3-16.html), [`-07`](https://www.ietf.org/archive/id/draft-ietf-webtrans-http3-07.html) | `src/webtransport/`; see the [capability specification](webtransport/protocol.md) |
 | Multipath QUIC | [Managing multiple paths for a QUIC connection](https://datatracker.ietf.org/doc/draft-ietf-quic-multipath/) | `src/transport/xqc_multipath.*`, `src/transport/scheduler/`, and `src/transport/reinjection_control/` |
 | MoQT | [Media over QUIC Transport](https://datatracker.ietf.org/doc/draft-ietf-moq-transport/) | Optional `moq/` and `include/moq/`, enabled with `XQC_ENABLE_MOQ` |
 
@@ -108,7 +108,7 @@ behind the TLS integration layer.
 
 The optional MoQT endpoint module uses `moq/moqt/`,
 `include/moq/xqc_moqt.h`, and `xqc_moqt_*` symbols. Its
-[protocol specification](../../spec/moqt/moqt-protocol.md) defines the
+[protocol specification](moq/moqt-protocol.md) defines the
 draft-22 contract and remaining capability gaps. Session owns transport
 state; Request is embedded in its request stream. Track/Group/Subgroup share
 bounded content summaries. Object is an incrementally borrowed view.
@@ -117,17 +117,17 @@ containers, buffers, and allocation are reused. The MoQT codec owns draft-22
 vi64. Legacy `moq/moq_transport/` retains its draft-05 behavior. The separate
 `moq/moqt_relay/` module consumes public endpoint APIs and shared MoQT codecs,
 owning cross-session routes and delivery mappings without accessing private
-Session state. Its public API is `include/moq/xqc_moqt_relay.h`, as described in the
-[Relay specification](../../spec/moqt/moqt-relay.md).
+Session state. Its public API is `include/moq/xqc_moqt_relay.h`. See the
+[Relay specification](moq/moqt-relay.md).
 
 QUIC transport owns Reliable Stream Reset negotiation, state, and recovery.
 Applications consume this capability through the public stream API.
 TLS integration binds only its reset flag through the backend's native context
 or ticket callbacks; see the
-[ticket contract](reliable-stream-reset/spec.md#0-rtt-session-tickets).
+[ticket contract](transport/reliable-stream-reset.md#0-rtt-session-tickets).
 
 HTTP/3 owns the generic local SETTINGS registry and receive dispatch described
-in the [SETTINGS registration specification](http3-settings-registration/spec.md).
+in the [SETTINGS registration specification](http3/settings-registration.md).
 A consuming extension owns its setting identifiers, values, and negotiation
 policy. Optional WebTransport (`XQC_ENABLE_WEBTRANSPORT`, default OFF)
 consumes both foundations through an HTTP/3 adapter.

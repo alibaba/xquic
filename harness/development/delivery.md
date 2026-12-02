@@ -1,6 +1,6 @@
 # Pull Request Evidence
 
-See the [project instructions](PROJECT_INSTRUCTIONS.md) for related
+See the [development workflow](README.md) for related
 architecture and validation contracts. When PR body or state handling is the
 active task, use the
 [`xquic-pr-formatting` skill](../skills/xquic-pr-formatting/SKILL.md).
@@ -104,14 +104,12 @@ no client-to-server case ID.
 ## Case-ID Coordination
 
 New case IDs must still pass the allocation and open-PR reservation procedure
-in the [validation specification](validation.md#client-to-server-case-id-namespace).
+in the [case ID registry](case-ids.md#client-to-server-case-id-namespace).
 Keep its detailed snapshots out of a passing PR body. A conflict makes local
 regression incomplete and must be named concisely as a blocker.
 
-Publish new-case PRs and case-ID-changing updates in draft until the
-post-publication scan passes. If two open PRs claim the same ID, the lower PR
-number keeps it. The later PR must remain draft, reallocate, and rerun the
-accepted validation gate.
+Apply the [case ID publication scan](case-ids.md) before advancing a
+new-case PR or a case-ID-changing draft.
 
 ## Aggregate Gate
 
@@ -126,9 +124,9 @@ Submit a new code PR as draft after local validation. Before moving it out of
 draft, run the
 [`xquic-pr-pre-review` skill](../skills/xquic-pr-pre-review/SKILL.md) against
 the published PR's exact base and head. Require `pre_review_result: true` from
-all five sections before ready-for-review state, and keep
-`~/build/harness/pr-review-<number>/pr-review-<number>.md` and every sibling
-abnormal-case artifact local and uncommitted. The review directory is a gate
+all five sections before ready-for-review state. Keep the report and abnormal
+cases in the [local review directory](../config/run-state.md#pr-pre-review).
+The review directory is a gate
 input and a reusable input to the next iteration; do not copy it into the
 concise PR body. A changed published head invalidates the report, and retained
 cases must be rerun against the new head. The PR body must also be refreshed

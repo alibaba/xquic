@@ -7,7 +7,7 @@
  * Callback data is the HTTP/3 connection user data, or the stream user data
  * supplied at creation. A successful create callback returns XQC_OK.
  * Handles and borrowed strings expire at their final close notification.
- * See harness/spec/webtransport/spec.md for negotiation and lifetime rules.
+ * See harness/spec/webtransport/protocol.md for negotiation and lifetime rules.
  */
 #ifndef XQC_WEBTRANSPORT_H
 #define XQC_WEBTRANSPORT_H

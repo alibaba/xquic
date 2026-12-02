@@ -6,7 +6,7 @@ description: Enforce XQUIC test coverage and local validation gates. Use when co
 # XQUIC Validate
 
 Use the repository-wide `scripts/validate.sh` interface and the
-[validation specification](../../spec/validation.md).
+[validation specification](../../development/validation.md).
 
 ## Coverage Gate
 
@@ -22,7 +22,7 @@ diff contains:
 6. A distinct, never-before-used and currently unreserved ID for each new
    client-to-server case, allocated from the owning layer or module namespace
    in the
-   [validation specification](../../spec/validation.md#client-to-server-case-id-namespace).
+   [case ID registry](../../development/case-ids.md#client-to-server-case-id-namespace).
 7. The new IDs recorded in the namespace registry in the same change.
 
 When adding `scripts/case_test.sh` cases, give the two cases distinct
@@ -35,15 +35,10 @@ case IDs are both permanently unavailable for new behavior.
 
 1. Inspect the changed-file scope and preserve unrelated user changes.
 2. Apply the Coverage Gate before treating validation as complete.
-3. For every new case ID, refresh `origin/main`, check `scripts/case_test.sh`,
-   `tests/test_client.c`, `tests/test_server.c`, and their Git history. Require
-   no previous allocation and confirm the registry range matches the owning
-   protocol layer or module.
-4. Query all open pull requests targeting `main` and inspect the exact
-   published head SHA for each pull request other than the current one. Require
-   the candidate numeric token to be absent from the three selector files.
-   Follow the complete fail-closed procedure in the validation specification;
-   an incomplete query is not proof that an ID is free.
+3. For every new case ID, follow the
+   [allocation and reservation procedure](../../development/case-ids.md).
+4. Retain the verified tree, history, and published-PR scan results with the
+   task evidence.
 5. During development, use a focused registered CUnit test for fast feedback:
 
    ```bash
@@ -57,7 +52,7 @@ case IDs are both permanently unavailable for new behavior.
    ```
 
    The script reads feature flags and feature unit tests from
-   `harness/spec/harness-manifest.yml`. Do not add feature-specific script
+   `harness/routing.yml`. Do not add feature-specific script
    branches when manifest data is sufficient.
 
 7. Before creating or updating a code pull request, clear the focused-test
@@ -131,4 +126,4 @@ applicable.
   in draft or resolve the blocker before review.
 - Keep raw logs under the ignored validation artifact directory.
 - For task-local diagnosis and final evidence, use the run artifact contract
-  in `harness/spec/run-artifacts.md`.
+  in `harness/config/run-state.md`.

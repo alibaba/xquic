@@ -9,7 +9,7 @@ This skill closes build-only requests by identifying compile parameters and
 delegating execution to `scripts/validate.sh build`. It does not own CMake
 flags, dependency installation, test policy, or pull-request validation
 evidence. Those stay in `scripts/validate.sh`, `README.md`, and
-`harness/spec/validation.md`.
+`harness/development/validation.md`.
 
 ## Use When
 
@@ -62,7 +62,7 @@ Before running a build command:
    `./scripts/validate.sh --list-features` when the feature key is unclear.
 6. Check whether a TLS backend path is configured or already present through
    `XQC_SSL_PATH`, `third_party/boringssl`, or the path documented in
-   `harness/spec/validation.md`.
+   `harness/development/validation.md`.
 7. Decide whether runtime files should be prepared. Leave
    `XQC_PREPARE_RUNTIME_FILES=on` for normal local builds; set it to `off`
    only when the user asks for object compilation without runnable test

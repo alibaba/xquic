@@ -8,7 +8,7 @@ and the compatibility binding from
 [draft-ietf-webtrans-http3-07](https://www.ietf.org/archive/id/draft-ietf-webtrans-http3-07.html).
 It uses HTTP/3 Extended CONNECT (RFC 9220), HTTP Datagrams and capsules
 (RFC 9297), QUIC DATAGRAM (RFC 9221), and
-[Reliable Stream Reset](../reliable-stream-reset/spec.md).
+[Reliable Stream Reset](../transport/reliable-stream-reset.md).
 HTTP/2 transport and Docker interoperability infrastructure are outside this
 capability. Unless otherwise qualified, section references below target -16.
 
@@ -61,7 +61,7 @@ other extensions. When neither newer revision is shared, a peer advertising
 That setting enables extended CONNECT for draft-02 (Sections 3.1, 3.2 and 6).
 Malformed boolean values and out-of-range stream limits fail negotiation
 without publishing partial WebTransport state. Settings use the internal
-[batch registry contract](../http3-settings-registration/spec.md).
+[batch registry contract](../http3/settings-registration.md).
 Local WT settings are committed atomically. If the application has left too
 few registry slots, initialization logs an error, disables WT advertisement
 and retains ordinary HTTP/3 on that connection. Missing peer Datagram support

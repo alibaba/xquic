@@ -14,11 +14,10 @@ or summaries that can be regenerated from nearby code.
   decisions that future agents or maintainers must know.
 - Prefer links to canonical sources over copied tables or duplicated maps.
 - Keep path, module, docs, tests, and feature-gate routing in
-  `harness/spec/harness-manifest.yml`.
-- Keep authoritative requirements and behavior invariants under
-  `harness/spec/`.
-- Keep informative maps, explanations, and maintenance guidance under
-  `harness/docs/`.
+  `harness/routing.yml`.
+- Put behavior contracts in `harness/spec/` and shared development
+  requirements in `harness/development/`.
+- Put harness navigation in the [harness index](../README.md).
 - Keep design rationale under `harness/decisions/`. Reflect any ongoing
   requirement created by a decision in the owning specification.
 
@@ -31,7 +30,7 @@ or summaries that can be regenerated from nearby code.
   introduce independent requirements.
 - Decision records explain why a design was chosen; they do not replace the
   resulting specification.
-- Resolve conflicts using `harness/spec/harness-behavior.md` and update stale
+- Resolve conflicts using [document ownership](../README.md#ownership) and update stale
   informative text in the same change.
 
 ## Comments
@@ -41,6 +40,8 @@ or summaries that can be regenerated from nearby code.
 - For protocol behavior, cite the exact RFC or draft section when it materially
   explains the invariant.
 - Do not comment mechanics that are clear from the code.
+
+For comment-only changes, use the [documentation validation rules](validation.md#required-coverage-contract).
 
 ## Public And Private Context
 

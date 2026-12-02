@@ -1,19 +1,8 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-require "yaml"
 require "open3"
-
-root = ARGV.fetch(0)
-manifest_path = File.join(root, "harness/spec/harness-manifest.yml")
-errors = []
-
-data = YAML.load_file(manifest_path)
-cmake_text = File.read(File.join(root, "CMakeLists.txt"))
-unit_main_path = File.join(root, "tests/unittest/main.c")
-unit_main_text = File.exist?(unit_main_path) ? File.read(unit_main_path) : ""
-cmake_options = cmake_text.scan(/^\s*option\s*\(\s*([A-Za-z0-9_]+)/).flatten
-cunit_tests = unit_main_text.scan(/CU_add_test\s*\(\s*pSuite,\s*"([^"]+)"/).flatten
+require_relative "routing"
 
 def require_hash(value, path, errors)
   errors << "#{path} must be a map" unless value.is_a?(Hash)
@@ -25,15 +14,16 @@ def require_nonempty_array(value, path, errors)
   end
 end
 
-def check_path_or_glob_exists(root, relative_path, path, errors)
-  value = relative_path.to_s
-  matches = if value.include?("*")
-    Dir.glob(File.join(root, value))
-  else
-    [File.join(root, value)].select { |candidate| File.exist?(candidate) }
+def check_path_or_glob_exists(root, value, path, errors, optional: false)
+  unless value.is_a?(String) && HarnessRouting.normalize_path(root, value) == value
+    errors << "#{path} must be a repository path or glob"
+    return
   end
+  return if optional || Dir.glob(File.join(root, value), File::FNM_DOTMATCH).any?
 
-  errors << "#{path} points to missing path or glob #{relative_path}" if matches.empty?
+  errors << "#{path} points to missing path or glob #{value}"
+rescue ArgumentError => error
+  errors << "#{path}: #{error.message}"
 end
 
 def route_features(modules)
@@ -43,7 +33,10 @@ def route_features(modules)
   modules.each do |module_name, route|
     next unless route.is_a?(Hash)
 
-    route.fetch("features", {}).each_key do |feature_name|
+    children = route["features"]
+    next unless children.is_a?(Hash)
+
+    children.each_key do |feature_name|
       features[feature_name.to_s] = module_name.to_s
     end
   end
@@ -52,8 +45,6 @@ end
 
 def validate_test_routing(root, data, errors)
   routing = data["test_routing"]
-  return unless routing
-
   require_hash(routing, "test_routing", errors)
   return unless routing.is_a?(Hash)
 
@@ -62,9 +53,7 @@ def validate_test_routing(root, data, errors)
   feature_owners = route_features(modules)
 
   case_manifest_path = routing["case_manifest"]
-  check_file_exists(root, case_manifest_path, "test_routing.case_manifest", errors)
-
-  if case_manifest_path && File.exist?(File.join(root, case_manifest_path.to_s))
+  if check_file_exists(root, case_manifest_path, "test_routing.case_manifest", errors)
     validate_case_manifest(
       root,
       File.join(root, case_manifest_path.to_s),
@@ -105,7 +94,7 @@ def discover_case_runner(root, group, errors, group_path)
 end
 
 def validate_case_manifest(root, path, module_names, feature_owners, errors)
-  manifest = YAML.load_file(path)
+  manifest = HarnessRouting.read_yaml(path)
   relative = path.sub(root + "/", "")
   require_hash(manifest, relative, errors)
   return unless manifest.is_a?(Hash)
@@ -137,7 +126,7 @@ def validate_case_manifest(root, path, module_names, feature_owners, errors)
       errors << "#{group_path}.feature references unknown feature #{feature_name} for module #{module_name}"
     end
 
-    check_file_exists(root, group["runner"], "#{group_path}.runner", errors)
+    runner_valid = check_file_exists(root, group["runner"], "#{group_path}.runner", errors)
     port_offset = group["port_offset"]
     unless port_offset.is_a?(Integer) && port_offset >= 0
       errors << "#{group_path}.port_offset must be a non-negative integer"
@@ -157,6 +146,8 @@ def validate_case_manifest(root, path, module_names, feature_owners, errors)
       errors << "#{group_path}.execution must be pending or implemented"
     end
 
+    next unless runner_valid
+
     discovered_cases = discover_case_runner(root, group, errors, group_path)
     if execution == "implemented" && status != "gap" && discovered_cases.empty?
       errors << "#{group_path}.runner must register at least one native case"
@@ -165,9 +156,9 @@ def validate_case_manifest(root, path, module_names, feature_owners, errors)
     discovered_cases.each { |name| registered_by[name] << id }
   end
 
-  duplicate_ids = ids.group_by(&:itself).select { |_id, values| values.length > 1 }.keys
+  duplicate_ids = ids.group_by { |value| value }.select { |_id, values| values.length > 1 }.keys
   errors << "#{relative}.groups has duplicate ids #{duplicate_ids.join(', ')}" unless duplicate_ids.empty?
-  duplicate_offsets = port_offsets.group_by(&:itself).select { |_offset, values| values.length > 1 }.keys
+  duplicate_offsets = port_offsets.group_by { |value| value }.select { |_offset, values| values.length > 1 }.keys
   unless duplicate_offsets.empty?
     errors << "#{relative}.groups has duplicate port_offset values #{duplicate_offsets.join(', ')}"
   end
@@ -178,210 +169,188 @@ def validate_case_manifest(root, path, module_names, feature_owners, errors)
   end
 end
 
+def check_file_exists(root, relative, field, errors)
+  HarnessRouting.context_file(root, relative)
+  true
+rescue ArgumentError, TypeError, SystemCallError => error
+  errors << "#{field}: #{error.message}"
+  false
+end
+
+def reject_unknown_fields(record, allowed, path, errors)
+  (record.keys - allowed).each { |field| errors << "#{path}: unknown field #{field}" }
+end
+
+def string_list(record, key, path, errors)
+  values = record.fetch(key, [])
+  if values.is_a?(Array) && values.all? { |value| value.is_a?(String) && !value.empty? }
+    return values
+  end
+
+  errors << "#{path}.#{key} must be a list of non-empty strings"
+  []
+end
+
+def check_context_lists(root, record, path, errors, disclosed)
+  %w[read references].each do |key|
+    string_list(record, key, path, errors).each do |file|
+      disclosed << file if check_file_exists(root, file, "#{path}.#{key}", errors)
+    end
+  end
+end
+
+def validate_tasks(root, tasks, errors, disclosed)
+  require_hash(tasks, "tasks", errors)
+  return unless tasks.is_a?(Hash)
+  errors << "tasks must contain a task" if tasks.empty?
+
+  registered = []
+  tasks.each do |name, task|
+    path = "tasks.#{name}"
+    errors << "#{path}: invalid task name" unless HarnessRouting::NAME.match(name.to_s)
+    require_hash(task, path, errors)
+    next unless task.is_a?(Hash)
+
+    reject_unknown_fields(task, %w[when module_context read references skills], path, errors)
+    unless task["when"].is_a?(String) && !task["when"].strip.empty?
+      errors << "#{path}.when must describe the task trigger"
+    end
+    unless %w[read references].include?(task.fetch("module_context", "read"))
+      errors << "#{path}.module_context must be read or references"
+    end
+    check_context_lists(root, task, path, errors, disclosed)
+    registered.concat(string_list(task, "skills", path, errors))
+  end
+
+  skills = Dir.glob(File.join(root, "harness/skills/*/SKILL.md")).map do |file|
+    File.basename(File.dirname(file))
+  end
+  (registered.uniq - skills).each { |name| errors << "unknown skill #{name}" }
+  (skills - registered).each { |name| errors << "unregistered skill #{name}" }
+  (skills & registered).each do |name|
+    begin
+      HarnessRouting.skill(root, name)
+    rescue ArgumentError, Psych::Exception => error
+      errors << error.message
+    end
+  end
+end
+
 def validate_validation(value, path, errors)
   require_hash(value, path, errors)
   return unless value.is_a?(Hash)
 
+  reject_unknown_fields(value, %w[level command hints unit], path, errors)
   unless value.key?("level") || value.key?("command")
     errors << "#{path} must define level or command"
   end
-
-  errors << "#{path}.hints must be a list" if value.key?("hints") && !value["hints"].is_a?(Array)
-  errors << "#{path}.unit must be a list" if value.key?("unit") && !value["unit"].is_a?(Array)
+  if value.key?("level") && !%w[build test targeted full harness].include?(value["level"])
+    errors << "#{path}.level is unknown: #{value['level']}"
+  end
+  if value.key?("command") && (!value["command"].is_a?(String) || value["command"].strip.empty?)
+    errors << "#{path}.command must be a non-empty string"
+  end
+  string_list(value, "hints", path, errors)
+  string_list(value, "unit", path, errors)
 end
 
-def check_file_exists(root, relative_path, path, errors)
-  return if relative_path.to_s.include?("*")
+def validate_routes(root, collection, root_path, errors, disclosed)
+  require_hash(collection, root_path, errors)
+  return unless collection.is_a?(Hash)
+  errors << "modules must contain a module" if root_path == "modules" && collection.empty?
 
-  full_path = File.join(root, relative_path.to_s)
-  errors << "#{path} points to missing file #{relative_path}" unless File.exist?(full_path)
-end
+  collection.each do |name, route|
+    path = "#{root_path}.#{name}"
+    errors << "#{path}: invalid route name" unless HarnessRouting::NAME.match(name.to_s)
+    require_hash(route, path, errors)
+    next unless route.is_a?(Hash)
 
-def validate_route(name, route, path, errors, allow_missing_paths: false)
-  errors << "#{path} uses ':' in key; use nested submodules/features instead" if name.to_s.include?(":")
-
-  require_hash(route, path, errors)
-  return unless route.is_a?(Hash)
-
-  require_nonempty_array(route["paths"], "#{path}.paths", errors) unless allow_missing_paths
-  validate_validation(route["validation"], "#{path}.validation", errors) if route.key?("validation")
-
-  errors << "#{path}.read must be a list" if route.key?("read") && !route["read"].is_a?(Array)
-  require_nonempty_array(route["feature_flags"], "#{path}.feature_flags", errors) if route.key?("feature_flags")
-
-  %w[submodules features].each do |collection|
-    next unless route.key?(collection)
-
-    children = route[collection]
-    require_hash(children, "#{path}.#{collection}", errors)
-    next unless children.is_a?(Hash)
-
-    children.each do |child_name, child_route|
-      validate_route(child_name, child_route, "#{path}.#{collection}.#{child_name}", errors)
-    end
-  end
-end
-
-require_hash(data, "manifest", errors)
-
-if data.is_a?(Hash)
-  errors << "manifest version must be 3" unless data["version"] == 3
-  require_hash(data["entrypoints"], "entrypoints", errors)
-  require_hash(data["document_roles"], "document_roles", errors)
-  require_hash(data["global_docs"], "global_docs", errors)
-  require_hash(data["modules"], "modules", errors)
-  require_hash(data["harness_layers"], "harness_layers", errors)
-
-  if data["document_roles"].is_a?(Hash)
-    expected_roles = {
-      "specification" => {
-        "authority" => "normative",
-        "may_define_requirements" => true,
-        "paths" => ["harness/spec/*"]
-      },
-      "documentation" => {
-        "authority" => "informative",
-        "may_define_requirements" => false,
-        "paths" => ["harness/docs/*"]
-      },
-      "decision" => {
-        "authority" => "rationale",
-        "may_define_requirements" => false,
-        "paths" => ["harness/decisions/*"]
-      }
-    }
-
-    missing = expected_roles.keys - data["document_roles"].keys
-    extra = data["document_roles"].keys - expected_roles.keys
-    errors << "document_roles missing #{missing.join(', ')}" unless missing.empty?
-    errors << "document_roles has unknown roles #{extra.join(', ')}" unless extra.empty?
-
-    expected_roles.each do |role_name, expected|
-      role = data["document_roles"][role_name]
-      require_hash(role, "document_roles.#{role_name}", errors)
-      next unless role.is_a?(Hash)
-
-      expected.each do |field, value|
-        unless role[field] == value
-          errors << "document_roles.#{role_name}.#{field} must be #{value.inspect}"
-        end
-      end
-    end
-  end
-
-  if data["harness_layers"].is_a?(Hash)
-    expected_layers = %w[
-      strong_injection
-      on_demand_reading
-      machine_mapping
-      explanation
-      self_check
-      local_adapters
-      private_extensions
-    ]
-    missing = expected_layers - data["harness_layers"].keys
-    extra = data["harness_layers"].keys - expected_layers
-    errors << "harness_layers missing #{missing.join(', ')}" unless missing.empty?
-    errors << "harness_layers has unknown layers #{extra.join(', ')}" unless extra.empty?
-
-    data["harness_layers"].each do |layer_name, layer|
-      require_hash(layer, "harness_layers.#{layer_name}", errors)
-      next unless layer.is_a?(Hash)
-
-      if !layer.key?("files") && !layer.key?("examples")
-        errors << "harness_layers.#{layer_name} must define files or examples"
-      end
-    end
-
-    machine_mapping = data["harness_layers"]["machine_mapping"]
-    if machine_mapping.is_a?(Hash)
-      source = machine_mapping.dig("single_source_of_truth", "route_mapping")
-      unless source == "harness/spec/harness-manifest.yml"
-        errors << "harness_layers.machine_mapping.single_source_of_truth.route_mapping must be harness/spec/harness-manifest.yml"
-      end
-    end
-  end
-
-  if data["entrypoints"].is_a?(Hash)
-    data["entrypoints"].each do |name, relative_path|
-      check_file_exists(root, relative_path, "entrypoints.#{name}", errors)
-    end
-  end
-
-  if data["global_docs"].is_a?(Hash)
-    required_groups = %w[documentation decisions governance]
-    missing_groups = required_groups - data["global_docs"].keys
-    unless missing_groups.empty?
-      errors << "global_docs missing #{missing_groups.join(', ')}"
-    end
-
-    data["global_docs"].each do |name, docs|
-      require_nonempty_array(docs, "global_docs.#{name}", errors)
-      next unless docs.is_a?(Array)
-
-      docs.each do |relative_path|
-        check_file_exists(root, relative_path, "global_docs.#{name}", errors)
-      end
-    end
-
-    {
-      "documentation" => "harness/docs/*.md",
-      "decisions" => "harness/decisions/*.md"
-    }.each do |group_name, pattern|
-      listed = data["global_docs"][group_name]
-      next unless listed.is_a?(Array)
-
-      actual = Dir.glob(File.join(root, pattern)).
-        map { |path| path.sub(root + "/", "") }.
-        sort
-      expected = listed.map(&:to_s).sort
-      missing_from_manifest = actual - expected
-      stale_manifest_docs = expected - actual
-      unless missing_from_manifest.empty?
-        errors << "global_docs.#{group_name} missing #{missing_from_manifest.join(', ')}"
-      end
-      unless stale_manifest_docs.empty?
-        errors << "global_docs.#{group_name} lists missing #{stale_manifest_docs.join(', ')}"
-      end
-    end
-  end
-
-  if data["modules"].is_a?(Hash) && data["modules"].any?
-    data["modules"].each do |module_name, module_route|
-      validate_route(module_name, module_route, "modules.#{module_name}", errors)
-
-      next unless module_route.is_a?(Hash)
-
-      module_route.fetch("features", {}).each do |feature_name, feature_route|
-        next unless feature_route.is_a?(Hash)
-
-        feature_route.fetch("feature_flags", []).each do |flag|
-          flag_name = flag.to_s.split("=", 2).first
-          unless cmake_options.include?(flag_name)
-            errors << "modules.#{module_name}.features.#{feature_name}.feature_flags lists unknown CMake option #{flag_name}"
-          end
-        end
-
-        feature_route.fetch("validation", {}).fetch("unit", []).each do |unit_name|
-          unless cunit_tests.include?(unit_name.to_s)
-            errors << "modules.#{module_name}.features.#{feature_name}.validation.unit lists unknown CUnit test #{unit_name}"
+    allowed = %w[paths optional_paths read references update_when validation submodules features feature_flags]
+    reject_unknown_fields(route, allowed, path, errors)
+    patterns = string_list(route, "paths", path, errors)
+    optional = string_list(route, "optional_paths", path, errors)
+    errors << "#{path} must define paths or optional_paths" if patterns.empty? && optional.empty?
+    patterns.each { |entry| check_path_or_glob_exists(root, entry, "#{path}.paths", errors) }
+    optional.each { |entry| check_path_or_glob_exists(root, entry, "#{path}.optional_paths", errors, optional: true) }
+    check_context_lists(root, route, path, errors, disclosed)
+    validate_validation(route["validation"], "#{path}.validation", errors) if route.key?("validation")
+    if route.key?("update_when")
+      updates = route["update_when"]
+      require_hash(updates, "#{path}.update_when", errors)
+      if updates.is_a?(Hash)
+        updates.each_key do |trigger|
+          string_list(updates, trigger, "#{path}.update_when", errors).each do |file|
+            check_file_exists(root, file, "#{path}.update_when.#{trigger}", errors)
           end
         end
       end
     end
-  else
-    errors << "modules must contain at least one module"
+    feature = /\Amodules\.[^.]+\.features\z/.match(root_path)
+    if !feature && (route.key?("feature_flags") ||
+        (route["validation"].is_a?(Hash) && route["validation"].key?("unit")))
+      errors << "#{path} must be a module feature to declare CMake flags or registered units"
+    end
+    if route.key?("features") && root_path != "modules"
+      errors << "#{path}.features must be declared directly under a module"
+    end
+    HarnessRouting::NESTED_ROUTES.each do |key|
+      validate_routes(root, route[key], "#{path}.#{key}", errors, disclosed) if route.key?(key)
+    end
   end
+end
 
+def validate_feature_profiles(root, modules, errors)
+  return unless modules.is_a?(Hash)
+
+  cmake = File.read(File.join(root, "CMakeLists.txt"), encoding: "UTF-8")
+  units = File.read(File.join(root, "tests/unittest/main.c"), encoding: "UTF-8")
+  options = cmake.scan(/^\s*option\s*\(\s*([A-Za-z0-9_]+)/).flatten
+  tests = units.scan(/CU_add_test\s*\(\s*pSuite,\s*"([^"]+)"/).flatten
+  owners = {}
+  modules.each do |module_name, route|
+    next unless route.is_a?(Hash) && route["features"].is_a?(Hash)
+
+    route["features"].each do |name, feature|
+      path = "modules.#{module_name}.features.#{name}"
+      errors << "#{path}: duplicate feature already owned by #{owners[name]}" if owners.key?(name)
+      owners[name] = module_name
+      next unless feature.is_a?(Hash)
+
+      string_list(feature, "feature_flags", path, errors).each do |flag|
+        option, value = flag.split("=", 2)
+        if value.to_s.empty? || !options.include?(option)
+          errors << "#{path}.feature_flags lists unknown or invalid CMake option #{flag}"
+        end
+      end
+      validation = feature["validation"]
+      next unless validation.is_a?(Hash)
+
+      string_list(validation, "unit", "#{path}.validation", errors).each do |name|
+        errors << "#{path}.validation.unit lists unknown CUnit test #{name}" unless tests.include?(name)
+      end
+    end
+  end
+end
+
+begin
+  root = HarnessRouting.utf8_path(File.realpath(ARGV.fetch(0)))
+  data = HarnessRouting.read_yaml(File.join(root, HarnessRouting::FILE))
+  abort "routing metadata must be a map" unless data.is_a?(Hash)
+
+  errors = []
+  disclosed = []
+  errors << "routing version must be #{HarnessRouting::VERSION}" unless data["version"] == HarnessRouting::VERSION
+  reject_unknown_fields(data, %w[version tasks modules test_routing], "routing", errors)
+  validate_tasks(root, data["tasks"], errors, disclosed)
+  validate_routes(root, data["modules"], "modules", errors, disclosed)
+  validate_feature_profiles(root, data["modules"], errors)
   validate_test_routing(root, data, errors)
 
-  errors << "top-level features are not allowed; nest features under their owning module" if data.key?("features")
-end
+  specs = Dir.glob(File.join(root, "harness/spec/**/*.md")).map { |file| file[(root.length + 1)..-1] }
+  (specs - disclosed).each { |spec| errors << "undisclosed specification #{spec}" }
+  abort errors.uniq.join("\n") unless errors.empty?
 
-if errors.empty?
-  puts "manifest schema ok"
-  exit 0
+  puts "harness routing and test registrations ok"
+rescue ArgumentError, IndexError, Psych::Exception, SystemCallError => error
+  abort error.message
 end
-
-errors.each { |error| warn error }
-exit 1

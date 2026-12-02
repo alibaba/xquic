@@ -12,11 +12,11 @@ diagnosis, review-comment fixes, or code review.
 ## Required Workflow
 
 1. Read `CONTRIBUTING.md` and the
-   [pull-request specification](../../spec/pull-requests.md).
+   [pull-request specification](../../development/delivery.md).
 2. Start from the repository
    [pull-request template](../../../.github/pull_request_template.md).
 3. Build and validate the title with the exact shape from
-   [Pull Request Title](../../spec/pull-requests.md#pull-request-title): use
+   [Pull Request Title](../../development/delivery.md#pull-request-title): use
    `[<change-id>] Fix #<issue-number>: <concise English summary>` when closing
    an issue, or `[<change-id>]: <concise English summary>` otherwise. Allow only
    `+`, `-`, `=`, or `~` as the change identifier. Use one concise English
@@ -56,8 +56,7 @@ diagnosis, review-comment fixes, or code review.
     and CI status must all be current and source-backed.
 15. When the active task is to move a code PR out of draft, run
     [`xquic-pr-pre-review`](../xquic-pr-pre-review/SKILL.md) against the
-    published pull request. Read
-    `~/build/harness/pr-review-<number>/pr-review-<number>.md` and require
+    published pull request. Read the [retained review report](../../config/run-state.md#pr-pre-review) and require
     `pre_review_result: true` for its exact published head. Keep the report out
     of the commit and concise PR body. Preserve its sibling abnormal-case
     artifacts as local inputs to the next PR iteration.

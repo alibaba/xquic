@@ -1,64 +1,53 @@
-# XQUIC Harness Manifest
-#
-# Canonical routing data for harness paths, document roles, validation,
-# feature gates, and loading layers. Narrative documents may explain this file
-# but should not maintain competing maps.
-#
-# document_roles defines authority; harness_layers defines loading behavior.
+# Task and path routing for the XQUIC harness.
+version: 4
 
-version: 3
-
-entrypoints:
-  project_instructions: harness/spec/PROJECT_INSTRUCTIONS.md
-  code_change: harness/pipelines/dev-pipeline.md
-  doc_style: harness/spec/doc-style.md
-  validation: scripts/validate.sh
-  harness_check: harness/scripts/xqc_harness_check.sh
-  openspec_long_tasks: harness/spec/openspec.md
-  issue_complexity: harness/skills/classify-issue-complexity/SKILL.md
-
-document_roles:
-  specification:
-    authority: normative
-    may_define_requirements: true
-    paths:
-      - harness/spec/*
-  documentation:
-    authority: informative
-    may_define_requirements: false
-    paths:
-      - harness/docs/*
-  decision:
-    authority: rationale
-    may_define_requirements: false
-    paths:
-      - harness/decisions/*
-
-global_docs:
-  documentation:
-    - harness/docs/README.md
-    - harness/docs/structure-map.md
-    - harness/docs/change-guide.md
-  decisions:
-    - harness/decisions/records.md
-  governance:
-    - harness/spec/harness-behavior.md
-    - harness/spec/doc-style.md
-  architecture:
-    - harness/spec/architecture.md
-  validation:
-    - harness/spec/validation.md
-    - harness/skills/xquic-build/SKILL.md
-    - harness/skills/validate/SKILL.md
-  doc_style:
-    - harness/spec/doc-style.md
-  pull_requests:
-    - harness/spec/pull-requests.md
-    - harness/skills/xquic-pr-formatting/SKILL.md
-  issue_triage:
-    - harness/spec/issue-complexity/spec.md
-    - harness/skills/classify-issue-complexity/SKILL.md
-    - harness/skills/issue-check/SKILL.md
+tasks:
+  code:
+    when: Implement or change code, tests, or tooling
+    read: [harness/development/README.md]
+  docs:
+    when: Edit documentation or comments without changing behavior
+    module_context: references
+    read: [harness/development/coding.md]
+  analysis:
+    when: Explain behavior, investigate a symptom, or locate evidence
+    references: [harness/spec/architecture.md]
+  test:
+    when: Choose, run, or verify tests and regressions
+    skills: [validate]
+  build:
+    when: Configure or compile XQUIC and diagnose local build setup
+    skills: [xquic-build]
+  ci:
+    when: Investigate a failed hosted check or GitHub Actions result
+    skills: [gh-fix-ci]
+  harness:
+    when: Change agent instructions, routing, skills, or harness checks
+    skills: [harness-review]
+  long-task:
+    when: Persist a plan, continue a task, or hand work off
+    read: [harness/config/run-state.md]
+  issue-check:
+    when: Verify an alleged defect or a draft issue against repository evidence
+    skills: [issue-check]
+  issue:
+    when: Draft or submit an evidence-backed GitHub issue
+    skills: [issue-submit]
+  triage:
+    when: Classify GitHub issue complexity
+    skills: [classify-issue-complexity]
+  git:
+    when: Stage, commit, or publish scoped changes
+    skills: [xquic-safe-push]
+  pr:
+    when: Prepare or update a pull request body or draft
+    skills: [xquic-pr-formatting]
+  pr-review:
+    when: Pre-review the published head before moving a draft to review
+    skills: [xquic-pr-pre-review]
+  pr-comments:
+    when: Address actionable review comments
+    skills: [gh-address-comments]
 
 test_routing:
   case_manifest: tests/case_test/manifest.yml
@@ -75,12 +64,13 @@ modules:
       - tests/complex_case/test_webtransport.c
       - tests/case_test/webtransport/*
     read:
-      - harness/spec/webtransport/spec.md
-      - harness/spec/http3-settings-registration/spec.md
-      - harness/spec/reliable-stream-reset/spec.md
+      - harness/spec/webtransport/protocol.md
+    references:
+      - harness/spec/http3/settings-registration.md
+      - harness/spec/transport/reliable-stream-reset.md
     update_when:
       behavior_or_boundary_changed:
-        - harness/spec/webtransport/spec.md
+        - harness/spec/webtransport/protocol.md
         - harness/spec/architecture.md
     validation:
       level: targeted
@@ -94,7 +84,7 @@ modules:
           - XQC_ENABLE_WEBTRANSPORT=ON
           - XQC_ENABLE_WEBTRANSPORT_INTEROP=ON
         read:
-          - harness/spec/webtransport/spec.md
+          - harness/spec/webtransport/protocol.md
           - interop/webtransport/README.md
         validation:
           level: targeted
@@ -124,29 +114,48 @@ modules:
   api:
     paths:
       - include/xquic/*
-    read:
+      - docs/API.md
+    references:
       - harness/spec/architecture.md
       - docs/API.md
     update_when:
       public_contract_changed:
         - docs/API.md
         - harness/spec/architecture.md
-        - harness/spec/harness-manifest.yml
+        - harness/routing.yml
     validation:
       level: full
+    submodules:
+      http3_api_guide:
+        paths: [docs/API.md]
+        references: [harness/spec/http3/settings-registration.md]
 
   transport:
     paths:
       - src/transport/*
-    read:
+    references:
       - harness/spec/architecture.md
     update_when:
       behavior_or_boundary_changed:
         - harness/spec/architecture.md
-        - harness/spec/harness-manifest.yml
+        - harness/routing.yml
     validation:
       level: targeted
     submodules:
+      reliable_reset_cases:
+        paths:
+          - tests/unittest/xqc_reliable_reset_test.*
+        read: [harness/spec/transport/reliable-stream-reset.md]
+      reliable_reset_endpoints:
+        paths:
+          - tests/case_test/transport/stream.sh
+          - tests/case_test/tls/handshake.sh
+        references:
+          - harness/spec/transport/reliable-stream-reset.md
+          - tests/case_test/README.md
+        validation:
+          level: targeted
+          hints: [tls.handshake, reliable-reset, 0-RTT tickets]
       conn:
         paths:
           - src/transport/xqc_conn*
@@ -203,7 +212,7 @@ modules:
           - src/transport/xqc_frame*
         feature_flags:
           - XQC_PING_ATTACK_PROTECT=1
-        read:
+        references:
           - harness/spec/architecture.md
           - tests/unittest/xqc_process_frame_test.c
         validation:
@@ -223,18 +232,18 @@ modules:
           - src/transport/xqc_stream.*
           - src/transport/xqc_transport_params.*
           - tests/unittest/xqc_reliable_reset_test.*
-        read:
-          - harness/spec/reliable-stream-reset/spec.md
+        references:
+          - harness/spec/transport/reliable-stream-reset.md
           - include/xquic/xquic.h
           - tests/unittest/xqc_reliable_reset_test.c
         update_when:
           behavior_or_api_changed:
-            - harness/spec/reliable-stream-reset/spec.md
-            - harness/spec/harness-manifest.yml
+            - harness/spec/transport/reliable-stream-reset.md
+            - harness/routing.yml
           dependency_boundary_changed:
-            - harness/spec/reliable-stream-reset/spec.md
+            - harness/spec/transport/reliable-stream-reset.md
             - harness/spec/architecture.md
-            - harness/spec/harness-manifest.yml
+            - harness/routing.yml
         validation:
           level: targeted
           unit:
@@ -260,7 +269,7 @@ modules:
           - XQC_ENABLE_XOR=1
           - XQC_ENABLE_RSC=1
           - XQC_ENABLE_PKM=1
-        read:
+        references:
           - harness/spec/architecture.md
           - tests/unittest/xqc_fec_test.c
           - tests/unittest/xqc_fec_scheme_test.c
@@ -268,8 +277,8 @@ modules:
         update_when:
           fec_behavior_or_gate_changed:
             - harness/spec/architecture.md
-            - harness/spec/validation.md
-            - harness/spec/harness-manifest.yml
+            - harness/development/validation.md
+            - harness/routing.yml
         validation:
           level: targeted
           unit:
@@ -281,7 +290,7 @@ modules:
   http3:
     paths:
       - src/http3/*
-    read:
+    references:
       - harness/spec/architecture.md
     update_when:
       behavior_or_api_changed:
@@ -297,6 +306,12 @@ modules:
         validation:
           level: targeted
           hints: [qpack]
+      settings_endpoints:
+        paths: [tests/case_test/http3/core.sh]
+        references: [harness/spec/http3/settings-registration.md]
+        validation:
+          level: targeted
+          hints: [http3.core, SETTINGS]
     features:
       http3_settings_registration:
         paths:
@@ -306,17 +321,18 @@ modules:
           - src/http3/frame/xqc_h3_frame*
           - tests/unittest/xqc_h3_test.*
         read:
-          - harness/spec/http3-settings-registration/spec.md
+          - harness/spec/http3/settings-registration.md
+        references:
           - include/xquic/xqc_http3.h
           - tests/unittest/xqc_h3_test.c
         update_when:
           behavior_or_api_changed:
-            - harness/spec/http3-settings-registration/spec.md
-            - harness/spec/harness-manifest.yml
+            - harness/spec/http3/settings-registration.md
+            - harness/routing.yml
           dependency_boundary_changed:
-            - harness/spec/http3-settings-registration/spec.md
+            - harness/spec/http3/settings-registration.md
             - harness/spec/architecture.md
-            - harness/spec/harness-manifest.yml
+            - harness/routing.yml
         validation:
           level: targeted
           unit:
@@ -335,20 +351,62 @@ modules:
     paths:
       - include/moq/*
       - moq/*
-      - spec/moqt/*
+      - harness/spec/moq/*
       - tests/case_test/moq/*
-    read:
-      - spec/moqt/moqt-protocol.md
-      - spec/moqt/moqt-relay.md
+    references:
+      - harness/spec/moq/moqt-protocol.md
+      - harness/spec/moq/moqt-relay.md
       - harness/spec/architecture.md
     update_when:
       protocol_or_public_contract_changed:
-        - spec/moqt/moqt-protocol.md
+        - harness/spec/moq/moqt-protocol.md
       relay_behavior_changed:
-        - spec/moqt/moqt-relay.md
+        - harness/spec/moq/moqt-relay.md
     validation:
       level: targeted
       hints: [moq, moqt, alpn, legacy, audio]
+    submodules:
+      legacy_shared_media:
+        paths:
+          - include/moq/xqc_moq.h
+          - moq/moq_media/dejitter/xqc_moq_av_dejitter.*
+        references: [harness/spec/moq/legacy-video.md]
+        update_when:
+          legacy_media_or_version_selection_changed: [harness/spec/moq/legacy-video.md]
+      legacy_video:
+        paths:
+          - moq/moq_media/xqc_moq_media_track.*
+          - moq/moq_media/xqc_moq_catalog.*
+          - moq/moq_media/xqc_moq_container_loc.*
+          - moq/moq_media/xqc_moq_av_frame_ext.*
+          - moq/moq_media/dejitter/video/*
+          - moq/tests/catalog_test.c
+          - moq/tests/video_jitter_buffer_test.c
+          - scripts/moq_scripts/moq_alpn_test.py
+          - scripts/moq_scripts/moq_case_test.sh
+          - tests/case_test/moq/negotiation.sh
+          - moq/demo/xqc_moq_demo_client.c
+          - moq/demo/xqc_moq_demo_server.c
+        read: [harness/spec/moq/legacy-video.md]
+        update_when:
+          legacy_media_or_version_selection_changed: [harness/spec/moq/legacy-video.md]
+      moqt_protocol:
+        paths:
+          - include/moq/xqc_moqt.h
+          - moq/moqt/*
+          - tests/unittest/xqc_moqt_*_test.*
+          - tests/case_test/moq/request.sh
+        read: [harness/spec/moq/moqt-protocol.md]
+      moqt_relay:
+        paths:
+          - include/moq/xqc_moqt_relay.h
+          - moq/moqt_relay/*
+          - tests/complex_case/test_moqt_relay.c
+          - tests/unittest/xqc_moqt_relay_test.*
+          - tests/case_test/moq/relay.sh
+        read: [harness/spec/moq/moqt-relay.md]
+        update_when:
+          relay_contract_changed: [harness/spec/moq/moqt-relay.md]
     features:
       moqt:
         paths:
@@ -465,26 +523,37 @@ modules:
   tls:
     paths:
       - src/tls/*
-    read:
+    references:
       - harness/spec/architecture.md
-      - harness/spec/validation.md
+      - harness/development/validation.md
     update_when:
       backend_or_crypto_changed:
         - harness/spec/architecture.md
-        - harness/spec/validation.md
+        - harness/development/validation.md
     validation:
       level: targeted
       hints: [handshake, cert, 0RTT, 1RTT, key-update]
+    submodules:
+      reset_ticket_policy:
+        paths:
+          - src/tls/xqc_tls.c
+          - src/tls/xqc_tls_ctx.*
+          - src/tls/babassl/xqc_ssl_if_impl.c
+          - src/tls/boringssl/xqc_ssl_if_impl.c
+          - tests/unittest/xqc_tls_test.*
+        references: [harness/spec/transport/reliable-stream-reset.md]
+        update_when:
+          reset_ticket_policy_changed: [harness/spec/transport/reliable-stream-reset.md]
 
   congestion_control:
     paths:
       - src/congestion_control/*
-    read:
+    references:
       - harness/spec/architecture.md
     update_when:
       cc_behavior_changed:
         - harness/spec/architecture.md
-        - harness/spec/harness-manifest.yml
+        - harness/routing.yml
     validation:
       level: targeted
       hints: [congestion]
@@ -493,12 +562,12 @@ modules:
     paths:
       - src/common/*
       - src/common/utils/*
-    read:
+    references:
       - harness/spec/architecture.md
     update_when:
       utility_semantics_changed:
         - harness/spec/architecture.md
-        - harness/spec/harness-manifest.yml
+        - harness/routing.yml
     validation:
       level: test
 
@@ -508,90 +577,39 @@ modules:
       - cmake/*
       - xqc_configure.h.in
       - scripts/validate.sh
-    read:
-      - harness/spec/validation.md
+    references:
+      - harness/development/validation.md
     update_when:
       build_behavior_changed:
-        - harness/spec/validation.md
-        - harness/spec/harness-manifest.yml
+        - harness/development/validation.md
+        - harness/routing.yml
     validation:
       level: build
+
+  endpoints:
+    paths:
+      - tests/case_test/*
+      - scripts/case_test.sh
+    references: [tests/case_test/README.md]
+    validation:
+      level: targeted
+
+  ci:
+    paths:
+      - .github/workflows/*
+      - harness/scripts/xqc_harness_check.sh
+      - harness/scripts/harness_manifest_check.rb
+      - scripts/xquic_test.sh
+    references: [harness/development/validation.md]
 
   harness:
     paths:
       - AGENTS.md
-      - harness/docs/*
-      - harness/decisions/*
-      - harness/spec/*
       - harness/*
-      - harness/scripts/harness_manifest_check.rb
-      - harness/scripts/xqc_harness_check.sh
-      - .github/workflows/*
-    read:
-      - harness/README.md
-      - harness/spec/harness-behavior.md
-      - harness/docs/README.md
-      - harness/spec/doc-style.md
-      - harness/spec/PROJECT_INSTRUCTIONS.md
-      - harness/spec/harness-manifest.yml
+      - tests/harness/*
+    references: [harness/README.md, harness/routing.yml]
     update_when:
-      routing_or_skill_changed:
-        - harness/README.md
-        - harness/docs/change-guide.md
-        - harness/spec/PROJECT_INSTRUCTIONS.md
-        - harness/spec/harness-manifest.yml
-      document_role_or_structure_changed:
-        - harness/README.md
-        - harness/docs/README.md
-        - harness/decisions/records.md
-        - harness/spec/harness-behavior.md
-        - harness/spec/doc-style.md
-        - harness/spec/PROJECT_INSTRUCTIONS.md
-        - harness/spec/harness-manifest.yml
+      routing_or_skill_changed: [harness/README.md, harness/routing.yml]
     validation:
       level: harness
       command: bash harness/scripts/xqc_harness_check.sh
-
-harness_layers:
-  strong_injection:
-    purpose: "Short always-loaded routing, stop conditions, validation gates, and document-sync principles."
-    files:
-      - AGENTS.md
-  on_demand_reading:
-    purpose: "Detailed procedures loaded only for matching tasks."
-    files:
-      - harness/pipelines/dev-pipeline.md
-      - harness/skills/*/SKILL.md
-      - harness/spec/PROJECT_INSTRUCTIONS.md
-      - harness/spec/doc-style.md
-      - harness/spec/validation.md
-      - harness/spec/harness-behavior.md
-      - harness/decisions/records.md
-  machine_mapping:
-    purpose: "Single source for path, module, docs, tests, feature flags, and validation routing."
-    files:
-      - harness/spec/harness-manifest.yml
-    single_source_of_truth:
-      route_mapping: harness/spec/harness-manifest.yml
-      secondary_maps: informative_only
-  explanation:
-    purpose: "Informative context and navigation that do not define requirements or repeat workflows."
-    files:
-      - harness/docs/README.md
-      - harness/docs/structure-map.md
-      - harness/docs/change-guide.md
-  self_check:
-    purpose: "Deterministic drift checks across entry points, docs, skills, scripts, and workflow wiring."
-    files:
-      - harness/scripts/xqc_harness_check.sh
-      - harness/scripts/harness_manifest_check.rb
-      - .github/workflows/build.yml
-  local_adapters:
-    purpose: "Ignored tool-native discovery copies; never the source of truth."
-    examples:
-      - .agents/skills/
-      - .claude/
-  private_extensions:
-    purpose: "Ignored closed-source or environment-specific adapters."
-    files:
-      - harness/private/

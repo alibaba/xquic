@@ -90,6 +90,86 @@ case_webtransport_demo_http3()
     cmp source.txt received/source.txt
 }
 
+case_webtransport_demo_headers()
+{
+    wt_demo_start || return 1
+    wt_demo_client -W -h X-Client native -h x-client second \
+        -h x-empty "" -h x-dash -value -h TE Trailers \
+        -h x-help --help || return 1
+    grep -Fq 'WT PASS: bidi exact echo + FIN, datagram, close' stdlog \
+        || return 1
+    grep -Fq '{name:x-client} {value:native}|' clog || return 1
+    grep -Fq '{name:x-client} {value:second}|' clog || return 1
+    grep -Fq '{name:x-empty}|' clog || return 1
+    grep -Fq '{name:x-dash} {value:-value}|' clog || return 1
+    grep -Fq '{name:x-help} {value:--help}|' clog || return 1
+    grep -Fq '{name:te} {value:trailers}|' clog || return 1
+    wt_demo_client -W -H 65536 -h x-message 'with spaces' \
+        -h te TRAILERS || return 1
+    grep -Fq 'WT PASS: exact framed message echo, close' stdlog || return 1
+    grep -Fq '{name:te} {value:trailers}|' clog || return 1
+    grep -Fq '{name:x-message} {value:with spaces}|' clog
+}
+
+case_webtransport_demo_header_args()
+{
+    local binary="$(case_test_build_dir "${ROOT_DIR}")/demo/demo_client"
+    local key option
+    for option in --help --unknown-option -J; do
+        : > clog
+        "${binary}" -L clog -K 1 "${option}" > stdlog 2> cli_stderr \
+            || return 1
+        grep -Fq 'Usage: demo_client [Options]' stdlog || return 1
+        grep -Eq -- '--help[[:space:]]+Show this help\.' stdlog || return 1
+        grep -Fq -- '-h key value' stdlog || return 1
+        if test "${option}" = --help && test -s cli_stderr; then
+            return 1
+        fi
+        if test -s clog; then
+            return 1
+        fi
+    done
+    wt_demo_start || return 1
+    for key in ':path' Origin Connection 'bad key' '' te; do
+        : > clog
+        if wt_demo_client -W -h "${key}" value; then
+            return 1
+        fi
+        grep -Fq 'invalid WebTransport header' stdlog || return 1
+        if grep -Fq '{name::method} {value:CONNECT}|' clog; then
+            return 1
+        fi
+    done
+    if wt_demo_client -W -h x-test $'line\r\nbreak'; then
+        return 1
+    fi
+    grep -Fq 'invalid WebTransport header' stdlog || return 1
+    if wt_demo_client -h x-test value; then
+        return 1
+    fi
+    grep -Fq -- '-h requires -W' stdlog || return 1
+    if wt_demo_client -W -h x-missing; then
+        return 1
+    fi
+    grep -Fq 'WebTransport header requires key value' stdlog
+}
+
+case_webtransport_demo_headers_reject()
+{
+    wt_demo_start || return 1
+    if wt_demo_client -W -h x-client rejected -j https://untrusted.invalid; then
+        return 1
+    fi
+    grep -Fq 'WT closed: ready=0 status=403' stdlog || return 1
+    grep -Fq '{name:x-client} {value:rejected}|' clog
+}
+
+case_test_case "webtransport_demo_headers" --id native \
+    --run case_webtransport_demo_headers
+case_test_case "webtransport_demo_header_args" --id native \
+    --run case_webtransport_demo_header_args
+case_test_case "webtransport_demo_headers_reject" --id native \
+    --run case_webtransport_demo_headers_reject
 case_test_case "webtransport_demo_raw" --id native \
     --run case_webtransport_demo_raw
 case_test_case "webtransport_demo_msg" --id native \

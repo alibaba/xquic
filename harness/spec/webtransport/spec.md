@@ -98,6 +98,103 @@ CONNECT does not turn a session failure into an HTTP/3 connection failure.
 A QPACK-blocked request may outlive its transport stream; failure still
 notifies session closure but sends no transport frames once that stream is gone.
 
+## Session application context
+
+The server acceptance callback receives the allocated, unopened session as
+its first argument. Applications must update this callback signature and
+rebuild against the matching public header. Clients never invoke acceptance;
+they enter the create callback only through response processing.
+
+`xqc_wt_session_set_user_data` stores an application-owned pointer, initially
+NULL, independently for each session. It returns `XQC_OK`, or `-XQC_EPARAM`
+for a NULL session. Replacing or clearing the pointer never frees its old
+value. `xqc_wt_session_get_user_data` returns that pointer, or NULL for a NULL
+session. XQUIC never frees application context. Connection callback data and
+stream user data defaults retain their existing connection-level semantics.
+
+Once server acceptance returns 1, final close notification runs once even
+if the response is non-2xx, invalid, or fails to send before teardown.
+The context is accessible during close notification for application cleanup.
+A return of 0, a missing acceptance callback, or a failure before acceptance
+does not create this server cleanup obligation; an application returning 0
+must release state allocated by that attempt itself. Client final notification
+continues to cover failed and successful CONNECT attempts.
+
+Response headers are consumed synchronously. Acceptance is not automatically
+retried after a response send failure: the initial request-header read has
+already consumed its notification. A later read without new headers returns
+a decode error without repeating acceptance; final close still permits cleanup.
+A successful server create callback observes the context from that session's
+acceptance; applications need no connection-level temporary slot or guarantee
+about event-loop scheduling between callbacks.
+
+## Client CONNECT header API
+
+`xqc_wt_connect_headers_add(session, key, value)` copies one NUL-terminated
+key/value pair into the client session per call. The session allocates its
+private `xqc_wt_headers_t` on the first successful add and owns all field
+storage until session destruction. There are no public create/destroy
+operations or caller-owned header collections.
+
+`xqc_wt_client_open_session_with_headers(h3_conn, authority, path, origin,
+protocols, protocol_count, err)` creates the session without serializing
+CONNECT inline, even when SETTINGS and TLS are already ready. Add headers
+immediately after this call, before returning to the event loop or calling
+another API that drives the engine. The existing request write notification,
+SETTINGS and handshake processing send the completed request. No explicit
+header commit or send call is required.
+
+The add operation returns `XQC_OK`, `-XQC_EPARAM` for invalid input or limits,
+`-XQC_ESTATE` for a server, closed, closing or already-started session, and
+`-XQC_EMALLOC` for allocation failure. Failure leaves earlier fields unchanged.
+If a required header cannot be added, close the connection before yielding;
+an add error does not cancel the pending CONNECT.
+The basic `xqc_wt_client_open_session` retains its automatic-send contract;
+use the extended API when adding headers. Protocol-only callers also use the
+extended API, with no add calls. A nonempty protocol list requires -16.
+Custom fields follow the generated fields, in insertion order, for both -16
+and -07; duplicate custom names and empty values are preserved. Storage
+remains session-owned across delayed SETTINGS, TLS, send retries and errors.
+
+Each collection holds at most 32 fields and 16384 aggregate key/value bytes
+(excluding NUL terminators). Names are ASCII HTTP tokens and are copied in
+lowercase, following
+[RFC 9114 Section 4.2](https://www.rfc-editor.org/rfc/rfc9114.html#section-4.2).
+Values reject CR, LF, DEL, other controls except interior HTAB, and leading or
+trailing SP/HTAB. Empty values and bytes above ASCII are permitted. Additional
+fields use QPACK never-index to accommodate application credentials.
+
+Pseudo-headers, `host`, `origin`, `wt-available-protocols`, `wt-protocol`,
+`content-length`, `connection`, `proxy-connection`, `keep-alive`,
+`transfer-encoding` and `upgrade` are rejected case-insensitively. Use the
+existing authority, Origin and protocol arguments for those managed fields.
+`te` is accepted only with value `trailers`, compared without ASCII case
+sensitivity, and stored and sent as lowercase `trailers`. Other field values
+are preserved. Normalization belongs to the WT add API; common HTTP/3
+validation remains unchanged. This follows the TE grammar in
+[RFC 9110 Section 10.1.4](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.1.4)
+and the ABNF string rule in
+[RFC 5234 Section 2.3](https://www.rfc-editor.org/rfc/rfc5234.html#section-2.3).
+This keeps HTTP/3 connection fields and CONNECT control data consistent with
+RFC 9114 Sections 4.2 and 4.3 and
+[RFC 9110 Section 5.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.5).
+
+For example, add fields before yielding to the engine:
+
+```c
+int err;
+xqc_wt_session_t *session = xqc_wt_client_open_session_with_headers(
+    h3_conn, authority, "/wt", origin, NULL, 0, &err);
+if (session == NULL) {
+    return err;
+}
+int ret = xqc_wt_connect_headers_add(session, "x-client", "native");
+if (ret != XQC_OK) {
+    xqc_h3_conn_close(engine, cid);
+    return ret;
+}
+```
+
 ## Streams, datagrams and lifecycle
 
 Sections 4.1 through 4.4 govern raw stream types, Session ID prefixes and
@@ -235,7 +332,14 @@ stream echo
 (including embedded NUL bytes), FIN and a Datagram before closing the session.
 Adding `-H <length>` sends a private framed text message containing that many
 `d` bytes and verifies the echoed type, length and payload. Lengths must be
-1..16777216, and `-H` requires `-W`. `-j` changes the Origin for rejection checks.
+1..16777216. The two-operand form `-h key value` adds one CONNECT header through
+the public header API and can be repeated. Quote values containing spaces;
+use `""` for an empty value. The demo borrows argv strings until session
+creation, then copies each field through the add API. Invalid fields abort the
+connection before CONNECT is sent. Header values may start with `-`. Both `-h`
+and `-H` require `-W`. `-j` changes the Origin for rejection checks.
+`--help` prints usage and exits; unrecognized options also print usage.
+The short `-h` option remains reserved for adding a header.
 The existing `-K` option sets the total client lifetime in seconds; WT defaults
 to 10 seconds when omitted. Failure, rejection or timeout exits nonzero.
 These demos reuse their existing
@@ -247,6 +351,8 @@ From a build directory containing the existing `server.crt` and `server.key`:
 ./demo/demo_server -W -p 8443
 ./demo/demo_client -W -a 127.0.0.1 -p 8443
 ./demo/demo_client -W -H 65536 -a 127.0.0.1 -p 8443
+./demo/demo_client -W -h x-client native -h authorization 'Bearer example' \
+    -a 127.0.0.1 -p 8443
 ```
 
 ## Validation
@@ -291,6 +397,23 @@ input, size limits, and callback destruction. Malformed-message peer injection
 is covered by units rather than an extra demo command mode.
 The groups use named native cases and allocates no `test_client -x` numeric
 selectors.
+Session-context units cover initial NULL, overwrite/clear, isolation, invalid
+parameters, accepted non-2xx and invalid responses, send failure, and
+once-only cleanup including reentrant notification. Native transfers verify
+that create and close read the context stored during acceptance. Native
+`webtransport_session_context_reject` and its `draft07` counterpart verify
+status 403 and exactly one server cleanup after acceptance returns 1 without
+opening a session. Direct policy rejection retains no server close obligation.
+CONNECT header units cover copying, normalization, duplicate/empty fields,
+count/byte bounds, invalid names/values, managed-field rejection, add-state
+checks, ready/delayed sends, protocol-list coexistence, and session-owned
+cleanup before sending, after serialization or after a terminal send failure.
+Native `webtransport_connect_headers` and
+`webtransport_reject_headers` (also with the `draft07` prefix) verify exact
+ordered peer delivery after changing the input buffers and application
+authorization rejection with status 403. The demo header cases verify outgoing
+CONNECT fields, raw and framed echo, invalid CLI arguments, and Origin rejection
+with custom fields present.
 Use the repository validation entry point for the full unit suite, and:
 
 ```sh

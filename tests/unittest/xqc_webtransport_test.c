@@ -846,7 +846,8 @@ wt_app_close(xqc_h3_request_t *request, void *ctx)
 }
 
 static int
-wt_accept(xqc_http_headers_t *headers, xqc_http_headers_t *response, void *data)
+wt_accept(xqc_wt_session_t *session, xqc_http_headers_t *headers,
+    xqc_http_headers_t *response, void *data)
 {
     CU_ASSERT_PTR_EQUAL(data, wt_app_conn_context);
     xqc_http_header_t *origin = &headers->headers[5];
@@ -955,6 +956,7 @@ wt_test_connect_request(int scenario)
         xqc_wt_session_t *session = xqc_wt_session_init(4, wt_conn, NULL);
         CU_ASSERT_PTR_NOT_NULL_FATAL(session);
         session->open = XQC_TRUE;
+        session->upper_layer_exists = XQC_TRUE;
         wt_session_closes = 0;
         conn->conn_flag |= XQC_CONN_FLAG_UPPER_CONN_EXIST
             | XQC_CONN_FLAG_TLS_HSK_COMPLETED;

@@ -127,37 +127,14 @@ xqc_crypto_frame_header_size(uint64_t offset, size_t length)
 xqc_int_t
 xqc_insert_stream_frame(xqc_connection_t *conn, xqc_stream_t *stream, xqc_stream_frame_t *new_frame)
 {
-
-    /* CWE-770 mitigation: reject if buffered frame count exceeds cap (RFC 9000 §21.7) */
-    if (stream->stream_data_in.buffered_frame_count >= XQC_MAX_STREAM_FRAME_BUFFERED_COUNT) {
-        xqc_log(conn->log, XQC_LOG_ERROR,
-                "|stream frame buffered count exceed|stream_id:%ui|count:%ui|limit:%d|",
-                stream->stream_id, stream->stream_data_in.buffered_frame_count,
-                XQC_MAX_STREAM_FRAME_BUFFERED_COUNT);
-        return -XQC_ELIMIT;
-    }
-
     /*
-     * CWE-770 mitigation: aggregate cap of buffered STREAM frame nodes across
-     * all application streams of this connection (RFC 9000 §21.7). Each
-     * buffered node costs much more memory than its payload, so sparse
-     * fragments can amplify memory usage far beyond the flow-control credit
-     * they consume; flow control alone cannot bound this.
+     * Single reverse scan: detect an already buffered duplicate and locate the
+     * insertion point in offset order. Budget checks run only after the scan,
+     * right before the node is linked, so retransmitted data that adds no new
+     * node is never rejected for capacity (RFC 9000 Section 21.7 bounds the
+     * tracking structures, not retransmissions of already buffered data).
      */
-    if (conn->buffered_stream_frame_count >= conn->conn_settings.max_buffered_stream_frames) {
-        xqc_log(conn->log, XQC_LOG_ERROR,
-                "|conn buffered stream frame count exceed|stream_id:%ui|count:%ui|limit:%ud|",
-                stream->stream_id, conn->buffered_stream_frame_count,
-                conn->conn_settings.max_buffered_stream_frames);
-        /* RFC 9000 §11/§22.1: the frame itself is well-formed, so
-         * FRAME_ENCODING_ERROR does not apply; fall back to the generic
-         * INTERNAL_ERROR as permitted by Section 11 */
-        XQC_CONN_ERR(conn, TRA_INTERNAL_ERROR);
-        return -XQC_ELIMIT;
-    }
-
-    /* insert xqc_stream_frame_t into stream->stream_data_in.frames_tailq in order of offset */
-    unsigned char inserted = 0;
+    xqc_list_head_t *insert_pos = &stream->stream_data_in.frames_tailq;
     xqc_list_head_t *pos;
     xqc_stream_frame_t *frame;
 
@@ -188,15 +165,40 @@ xqc_insert_stream_frame(xqc_connection_t *conn, xqc_stream_t *stream, xqc_stream
         }
 
         if (new_frame->data_offset >= frame->data_offset) {
-            xqc_list_add(&new_frame->sf_list, pos);
-            inserted = 1;
+            insert_pos = pos;
             break;
         }
     }
 
-    if (!inserted) {
-        xqc_list_add(&new_frame->sf_list, &stream->stream_data_in.frames_tailq);
+    /* CWE-770 mitigation: reject if buffered frame count exceeds cap (RFC 9000 §21.7) */
+    if (stream->stream_data_in.buffered_frame_count >= XQC_MAX_STREAM_FRAME_BUFFERED_COUNT) {
+        xqc_log(conn->log, XQC_LOG_ERROR,
+                "|stream frame buffered count exceed|stream_id:%ui|count:%ui|limit:%d|",
+                stream->stream_id, stream->stream_data_in.buffered_frame_count,
+                XQC_MAX_STREAM_FRAME_BUFFERED_COUNT);
+        return -XQC_ELIMIT;
     }
+
+    /*
+     * CWE-770 mitigation: aggregate cap of buffered STREAM frame nodes across
+     * all application streams of this connection (RFC 9000 §21.7). Each
+     * buffered node costs much more memory than its payload, so sparse
+     * fragments can amplify memory usage far beyond the flow-control credit
+     * they consume; flow control alone cannot bound this.
+     */
+    if (conn->buffered_stream_frame_count >= conn->conn_settings.max_buffered_stream_frames) {
+        xqc_log(conn->log, XQC_LOG_ERROR,
+                "|conn buffered stream frame count exceed|stream_id:%ui|count:%ui|limit:%ud|",
+                stream->stream_id, conn->buffered_stream_frame_count,
+                conn->conn_settings.max_buffered_stream_frames);
+        /* RFC 9000 §11/§22.1: the frame itself is well-formed, so
+         * FRAME_ENCODING_ERROR does not apply; fall back to the generic
+         * INTERNAL_ERROR as permitted by Section 11 */
+        XQC_CONN_ERR(conn, TRA_INTERNAL_ERROR);
+        return -XQC_ELIMIT;
+    }
+
+    xqc_list_add(&new_frame->sf_list, insert_pos);
 
     /*
      * can merge
@@ -2108,22 +2110,16 @@ xqc_process_path_challenge_frame(xqc_connection_t *conn, xqc_packet_in_t *packet
     if (ret == -XQC_ELIMIT) {
         /*
          * The per-connection send queue budget is exhausted and this response
-         * was already dropped and logged by the sender. Skip the remaining
-         * frames of this packet the same way the draining state does, so one
-         * datagram packed with PATH_CHALLENGE frames cannot emit one log line
-         * per frame. The packet is tolerated, so report success.
-         *
-         * Accepted trade-off: this also skips any non-PATH_CHALLENGE frame that
-         * follows in the same datagram, while the datagram is still
-         * acknowledged because PATH_CHALLENGE is ack-eliciting. That needs the
-         * budget to be exhausted at the same time as a peer batches other
-         * frames with its challenges; under that overload the connection is
-         * already unable to write stream or datagram data through the same
-         * budget, so dropping the tail is consistent with RFC 9000 Section
-         * 21.9, which lets an endpoint react to a non-productive flood by
-         * dropping packets.
+         * was already dropped and logged by the sender. Keep the parser cursor
+         * where it is (past this PATH_CHALLENGE) so the remaining frames of
+         * this packet are still processed: a packet MUST NOT be acknowledged
+         * until all of its frames have been processed or accounted for
+         * (RFC 9000 Section 13.1), and the datagram stays ack-eliciting
+         * because of this PATH_CHALLENGE. The dropped response is recovered
+         * by the peer's path validation timer (RFC 9000 Section 8.2.4).
+         * The single WARN in the sender still suppresses a log flood when a
+         * datagram is packed with challenge frames.
          */
-        packet_in->pos = packet_in->last;
         return XQC_OK;
     }
 

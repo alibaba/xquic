@@ -1678,12 +1678,20 @@ xqc_find_reusable_path_response_packet(xqc_connection_t *conn, xqc_path_ctx_t *p
 {
     xqc_list_head_t *pos;
     xqc_packet_out_t *packet_out;
+    unsigned int scanned = 0;
 
     /* Reverse order, matching xqc_send_queue_get_packet_out_for_stream(): the
      * newest packet is the one still being filled. Only unscheduled packets can
      * be reached here, because xqc_path_send_buffer_append() unlinks a packet
      * from this list as soon as it is scheduled onto a path. */
     xqc_list_for_each_reverse(pos, &conn->conn_send_queue->sndq_send_packets_high_pri) {
+        /* XQC_PATH_RESPONSE_REUSE_SCAN_LIMIT bounds the scan even when the
+         * queue holds only non-matching packets; see the macro comment in
+         * xqc_packet_out.h. */
+        if (scanned++ >= XQC_PATH_RESPONSE_REUSE_SCAN_LIMIT) {
+            break;
+        }
+
         packet_out = xqc_list_entry(pos, xqc_packet_out_t, po_list);
 
         if (packet_out->po_pkt.pkt_type != XQC_PTYPE_SHORT_HEADER
@@ -1754,8 +1762,9 @@ xqc_write_path_response_frame_to_packet(xqc_connection_t *conn, xqc_path_ctx_t *
      * Section 21.9 leaves the reaction to a non-productive flood to the
      * endpoint, and Section 8.2.4 has the peer abandon and retry path
      * validation on a timer, so a legitimate migration still recovers. The
-     * caller stops processing the rest of the packet, which keeps one flooded
-     * datagram from emitting one log line per challenge frame.
+     * caller keeps parsing the remaining frames of the packet, since a packet
+     * MUST NOT be acknowledged until all of its frames have been processed or
+     * accounted for (RFC 9000 Section 13.1).
      */
     if (!xqc_send_queue_can_write(conn->conn_send_queue)) {
         xqc_log(conn->log, XQC_LOG_WARN,

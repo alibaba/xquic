@@ -33,6 +33,17 @@
 #define XQC_PATH_RESPONSE_COALESCE_LIMIT \
     (XQC_PACKET_INITIAL_MIN_LENGTH - XQC_TLS_AEAD_OVERHEAD_MAX_LEN)
 
+/*
+ * Upper bound on the reverse scan for a reusable PATH_RESPONSE packet,
+ * counted in queue entries examined whether or not they match. The send
+ * queue budget bounds the number of queued packets, but under a mixed flood
+ * the queue can fill with non-matching packets, which would make every
+ * PATH_CHALLENGE walk the whole budgeted queue. Past the limit the response
+ * takes the ordinary new-packet/drop path, so endpoint-visible behavior is
+ * unchanged; only the per-challenge worst-case scan cost is bounded.
+ */
+#define XQC_PATH_RESPONSE_REUSE_SCAN_LIMIT   16
+
 #define XQC_MAX_STREAM_FRAME_IN_PO  3
 
 typedef enum {

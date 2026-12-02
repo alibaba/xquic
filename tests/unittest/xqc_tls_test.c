@@ -5,6 +5,7 @@
 #include <CUnit/CUnit.h>
 #include <stdlib.h>
 #include <openssl/pem.h>
+#include "xqc_alloc_wrap.h"
 #include "xqc_common_test.h"
 #include "src/transport/xqc_conn.h"
 #include "src/tls/xqc_tls_ctx.h"
@@ -279,7 +280,16 @@ int __wrap_SSL_CTX_set_default_verify_paths(SSL_CTX *ctx);
 int
 __wrap_SSL_CTX_set_default_verify_paths(SSL_CTX *ctx)
 {
-    return fail_trust_paths ? 0 : __real_SSL_CTX_set_default_verify_paths(ctx);
+    if (fail_trust_paths) {
+        return 0;
+    }
+
+    /* Exercise CA loader failure at its API boundary, outside the sweep. */
+    long count = xqc_test_alloc_count;
+    xqc_test_alloc_count = -1;
+    int ret = __real_SSL_CTX_set_default_verify_paths(ctx);
+    xqc_test_alloc_count = count;
+    return ret;
 }
 
 void

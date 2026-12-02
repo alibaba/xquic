@@ -13,6 +13,7 @@
 #include "src/transport/xqc_packet_out.h"
 #include "src/transport/xqc_send_queue.h"
 #include "xqc_common_test.h"
+#include "src/common/utils/vint/xqc_variable_len_int.h"
 
 void
 xqc_test_stream_frame()
@@ -513,6 +514,97 @@ xqc_test_conn_buffered_frame_reset_release()
     xqc_engine_destroy(conn->engine);
 }
 
+
+static xqc_int_t
+xqc_test_receive_byte_frame(xqc_connection_t *conn, xqc_stream_t *stream,
+    uint64_t offset)
+{
+    unsigned char buf[32], *p = buf;
+    *p++ = 0x0e;
+    p = xqc_put_varint(p, stream->stream_id);
+    p = xqc_put_varint(p, offset);
+    *p++ = 1;
+    *p++ = 'x';
+    xqc_packet_in_t pi = {0};
+    pi.pi_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+    pi.pi_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    pi.pos = buf;
+    pi.last = p;
+    xqc_int_t ret = xqc_process_frames(conn, &pi);
+    CU_ASSERT_PTR_EQUAL(pi.pos, pi.last);
+    return ret;
+}
+
+static void
+xqc_test_full_frame_budget(int per_stream, int duplicate)
+{
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    xqc_stream_t *stream = xqc_stream_create_with_direction(conn,
+        XQC_STREAM_BIDI, NULL);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+    uint64_t count = per_stream ? XQC_MAX_STREAM_FRAME_BUFFERED_COUNT : 2;
+    conn->conn_settings.max_buffered_stream_frames =
+        per_stream ? count + 1 : count;
+    for (uint64_t i = 0; i < count; i++) {
+        CU_ASSERT_EQUAL_FATAL(xqc_test_receive_byte_frame(conn, stream,
+            2 * i + 1), XQC_OK);
+    }
+    CU_ASSERT_EQUAL(stream->stream_data_in.merged_offset_end, 0);
+    xqc_list_head_t *first = stream->stream_data_in.frames_tailq.next;
+    xqc_list_head_t *last = stream->stream_data_in.frames_tailq.prev;
+    CU_ASSERT_EQUAL(xqc_test_receive_byte_frame(conn, stream,
+        duplicate ? 1 : 0), duplicate ? XQC_OK : -XQC_ELIMIT);
+    if (!duplicate) {
+        CU_ASSERT_EQUAL(xqc_test_receive_byte_frame(conn, stream,
+            2 * count + 1), -XQC_ELIMIT);
+    }
+    CU_ASSERT_PTR_EQUAL(stream->stream_data_in.frames_tailq.next, first);
+    CU_ASSERT_PTR_EQUAL(stream->stream_data_in.frames_tailq.prev, last);
+    CU_ASSERT_EQUAL(stream->stream_data_in.buffered_frame_count, count);
+    CU_ASSERT_EQUAL(conn->buffered_stream_frame_count, count);
+    CU_ASSERT_EQUAL(stream->stream_data_in.merged_offset_end, 0);
+    CU_ASSERT_EQUAL(XQC_CONN_ERR_CODE(conn->conn_err),
+        !duplicate && !per_stream ? TRA_INTERNAL_ERROR : 0);
+    uint64_t nodes = 0;
+    xqc_list_head_t *pos;
+    xqc_list_for_each(pos, &stream->stream_data_in.frames_tailq) {
+        xqc_stream_frame_t *frame =
+            xqc_list_entry(pos, xqc_stream_frame_t, sf_list);
+        CU_ASSERT_EQUAL(frame->data_offset, 2 * nodes + 1);
+        CU_ASSERT_EQUAL(frame->data_length, 1);
+        CU_ASSERT_EQUAL(frame->data[0], 'x');
+        nodes++;
+    }
+    CU_ASSERT_EQUAL(nodes, count);
+    xqc_destroy_stream(stream);
+    CU_ASSERT_EQUAL(conn->buffered_stream_frame_count, 0);
+    xqc_engine_destroy(conn->engine);
+}
+
+void
+xqc_test_conn_full_budget_duplicate(void)
+{
+    xqc_test_full_frame_budget(0, 1);
+}
+
+void
+xqc_test_conn_full_budget_new_frame(void)
+{
+    xqc_test_full_frame_budget(0, 0);
+}
+
+void
+xqc_test_stream_full_budget_duplicate(void)
+{
+    xqc_test_full_frame_budget(1, 1);
+}
+
+void
+xqc_test_stream_full_budget_new_frame(void)
+{
+    xqc_test_full_frame_budget(1, 0);
+}
 
 /**
  * max_buffered_stream_frames propagates: an explicit value is honoured,

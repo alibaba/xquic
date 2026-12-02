@@ -921,6 +921,14 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_stop_sending_spares_other_streams",
                         xqc_test_stop_sending_spares_other_streams)
+        || !CU_add_test(pSuite, "xqc_test_conn_full_budget_duplicate",
+                        xqc_test_conn_full_budget_duplicate)
+        || !CU_add_test(pSuite, "xqc_test_conn_full_budget_new_frame",
+                        xqc_test_conn_full_budget_new_frame)
+        || !CU_add_test(pSuite, "xqc_test_stream_full_budget_duplicate",
+                        xqc_test_stream_full_budget_duplicate)
+        || !CU_add_test(pSuite, "xqc_test_stream_full_budget_new_frame",
+                        xqc_test_stream_full_budget_new_frame)
         || !CU_add_test(pSuite, "xqc_test_process_frame", xqc_test_process_frame)
         /* CWE-770: PATH_CHALLENGE flood response amplification */
         || !CU_add_test(pSuite, "xqc_test_path_response_coalescing_single_datagram",
@@ -933,10 +941,19 @@ main(int argc, char *argv[])
                         xqc_test_path_response_no_coalesce_into_probe_packet)
         || !CU_add_test(pSuite, "xqc_test_path_response_no_coalesce_across_paths",
                         xqc_test_path_response_no_coalesce_across_paths)
+        || !CU_add_test(pSuite, "xqc_test_path_response_scan_limit_bounded",
+                        xqc_test_path_response_scan_limit_bounded)
         || !CU_add_test(pSuite, "xqc_test_path_response_budget_exhausted_drops",
                         xqc_test_path_response_budget_exhausted_drops)
         || !CU_add_test(pSuite, "xqc_test_path_response_budget_allows_coalesce",
                         xqc_test_path_response_budget_allows_coalesce)
+        || !CU_add_test(pSuite, "xqc_test_path_challenge_stream_tail_normal",
+                        xqc_test_path_challenge_stream_tail_normal)
+        || !CU_add_test(pSuite, "xqc_test_path_challenge_stream_tail_budget_full",
+                        xqc_test_path_challenge_stream_tail_budget_full)
+        || !CU_add_test(pSuite,
+                        "xqc_test_path_challenge_truncated_tail_budget_full",
+                        xqc_test_path_challenge_truncated_tail_budget_full)
         || !CU_add_test(pSuite, "xqc_test_multipath_frames_require_negotiation",
                         xqc_test_multipath_frames_require_negotiation)
         || !CU_add_test(pSuite, "xqc_test_multipath_version_requires_negotiation",

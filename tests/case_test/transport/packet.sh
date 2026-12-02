@@ -8,6 +8,18 @@ source "${ROOT_DIR}/tests/case_test/lib/common.sh"
 
 case_test_group "transport.packet"
 
+case_transport_packet_path_challenge_stream_tail_normal()
+{
+    local binary="$(case_test_build_dir "${ROOT_DIR}")/tests/test_transport_recv"
+    "${binary}" -x 749
+}
+
+case_transport_packet_path_challenge_stream_tail_budget_full()
+{
+    local binary="$(case_test_build_dir "${ROOT_DIR}")/tests/test_transport_recv"
+    "${binary}" -x 750
+}
+
 case_transport_packet_illegal_packet()
 {
 case_test_stop_server
@@ -559,6 +571,10 @@ case_test_case "path_response_coalesced" --id 747 \
     --run case_transport_packet_path_response_coalesced
 case_test_case "path_response_budget_drop" --id 748 \
     --run case_transport_packet_path_response_budget_drop
+case_test_case "path_challenge_stream_tail_normal" --id 749 \
+    --run case_transport_packet_path_challenge_stream_tail_normal
+case_test_case "path_challenge_stream_tail_budget_full" --id 750 \
+    --run case_transport_packet_path_challenge_stream_tail_budget_full
 case_test_case "client_initial_dcid_corruption" --id native --mode self-reporting --run case_transport_packet_client_initial_dcid_corruption
 case_test_case "client_initial_scid_corruption" --id native --mode self-reporting --run case_transport_packet_client_initial_scid_corruption
 case_test_case "server_initial_dcid_corruption" --id native --mode self-reporting --run case_transport_packet_server_initial_dcid_corruption

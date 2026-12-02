@@ -548,6 +548,68 @@ xqc_test_path_response_no_coalesce_across_paths(void)
     xqc_engine_destroy(conn->engine);
 }
 
+/* Seed one unsent packet the reuse scan must skip: no frames written, so
+ * po_frame_types stays 0 and none of the identity criteria match. */
+static void
+xqc_test_seed_unsent_packet(xqc_connection_t *conn)
+{
+    xqc_packet_out_t *po = xqc_write_new_packet(conn, XQC_PTYPE_SHORT_HEADER);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(po);
+    xqc_send_queue_move_to_high_pri(&po->po_list, conn->conn_send_queue);
+    CU_ASSERT_EQUAL(po->po_frame_types & XQC_FRAME_BIT_PATH_RESPONSE, 0);
+}
+
+void
+xqc_test_path_response_scan_limit_bounded(void)
+{
+    xqc_connection_t *conn;
+    xqc_packet_in_t pi;
+    xqc_int_t ret;
+    unsigned char buf[64];
+    unsigned char data[XQC_PATH_CHALLENGE_DATA_LEN];
+    size_t len;
+    int i;
+
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn->conn_initial_path);
+    conn->enable_multipath = XQC_CONN_MP_DISABLED;
+
+    /* the only matching packet sits at the tail of the high-pri queue */
+    len = xqc_test_build_path_challenges(buf, 1, 0x77);
+    xqc_test_run_path_challenges(conn, buf, len, &pi, &ret);
+    CU_ASSERT_EQUAL_FATAL(ret, XQC_OK);
+    CU_ASSERT_EQUAL_FATAL(xqc_test_count_path_response_packets(conn), 1);
+
+    /* LIMIT-1 newer non-matching packets: the scan still reaches the matching
+     * packet and coalesces into it instead of allocating a new one */
+    for (i = 0; i < XQC_PATH_RESPONSE_REUSE_SCAN_LIMIT - 1; i++) {
+        xqc_test_seed_unsent_packet(conn);
+    }
+    len = xqc_test_build_path_challenges(buf, 1, 0x88);
+    xqc_test_run_path_challenges(conn, buf, len, &pi, &ret);
+    CU_ASSERT_EQUAL(ret, XQC_OK);
+    CU_ASSERT_EQUAL(xqc_test_count_path_response_packets(conn), 1);
+
+    /* one more non-matching packet puts the matching one beyond the scan
+     * limit: the response takes the ordinary new-packet path */
+    xqc_test_seed_unsent_packet(conn);
+    len = xqc_test_build_path_challenges(buf, 1, 0x99);
+    xqc_test_run_path_challenges(conn, buf, len, &pi, &ret);
+    CU_ASSERT_EQUAL(ret, XQC_OK);
+    CU_ASSERT_EQUAL(xqc_test_count_path_response_packets(conn), 2);
+
+    /* the scan limit never loses or duplicates a response */
+    xqc_test_path_challenge_data(data, 0x77, 0);
+    CU_ASSERT_EQUAL(xqc_test_count_echoed_response(conn, data), 1);
+    xqc_test_path_challenge_data(data, 0x88, 0);
+    CU_ASSERT_EQUAL(xqc_test_count_echoed_response(conn, data), 1);
+    xqc_test_path_challenge_data(data, 0x99, 0);
+    CU_ASSERT_EQUAL(xqc_test_count_echoed_response(conn, data), 1);
+
+    xqc_engine_destroy(conn->engine);
+}
+
 void
 xqc_test_path_response_budget_exhausted_drops(void)
 {
@@ -571,8 +633,8 @@ xqc_test_path_response_budget_exhausted_drops(void)
     len = xqc_test_build_path_challenges(buf, 130, 0x77);
     xqc_test_run_path_challenges(conn, buf, len, &pi, &ret);
 
-    /* tolerated: no connection error, and the rest of the packet is skipped so
-     * one flooded datagram cannot emit one log line per frame */
+    /* the dropped response must not stop frame processing: consume the tail,
+     * the unprocessed frames must still be seen (no early ACK) */
     CU_ASSERT_EQUAL(ret, XQC_OK);
     CU_ASSERT_EQUAL(XQC_CONN_ERR_CODE(conn->conn_err), 0);
     CU_ASSERT_EQUAL(xqc_test_count_path_response_packets(conn), 0);
@@ -628,6 +690,70 @@ xqc_test_path_response_budget_allows_coalesce(void)
 }
 
 
+
+static void
+xqc_test_path_challenge_stream_tail(int exhausted, int truncated)
+{
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    xqc_stream_t *stream = xqc_stream_create_with_direction(conn,
+        XQC_STREAM_BIDI, NULL);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+    CU_ASSERT(stream->stream_id < 64);
+    unsigned char buf[32];
+    size_t len = xqc_test_build_path_challenges(buf, 1, 0x55);
+    buf[len++] = 0x0a;
+    buf[len++] = (unsigned char) stream->stream_id;
+    buf[len++] = truncated ? 2 : 1;
+    buf[len++] = 'p';
+    uint64_t used = conn->conn_send_queue->sndq_packets_used;
+    if (exhausted) {
+        conn->conn_send_queue->sndq_packets_used =
+            conn->conn_send_queue->sndq_packets_used_max;
+    }
+    xqc_packet_in_t pi;
+    xqc_int_t ret;
+    xqc_test_run_path_challenges(conn, buf, len, &pi, &ret);
+    CU_ASSERT_EQUAL(ret, truncated ? -XQC_EILLEGAL_FRAME : XQC_OK);
+    CU_ASSERT_EQUAL(XQC_CONN_ERR_CODE(conn->conn_err), 0);
+    CU_ASSERT_EQUAL(xqc_test_count_path_response_packets(conn),
+                    exhausted ? 0 : 1);
+    if (truncated) {
+        CU_ASSERT_PTR_EQUAL(pi.pos, buf + 9);
+        CU_ASSERT_EQUAL(conn->buffered_stream_frame_count, 0);
+    } else {
+        CU_ASSERT_PTR_EQUAL(pi.pos, pi.last);
+        CU_ASSERT(pi.pi_frame_types & XQC_FRAME_BIT_STREAM);
+        CU_ASSERT_EQUAL(conn->buffered_stream_frame_count, 1);
+        unsigned char data = 0, fin = 0;
+        CU_ASSERT_EQUAL(xqc_stream_recv(stream, &data, 1, &fin), 1);
+        CU_ASSERT_EQUAL(data, 'p');
+        CU_ASSERT_EQUAL(fin, 0);
+        CU_ASSERT_EQUAL(conn->buffered_stream_frame_count, 0);
+    }
+    if (exhausted) {
+        conn->conn_send_queue->sndq_packets_used = used;
+    }
+    xqc_engine_destroy(conn->engine);
+}
+
+void
+xqc_test_path_challenge_stream_tail_normal(void)
+{
+    xqc_test_path_challenge_stream_tail(0, 0);
+}
+
+void
+xqc_test_path_challenge_stream_tail_budget_full(void)
+{
+    xqc_test_path_challenge_stream_tail(1, 0);
+}
+
+void
+xqc_test_path_challenge_truncated_tail_budget_full(void)
+{
+    xqc_test_path_challenge_stream_tail(1, 1);
+}
 
 void
 xqc_test_multipath_frames_require_negotiation(void)

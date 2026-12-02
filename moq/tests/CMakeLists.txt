@@ -35,3 +35,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set_property(TARGET moq_message_vul_test APPEND_STRING PROPERTY
         LINK_FLAGS " -Wl,--wrap=realloc")
 endif()
+
+# Register the standalone MoQ test binaries with CTest so MoQ-on builds run
+# them through ctest and scripts/validate.sh instead of leaving them as
+# executables that no automated path ever executes.
+add_test(NAME catalog_test COMMAND catalog_test)
+add_test(NAME jitter_buffer_test COMMAND jitter_buffer_test)
+add_test(NAME moq_message_vul_test COMMAND moq_message_vul_test)

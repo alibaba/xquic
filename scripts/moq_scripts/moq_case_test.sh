@@ -147,6 +147,12 @@ fi
 killall moq_demo_server 2> /dev/null
 
 cd -
+# The upstream `cd -` above restores the caller's original cwd, but the MoQ
+# cases below locate the demo binaries through relative paths that are only
+# valid when cwd is the build directory. Re-enter it explicitly so these
+# cases pass regardless of where the script was invoked from.
+MOQ_SCRIPT_BUILD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../build"
+cd "${MOQ_SCRIPT_BUILD_DIR}" || exit 1
 # A remote peer advertises an Object Payload Length far beyond the receiver's
 # object limit. The receiver must reject the object and keep running; sizing a
 # buffer from the advertised length used to copy through a NULL pointer.

@@ -8,6 +8,30 @@ source "${ROOT_DIR}/tests/case_test/lib/common.sh"
 
 case_test_group "transport.stream"
 
+case_transport_stream_conn_full_budget_duplicate()
+{
+    local binary="$(case_test_build_dir "${ROOT_DIR}")/tests/test_transport_recv"
+    "${binary}" -x 755
+}
+
+case_transport_stream_conn_full_budget_new_frame()
+{
+    local binary="$(case_test_build_dir "${ROOT_DIR}")/tests/test_transport_recv"
+    "${binary}" -x 756
+}
+
+case_transport_stream_stream_full_budget_duplicate()
+{
+    local binary="$(case_test_build_dir "${ROOT_DIR}")/tests/test_transport_recv"
+    "${binary}" -x 757
+}
+
+case_transport_stream_stream_full_budget_new_frame()
+{
+    local binary="$(case_test_build_dir "${ROOT_DIR}")/tests/test_transport_recv"
+    "${binary}" -x 759
+}
+
 case_transport_stream_server_inited_stream()
 {
 case_test_stop_server
@@ -1132,6 +1156,14 @@ case_test_case "close_after_data_recvd" --id 726 \
 case_test_case "sparse_stream_frame_flood" --id 737 --mode self-reporting --run case_transport_stream_sparse_stream_frame_flood
 case_test_case "sparse_stream_frame_bounded" --id 738 --mode self-reporting --run case_transport_stream_sparse_stream_frame_bounded
 case_test_case "sparse_stream_frame_release" --id 727 --mode self-reporting --run case_transport_stream_sparse_stream_frame_release
+case_test_case "conn_full_budget_duplicate" --id 755 \
+    --run case_transport_stream_conn_full_budget_duplicate
+case_test_case "conn_full_budget_new_frame" --id 756 \
+    --run case_transport_stream_conn_full_budget_new_frame
+case_test_case "stream_full_budget_duplicate" --id 757 \
+    --run case_transport_stream_stream_full_budget_duplicate
+case_test_case "stream_full_budget_new_frame" --id 759 \
+    --run case_transport_stream_stream_full_budget_new_frame
 
 case_test_case "reliable_reset_prefix" --id 739 --mode self-reporting --run case_reliable_reset_prefix
 case_test_case "reliable_reset_invalid_size" --id 740 --mode self-reporting --run case_reliable_reset_invalid_size

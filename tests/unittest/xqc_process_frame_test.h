@@ -13,8 +13,12 @@ void xqc_test_path_response_coalescing_spill_boundary(void);
 void xqc_test_path_response_single_challenge_unchanged(void);
 void xqc_test_path_response_no_coalesce_into_probe_packet(void);
 void xqc_test_path_response_no_coalesce_across_paths(void);
+void xqc_test_path_response_scan_limit_bounded(void);
 void xqc_test_path_response_budget_exhausted_drops(void);
 void xqc_test_path_response_budget_allows_coalesce(void);
+void xqc_test_path_challenge_stream_tail_normal(void);
+void xqc_test_path_challenge_stream_tail_budget_full(void);
+void xqc_test_path_challenge_truncated_tail_budget_full(void);
 
 void xqc_test_multipath_frames_require_negotiation(void);
 

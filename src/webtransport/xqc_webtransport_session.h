@@ -30,12 +30,15 @@ struct xqc_webtransport_session_s {
     xqc_wt_conn_t        *wt_conn;
     xqc_h3_stream_t      *h3_stream;
     xqc_h3_request_t     *request;
+    void                 *user_data;
     xqc_list_head_t       stream_list;
     xqc_list_head_t       conn_list;
     xqc_bool_t            open;
     xqc_bool_t            closed;
     xqc_bool_t            draining;
     xqc_bool_t            close_notified;
+    /* Server acceptance returned 1; final close notification is pending. */
+    xqc_bool_t            upper_layer_exists;
     xqc_bool_t            client;
     xqc_bool_t            request_sent;
     xqc_bool_t            peer_closed;

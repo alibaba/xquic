@@ -197,6 +197,10 @@ main(int argc, char *argv[])
                         xqc_test_wt_datagram_quota)
         || !CU_add_test(pSuite, "xqc_test_wt_server_response_status",
                         xqc_test_wt_server_response_status)
+        || !CU_add_test(pSuite, "xqc_test_wt_session_user_data",
+                        xqc_test_wt_session_user_data)
+        || !CU_add_test(pSuite, "xqc_test_wt_session_user_data_failures",
+                        xqc_test_wt_session_user_data_failures)
         || !CU_add_test(pSuite, "xqc_test_wt_pending_session_limit",
                         xqc_test_wt_pending_session_limit)
         || !CU_add_test(pSuite, "xqc_test_wt_datagram_tracking",

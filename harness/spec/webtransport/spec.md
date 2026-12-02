@@ -98,6 +98,36 @@ CONNECT does not turn a session failure into an HTTP/3 connection failure.
 A QPACK-blocked request may outlive its transport stream; failure still
 notifies session closure but sends no transport frames once that stream is gone.
 
+## Session application context
+
+The server acceptance callback receives the allocated, unopened session as
+its first argument. Applications must update this callback signature and
+rebuild against the matching public header. Clients never invoke acceptance;
+they enter the create callback only through response processing.
+
+`xqc_wt_session_set_user_data` stores an application-owned pointer, initially
+NULL, independently for each session. It returns `XQC_OK`, or `-XQC_EPARAM`
+for a NULL session. Replacing or clearing the pointer never frees its old
+value. `xqc_wt_session_get_user_data` returns that pointer, or NULL for a NULL
+session. XQUIC never frees application context. Connection callback data and
+stream user data defaults retain their existing connection-level semantics.
+
+Once server acceptance returns 1, final close notification runs once even
+if the response is non-2xx, invalid, or fails to send before teardown.
+The context is accessible during close notification for application cleanup.
+A return of 0, a missing acceptance callback, or a failure before acceptance
+does not create this server cleanup obligation; an application returning 0
+must release state allocated by that attempt itself. Client final notification
+continues to cover failed and successful CONNECT attempts.
+
+Response headers are consumed synchronously. Acceptance is not automatically
+retried after a response send failure: the initial request-header read has
+already consumed its notification. A later read without new headers returns
+a decode error without repeating acceptance; final close still permits cleanup.
+A successful server create callback observes the context from that session's
+acceptance; applications need no connection-level temporary slot or guarantee
+about event-loop scheduling between callbacks.
+
 ## Client CONNECT header API
 
 `xqc_wt_connect_headers_add(session, key, value)` copies one NUL-terminated

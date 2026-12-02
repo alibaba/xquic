@@ -153,6 +153,8 @@ XQUIC_VERS_1.0 {
         xqc_wt_session_get_response_status;
         xqc_wt_ctx_set_pending_datagram_policy;
         xqc_wt_session_get_h3_conn;
+        xqc_wt_session_set_user_data;
+        xqc_wt_session_get_user_data;
         xqc_wt_session_close_with_error;
         xqc_wt_session_get_close_error_code;
         xqc_wt_session_get_close_reason;

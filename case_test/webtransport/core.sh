@@ -238,6 +238,24 @@ case_webtransport_draft07_reject_headers()
 case_test_case "webtransport_draft07_reject_headers" --id native \
     --run case_webtransport_draft07_reject_headers
 
+case_webtransport_session_context_reject()
+{
+    local binary="$(case_test_build_dir "${ROOT_DIR}")/tests/test_webtransport"
+    "${binary}" session-context-reject
+}
+
+case_test_case "webtransport_session_context_reject" --id native \
+    --run case_webtransport_session_context_reject
+
+case_webtransport_draft07_session_context_reject()
+{
+    local binary="$(case_test_build_dir "${ROOT_DIR}")/tests/test_webtransport"
+    "${binary}" draft07-session-context-reject
+}
+
+case_test_case "webtransport_draft07_session_context_reject" --id native \
+    --run case_webtransport_draft07_session_context_reject
+
 if case_test_is_discovery; then
     case_test_run
     exit 0

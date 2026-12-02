@@ -31,6 +31,7 @@ typedef struct {
     int                       session_limit;
     int                       reset_credit;
     int                       custom_headers;
+    int                       reject_response;
     int                       headers_checked;
     int                       http_message_errors;
     int                       http_received;
@@ -144,12 +145,16 @@ wt_check_headers(wt_endpoint_t *ep, const xqc_http_headers_t *headers)
 }
 
 static int
-wt_session_accept(xqc_http_headers_t *headers, xqc_http_headers_t *response,
-    void *data)
+wt_session_accept(xqc_wt_session_t *session, xqc_http_headers_t *headers,
+    xqc_http_headers_t *response, void *data)
 {
     wt_endpoint_t *ep = data;
     if (!ep || !ep->server || !ep->h3) {
         return 0;
+    }
+    if (ep->reject_response) {
+        response->headers[0].value.iov_base = (void *)"403";
+        return xqc_wt_session_set_user_data(session, ep) == XQC_OK;
     }
     if (ep->custom_headers && !wt_check_headers(ep, headers)) {
         return 0;
@@ -158,8 +163,12 @@ wt_session_accept(xqc_http_headers_t *headers, xqc_http_headers_t *response,
     for (size_t i = 0; i < headers->count; i++) {
         xqc_http_header_t *h = &headers->headers[i];
         if (h->name.iov_len == 6 && !memcmp(h->name.iov_base, "origin", 6)) {
-            return h->value.iov_len == 20
-                && !memcmp(h->value.iov_base, "https://allowed.test", 20);
+            if (h->value.iov_len == 20
+                && !memcmp(h->value.iov_base, "https://allowed.test", 20))
+            {
+                return xqc_wt_session_set_user_data(session, ep) == XQC_OK;
+            }
+            return 0;
         }
     }
     return 0;
@@ -171,6 +180,10 @@ wt_session_ready(xqc_wt_session_t *session, xqc_http_headers_t *headers,
 {
     wt_endpoint_t *ep = data;
     ep->session = session;
+    if (ep->server && xqc_wt_session_get_user_data(session) != ep) {
+        ep->failed = 1;
+        return -XQC_ESTATE;
+    }
     ep->ready++;
     ep->status = xqc_wt_session_get_response_status(session);
     return XQC_OK;
@@ -182,6 +195,10 @@ wt_session_closed(xqc_wt_session_t *session, xqc_http_headers_t *headers,
 {
     wt_endpoint_t *ep = data;
     ep->status = xqc_wt_session_get_response_status(session);
+    if (ep->server && xqc_wt_session_get_user_data(session) != ep) {
+        ep->failed = 1;
+    }
+    xqc_wt_session_set_user_data(session, NULL);
     ep->close_error = xqc_wt_session_get_close_error_code(session);
     ep->closed++;
     ep->session = NULL;
@@ -654,6 +671,7 @@ main(int argc, char **argv)
         mode = "transfer";
     }
     int reject = !strcmp(mode, "reject-origin");
+    int reject_response = !strcmp(mode, "session-context-reject");
     int no_reset = !strcmp(mode, "missing-reset");
     int misplaced = !strcmp(mode, "misplaced-stream-type");
     int capacity = !strcmp(mode, "settings-capacity");
@@ -676,10 +694,11 @@ main(int argc, char **argv)
     client.session_limit = server.session_limit = limit;
     client.reset_credit = server.reset_credit = credit;
     server.custom_headers = reject_headers ? 2 : custom;
+    server.reject_response = reject_response;
     WT_CHECK(argc == 2
         && (reject || no_reset || misplaced || capacity
             || no_datagram || pending || limit || credit || pseudo
-            || custom || reject_headers
+            || custom || reject_headers || reject_response
             || !strcmp(mode, "transfer")));
     WT_CHECK(wt_engine_init(&server, XQC_ENGINE_SERVER, no_reset) == 0);
     WT_CHECK(wt_engine_init(&client, XQC_ENGINE_CLIENT, 0) == 0);
@@ -721,11 +740,22 @@ main(int argc, char **argv)
     if (custom || reject_headers) {
         WT_CHECK(!server.failed && server.headers_checked == 1);
     }
-    if (reject || reject_headers || no_reset || no_datagram || capacity) {
+    if (reject || reject_headers || reject_response
+        || no_reset || no_datagram || capacity)
+    {
         /* draft-ietf-webtrans-http3-16 Sections 3.1 and 3.2. */
         WT_CHECK(client.ready == 0 && server.ready == 0);
         WT_CHECK(client.closed == 1);
         WT_CHECK(no_reset || no_datagram || capacity || client.status == 403);
+        if (reject_response) {
+            for (int i = 0; i < 100 && !server.closed; i++) {
+                xqc_complex_case_pump(engines, 2, 10);
+            }
+            WT_CHECK(server.closed == 1 && !server.failed);
+            WT_CHECK(server.status == 403 && server.ready == 0);
+        } else if (reject || reject_headers) {
+            WT_CHECK(server.closed == 0);
+        }
         if (no_datagram || capacity) {
             /* Draft-16 Section 3.1: ordinary H3 survives WT unavailability. */
             WT_CHECK(client.close_error == XQC_WT_REQUIREMENTS_NOT_MET);

@@ -55,17 +55,24 @@ static xqc_wt_session_t *version_capsule_session(xqc_wt_ctx_t *ctx,
 static void version_client_response(const char *status);
 static void version_protocol_response(const char *value,
     const char *expected, xqc_bool_t duplicate);
-static int version_accept(xqc_http_headers_t *headers,
-    xqc_http_headers_t *response, void *data);
+static int version_accept(xqc_wt_session_t *session,
+    xqc_http_headers_t *headers, xqc_http_headers_t *response, void *data);
 static int version_created(xqc_wt_session_t *session,
     xqc_http_headers_t *headers, const xqc_cid_t *cid, void *data);
 static int version_closed(xqc_wt_session_t *session,
     xqc_http_headers_t *headers, const xqc_cid_t *cid, void *data);
 static void version_response_feedback(version_response_case_t test_case);
+static int version_context_accept(xqc_wt_session_t *session,
+    xqc_http_headers_t *headers, xqc_http_headers_t *response, void *data);
+static int version_context_created(xqc_wt_session_t *session,
+    xqc_http_headers_t *headers, const xqc_cid_t *cid, void *data);
+static int version_context_closed(xqc_wt_session_t *session,
+    xqc_http_headers_t *headers, const xqc_cid_t *cid, void *data);
+static void version_context_callbacks(xqc_h3_conn_t *h3c);
 
 static int
-version_accept(xqc_http_headers_t *headers, xqc_http_headers_t *response,
-    void *data)
+version_accept(xqc_wt_session_t *session, xqc_http_headers_t *headers,
+    xqc_http_headers_t *response, void *data)
 {
     version_accepts++;
     /* Value-capture the default response for header assertions; the
@@ -186,6 +193,161 @@ version_closed(xqc_wt_session_t *session, xqc_http_headers_t *headers,
     version_closes++;
     CU_ASSERT(session->closed);
     return XQC_OK;
+}
+
+static int version_context_marker, version_context_result;
+
+static int
+version_context_accept(xqc_wt_session_t *session, xqc_http_headers_t *headers,
+    xqc_http_headers_t *response, void *data)
+{
+    CU_ASSERT_PTR_EQUAL(data, &version_context_marker);
+    CU_ASSERT(!session->open);
+    if (version_context_result == 1) {
+        CU_ASSERT_PTR_NULL(xqc_wt_session_get_user_data(session));
+        CU_ASSERT(xqc_wt_session_set_user_data(session, headers) == XQC_OK);
+    }
+    version_accept(session, headers, response, data);
+    return version_context_result;
+}
+
+static int
+version_context_created(xqc_wt_session_t *session, xqc_http_headers_t *headers,
+    const xqc_cid_t *cid, void *data)
+{
+    CU_ASSERT_PTR_EQUAL(data, &version_context_marker);
+    CU_ASSERT_PTR_EQUAL(xqc_wt_session_get_user_data(session), headers);
+    return version_created(session, headers, cid, data);
+}
+
+static int
+version_context_closed(xqc_wt_session_t *session, xqc_http_headers_t *headers,
+    const xqc_cid_t *cid, void *data)
+{
+    CU_ASSERT_PTR_EQUAL(data, &version_context_marker);
+    CU_ASSERT_PTR_EQUAL(xqc_wt_session_get_user_data(session),
+                        &session->request->h3_header[XQC_H3_REQUEST_HEADER]);
+    CU_ASSERT(xqc_wt_session_set_user_data(session, NULL) == XQC_OK);
+    xqc_wt_session_notify_closed(session);
+    return version_closed(session, headers, cid, data);
+}
+
+static void
+version_context_callbacks(xqc_h3_conn_t *h3c)
+{
+    xqc_wt_conn_t *conn = xqc_wt_get_conn_from_h3(h3c);
+    xqc_h3_conn_set_user_data(h3c, &version_context_marker);
+    conn->ctx->session_cbs.webtransport_will_create_session_notify =
+        version_context_accept;
+    conn->ctx->session_cbs.webtransport_session_create_notify =
+        version_context_created;
+    conn->ctx->session_cbs.webtransport_session_close_notify =
+        version_context_closed;
+    version_context_result = 1;
+}
+
+void
+xqc_test_wt_session_user_data(void)
+{
+    CU_ASSERT_PTR_NULL(xqc_wt_session_get_user_data(NULL));
+    CU_ASSERT(xqc_wt_session_set_user_data(NULL, NULL) == -XQC_EPARAM);
+    for (unsigned legacy = 0; legacy < 2; legacy++) {
+        xqc_h3_conn_t *h3c = version_engine(legacy
+            ? XQC_WEBTRANSPORT_DRAFT_VERSION_7
+            : XQC_WEBTRANSPORT_DRAFT_VERSION_16, XQC_FALSE);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(h3c);
+        xqc_wt_conn_t *conn = xqc_wt_get_conn_from_h3(h3c);
+        version_context_callbacks(h3c);
+        version_peer_settings(conn, XQC_TRUE, XQC_TRUE);
+        xqc_wt_session_t *first = NULL;
+        for (unsigned i = 0; i < 2; i++) {
+            xqc_h3_request_t *request = version_request(h3c,
+                legacy ? "webtransport" : "webtransport-h3");
+            CU_ASSERT_PTR_NOT_NULL_FATAL(request);
+            CU_ASSERT(xqc_h3_request_on_recv_header(request) == XQC_OK);
+            xqc_wt_session_t *session = xqc_wt_conn_find_session(
+                conn, request->h3_stream->stream_id);
+            CU_ASSERT_PTR_NOT_NULL_FATAL(session);
+            void *context = xqc_wt_session_get_user_data(session);
+            CU_ASSERT_PTR_NOT_NULL(context);
+            CU_ASSERT(xqc_wt_session_set_user_data(session,
+                        &version_context_marker) == XQC_OK);
+            CU_ASSERT_PTR_EQUAL(xqc_wt_session_get_user_data(session),
+                                &version_context_marker);
+            CU_ASSERT(xqc_wt_session_set_user_data(session, context) == XQC_OK);
+            if (i == 0) {
+                first = session;
+                xqc_wt_session_notify_closed(first);
+                CU_ASSERT_PTR_NULL(xqc_wt_session_get_user_data(first));
+                xqc_wt_session_notify_closed(first);
+                CU_ASSERT(version_closes == 1);
+            } else {
+                CU_ASSERT_PTR_NOT_EQUAL(session, first);
+                CU_ASSERT_PTR_NULL(xqc_wt_session_get_user_data(first));
+            }
+        }
+        CU_ASSERT(version_accepts == 2 && version_creates == 2);
+        xqc_engine_destroy(h3c->conn->engine);
+        CU_ASSERT(version_closes == 2);
+    }
+}
+
+void
+xqc_test_wt_session_user_data_failures(void)
+{
+    for (unsigned mode = 0; mode < 12; mode++) {
+        unsigned scenario = mode % 6, legacy = mode / 6;
+        xqc_h3_conn_t *h3c = version_engine(legacy
+            ? XQC_WEBTRANSPORT_DRAFT_VERSION_7
+            : XQC_WEBTRANSPORT_DRAFT_VERSION_16, XQC_FALSE);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(h3c);
+        xqc_wt_conn_t *conn = xqc_wt_get_conn_from_h3(h3c);
+        version_context_callbacks(h3c);
+        version_peer_settings(conn, XQC_TRUE, XQC_TRUE);
+        xqc_http_header_t fields[] = {
+            {.name = {(void *)":status", 7},
+             .value = {(void *)(scenario == 0 ? "403"
+                               : scenario == 1 ? "100" : "200"), 3}},
+            {.name = {(void *)"keep-alive", 10},
+             .value = {(void *)"close", 5}},
+        };
+        xqc_http_headers_t response = {
+            .headers = fields, .count = scenario == 2 ? 2 : 1,
+        };
+        version_response = &response;
+        if (scenario == 3) {
+            version_context_result = 0;
+        } else if (scenario == 4) {
+            conn->ctx->session_cbs.webtransport_will_create_session_notify =
+                NULL;
+        }
+        xqc_h3_request_t *request = version_request(h3c,
+            legacy ? "webtransport" : "webtransport-h3");
+        CU_ASSERT_PTR_NOT_NULL_FATAL(request);
+        if (scenario == 5) {
+            ((char *)request->h3_header[0].headers[4].value.iov_base)[0] = 'x';
+        }
+        xqc_int_t ret = xqc_h3_request_on_recv_header(request);
+        xqc_wt_session_t *session = xqc_wt_conn_find_session(
+            conn, request->h3_stream->stream_id);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(session);
+        CU_ASSERT(!session->open && version_creates == 0);
+        if (scenario == 2) {
+            CU_ASSERT(ret == -XQC_H3_INVALID_HEADER);
+            CU_ASSERT(version_accepts == 1 && version_closes == 0);
+            /* The first read consumed the request headers, even on failure. */
+            ret = xqc_wt_request_read(request, XQC_REQ_NOTIFY_READ_HEADER,
+                                       session);
+            CU_ASSERT(ret == -XQC_H3_DECODE_ERROR);
+            CU_ASSERT(version_accepts == 1 && version_creates == 0);
+        } else {
+            CU_ASSERT(ret == XQC_OK);
+        }
+        version_response = NULL;
+        xqc_engine_destroy(h3c->conn->engine);
+        CU_ASSERT(version_closes == (scenario < 3));
+        CU_ASSERT(version_accepts == (scenario < 4));
+    }
 }
 
 static xqc_wt_conn_t *

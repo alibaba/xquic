@@ -32,6 +32,8 @@ void xqc_test_wt_application_protocol_errors(void);
 void xqc_test_wt_application_protocol_inputs(void);
 void xqc_test_wt_handshake_request_result(void);
 void xqc_test_wt_server_response_status(void);
+void xqc_test_wt_session_user_data(void);
+void xqc_test_wt_session_user_data_failures(void);
 void xqc_test_wt_pending_session_limit(void);
 void xqc_test_wt_highest_version_precedence(void);
 void xqc_test_wt_draft2_config_rejected(void);

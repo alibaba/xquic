@@ -172,6 +172,22 @@ xqc_wt_session_get_callback_user_data(xqc_wt_session_t *session)
     return h3c ? xqc_h3_conn_get_user_data(h3c) : NULL;
 }
 
+xqc_int_t
+xqc_wt_session_set_user_data(xqc_wt_session_t *session, void *user_data)
+{
+    if (!session) {
+        return -XQC_EPARAM;
+    }
+    session->user_data = user_data;
+    return XQC_OK;
+}
+
+void *
+xqc_wt_session_get_user_data(xqc_wt_session_t *session)
+{
+    return session ? session->user_data : NULL;
+}
+
 void
 xqc_wt_session_notify_closed(xqc_wt_session_t *session)
 {
@@ -182,9 +198,10 @@ xqc_wt_session_notify_closed(xqc_wt_session_t *session)
     session->close_notified = XQC_TRUE;
     xqc_wt_session_close_streams(session);
     xqc_wt_ctx_t *ctx = session->wt_conn->ctx;
-    if ((session->open || session->client)
+    if ((session->upper_layer_exists || session->client)
         && ctx->session_cbs.webtransport_session_close_notify)
     {
+        session->upper_layer_exists = XQC_FALSE;
         ctx->session_cbs.webtransport_session_close_notify(
             session, NULL, &session->wt_conn->cid,
             xqc_wt_session_get_callback_user_data(session));

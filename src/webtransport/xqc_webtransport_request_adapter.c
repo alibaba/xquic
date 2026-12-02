@@ -1120,8 +1120,8 @@ xqc_wt_accept_session(xqc_wt_session_t *session)
     xqc_webtransport_session_callbacks_t *cbs = &conn->ctx->session_cbs;
     if (!cbs->webtransport_will_create_session_notify
         || cbs->webtransport_will_create_session_notify(
-            headers, &response, xqc_wt_session_get_callback_user_data(session))
-            != 1)
+            session, headers, &response,
+            xqc_wt_session_get_callback_user_data(session)) != 1)
     {
         session->closed = XQC_TRUE;
         xqc_wt_session_close_streams(session);
@@ -1131,6 +1131,7 @@ xqc_wt_accept_session(xqc_wt_session_t *session)
         }
         return ret;
     }
+    session->upper_layer_exists = XQC_TRUE;
     unsigned status = xqc_wt_response_status(&response);
     if (status < 200) {
         xqc_wt_request_fail(session, H3_INTERNAL_ERROR);

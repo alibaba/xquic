@@ -102,8 +102,8 @@ typedef int (*xqc_webtransport_session_notify_pt)(
     const xqc_cid_t *cid, void *h3c_user_data);
 
 typedef int (*xqc_webtransport_on_create_session_notify_pt)(
-    xqc_http_headers_t *headers, xqc_http_headers_t *response,
-    void *h3c_user_data);
+    xqc_wt_session_t *session, xqc_http_headers_t *headers,
+    xqc_http_headers_t *response, void *h3c_user_data);
 
 typedef void (*xqc_webtransport_conn_handshake_finished_notify_pt)(
     xqc_h3_conn_t *h3_conn, void *h3c_user_data);
@@ -112,12 +112,21 @@ typedef void (*xqc_webtransport_session_drain_notify_pt)(
     xqc_wt_session_t *session, void *h3c_user_data);
 
 typedef struct xqc_webtransport_session_callbacks_s {
-    /* Required on servers; response headers are copied synchronously. */
+    /*
+     * Required on servers; session exists but is not open. Response headers
+     * are copied synchronously; a send failure does not retry acceptance.
+     * Return 1 to take responsibility for the session, including a non-2xx
+     * response. Return 0 to reject and release any locally allocated state.
+     */
     xqc_webtransport_on_create_session_notify_pt
         webtransport_will_create_session_notify;
     /* Successful CONNECT; return an error to close the session. */
     xqc_webtransport_session_notify_pt webtransport_session_create_notify;
-    /* Final notification, including failed CONNECT; headers is NULL. */
+    /*
+     * Final notification; headers is NULL. Called once for clients, and for
+     * servers after will_create returns 1, even if CONNECT never opens.
+     * Session user data remains accessible for application cleanup here.
+     */
     xqc_webtransport_session_notify_pt webtransport_session_close_notify;
     xqc_webtransport_conn_handshake_finished_notify_pt
         webtransport_conn_handshake_finished_notify;
@@ -271,6 +280,20 @@ xqc_int_t xqc_wt_ctx_set_pending_datagram_policy(xqc_engine_t *engine,
 
 XQC_EXPORT_PUBLIC_API
 xqc_h3_conn_t *xqc_wt_session_get_h3_conn(xqc_wt_session_t *session);
+
+/*
+ * Store an application-owned pointer, initially NULL. Overwrite or clear it
+ * without freeing the old value. Available before open and during close
+ * notification. Return XQC_OK, or -XQC_EPARAM for a NULL session.
+ * Callback h3c_user_data and stream user data defaults remain connection-level.
+ */
+XQC_EXPORT_PUBLIC_API
+xqc_int_t xqc_wt_session_set_user_data(xqc_wt_session_t *session,
+    void *user_data);
+
+/* Return the stored pointer, or NULL for a NULL session. */
+XQC_EXPORT_PUBLIC_API
+void *xqc_wt_session_get_user_data(xqc_wt_session_t *session);
 
 /* reason is copied; getters borrow storage until the final close callback. */
 XQC_EXPORT_PUBLIC_API

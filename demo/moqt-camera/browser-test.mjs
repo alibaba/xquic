@@ -9,16 +9,20 @@ const moq = process.argv[2] && path.resolve(process.argv[2]);
 if (!moq) throw new Error('Usage: node browser-test.mjs /path/moq-web [report-dir]');
 const output = path.resolve(process.argv[3] || path.join(root, 'build/report'));
 await fs.mkdir(output, { recursive: true });
-const args = ['--enable-experimental-web-platform-features',
-    '--enable-features=EnableWebTransportDraft07',
-    '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
+const draft = process.env.MOQT_BROWSER_DRAFT || '02';
+assert.ok(['02', '07'].includes(draft), 'MOQT_BROWSER_DRAFT must be 02 or 07');
+const args = ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
     `--log-net-log=${output}/chrome-netlog.json`];
+if (draft === '07') {
+    args.push('--enable-experimental-web-platform-features',
+        '--enable-features=EnableWebTransportDraft07');
+}
 if (process.env.MOQT_RESOLVE) {
     args.push('--host-resolver-rules=MAP ' + process.env.MOQT_RESOLVE);
 }
 const url = new URL(process.env.PAGE_URL || 'http://localhost:8080');
 if (process.env.RELAY_URL) url.searchParams.set('relay', process.env.RELAY_URL);
-const result = { startedAt: new Date().toISOString(), cases: [],
+const result = { startedAt: new Date().toISOString(), cases: [], requestedDraft: draft,
     tlsBypass: false, camera: 'Chrome fake device, no physical capture' };
 let browser, page;
 const logs = [];
@@ -54,6 +58,24 @@ try {
     browser = await chromium.launch({ channel: 'chrome', headless: false, args });
     result.chrome = browser.version();
     const context = await browser.newContext({ viewport: { width: 1280, height: 1120 } });
+    if (process.env.MOQT_CERT_SHA256) {
+        const relay = new URL(process.env.RELAY_URL);
+        assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(relay.hostname));
+        const hash = process.env.MOQT_CERT_SHA256;
+        assert.match(hash, /^[0-9a-f]{64}$/i);
+        await context.addInitScript(({ origin, hash }) => {
+            const value = Uint8Array.from(hash.match(/../g), byte => parseInt(byte, 16));
+            window.WebTransport = new Proxy(window.WebTransport, {
+                construct(target, [url, options]) {
+                    if (new URL(url).origin === origin) {
+                        options = { ...options, serverCertificateHashes: [
+                            { algorithm: 'sha-256', value }] };
+                    }
+                    return new target(url, options);
+                }
+            });
+        }, { origin: relay.origin, hash });
+    }
     page = await context.newPage();
     page.on('console', message => logs.push(message.type() + ': ' + message.text()));
     page.on('pageerror', error => logs.push('PAGEERROR: ' + error.stack));

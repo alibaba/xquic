@@ -21,7 +21,9 @@ node build.mjs /path/to/moq-web https://relay.example:443/moqt
 python3 -m http.server 8080 --bind 127.0.0.1 --directory dist
 ```
 
-Open `http://localhost:8080` in Chrome with:
+Open `http://localhost:8080` in Chrome with its default settings to exercise
+WebTransport draft-02. To run the same example over draft-07, launch a
+separate Chrome process with these flags:
 
 ```text
 --enable-experimental-web-platform-features
@@ -58,9 +60,11 @@ are big-endian. The server forwards opaque Objects without decoding them.
 ## Validation
 
 ```sh
-node --test packet.test.mjs
+node --experimental-vm-modules --test packet.test.mjs session.test.mjs
 RELAY_URL=https://relay.example/moqt \
   node browser-test.mjs /path/to/moq-web /path/to/local-report
+MOQT_BROWSER_DRAFT=07 RELAY_URL=https://relay.example/moqt \
+  node browser-test.mjs /path/to/moq-web /path/to/draft-07-report
 ```
 
 Optional `PAGE_URL` selects the local page origin; `MOQT_RESOLVE` accepts
@@ -69,6 +73,12 @@ fixture uses the installed Google Chrome and its fake camera, never physical
 capture. It checks echoed payload hashes, actual decoded frames, pause/resume
 without local playback fallback, repeated start/stop, rejected CONNECT and
 injected camera denial. Results, NetLog and screenshots stay outside Git.
+
+For a loopback relay with a short-lived test certificate, set
+`MOQT_CERT_SHA256` to its 64-digit hexadecimal SHA-256 certificate digest.
+The fixture pins that certificate only for the supplied loopback relay origin.
+Run the relay with `XQC_DEMO_DEBUG=1` to see the negotiated draft for each
+publisher and subscriber connection.
 
 Native endpoint cases 1495/1496 separately exercise namespace registration
 and direct PUBLISH against the actual demo over native QUIC, WT07, WT16 and

@@ -95,7 +95,7 @@ xqc_moqt_relay_peer_t *xqc_moqt_relay_peer_create_webtransport(
     const xqc_moqt_config_t *config, const struct iovec *scope, void *peer_data);
 
 /*
- * Explicit WT draft-07 compatibility; also accepts draft-16. Uses the same
+ * Explicit WT draft-02/07 compatibility; also accepts draft-16. Uses the same
  * scope, policy, limits and lifetime as the strict constructor above, with
  * xqc_moqt_session_create_webtransport_compat() binding requirements.
  */

@@ -284,8 +284,10 @@ xqc_moqt_wt_bind(xqc_wt_session_t *wt, const xqc_moqt_config_t *config,
     if (!xqc_wt_session_is_writable(wt) || wt->binding
         || !xqc_list_empty(&wt->stream_list)
         || (wt->wt_conn->negotiated_version != XQC_WEBTRANSPORT_DRAFT_VERSION_16
-            && (!draft07_compat || wt->wt_conn->negotiated_version
-                != XQC_WEBTRANSPORT_DRAFT_VERSION_7))
+            && !(draft07_compat
+                 && (wt->wt_conn->negotiated_version
+                         == XQC_WEBTRANSPORT_DRAFT_VERSION_7
+                     || xqc_wt_conn_is_draft2(wt->wt_conn))))
         || !wt->application_protocol
         || strcmp(wt->application_protocol, XQC_MOQT_ALPN_DRAFT_22))
     {

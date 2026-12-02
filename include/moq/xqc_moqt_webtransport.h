@@ -30,7 +30,7 @@ xqc_moqt_session_t *xqc_moqt_session_create_webtransport(
     const xqc_moqt_callbacks_t *callbacks, void *user_data);
 
 /*
- * Explicit compatibility with WT draft-07 peers that also negotiate moqt-22
+ * Explicit compatibility with WT draft-02/07 peers that also negotiate moqt-22
  * through WT-Available-Protocols/WT-Protocol. All other binding requirements
  * above remain in force. Draft-07 has ordinary, best-effort reset association
  * (draft-ietf-webtrans-http3-07 section 4.3), not draft-16 reliable prefixes.

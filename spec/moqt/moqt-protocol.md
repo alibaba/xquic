@@ -1053,10 +1053,11 @@ Applications convert moqt URI to https, authorize extended CONNECT and select
 `moqt-22` through WT-Available-Protocols/WT-Protocol. The constructor requires
 an open WT draft-16 session with that negotiated protocol and no existing
 streams or binding. The explicit
-`xqc_moqt_session_create_webtransport_compat` entry point also admits draft-07
+`xqc_moqt_session_create_webtransport_compat` entry point also admits draft-02 and draft-07
 peers that negotiate the same application-protocol headers. Missing or wrong
 protocols and other WT revisions remain rejected. This is application
-compatibility over the draft-07 transport, not draft-16 wire negotiation.
+compatibility over the negotiated legacy transport. Draft-02 CONNECT also
+carries the version header and echo specified in WebTransport-H3 draft-02 §6.
 Draft-07 section 4.3 provides best-effort reset association rather than
 reliable identifying prefixes; this mode does not promise draft-16 reset
 delivery guarantees. The default constructor retains its draft-16 requirement.

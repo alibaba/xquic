@@ -241,11 +241,13 @@ xqc_test_moqt_webtransport_errors(void)
 void
 xqc_test_moqt_webtransport_compat(void)
 {
-    for (unsigned draft07 = 0; draft07 < 2; draft07++) {
+    const unsigned versions[] = {XQC_WEBTRANSPORT_DRAFT_VERSION_16,
+        XQC_WEBTRANSPORT_DRAFT_VERSION_7, XQC_WEBTRANSPORT_DRAFT_VERSION_2};
+    for (size_t i = 0; i < sizeof(versions) / sizeof(versions[0]); i++) {
         moqt_wt_fixture_t f;
         moqt_wt_init(&f);
-        if (draft07) {
-            f.connection.negotiated_version = XQC_WEBTRANSPORT_DRAFT_VERSION_7;
+        f.connection.negotiated_version = versions[i];
+        if (versions[i] != XQC_WEBTRANSPORT_DRAFT_VERSION_16) {
             CU_ASSERT_PTR_NULL(moqt_wt_create(&f, 0));
         }
         f.session[0] = xqc_moqt_session_create_webtransport_compat(&f.wt[0],
@@ -272,6 +274,7 @@ xqc_test_moqt_webtransport_compat_errors(void)
         moqt_wt_fixture_t f;
         moqt_wt_init(&f);
         f.connection.negotiated_version = variant == 7 ? 0
+            : variant == 2 || variant == 3 ? XQC_WEBTRANSPORT_DRAFT_VERSION_2
             : XQC_WEBTRANSPORT_DRAFT_VERSION_7;
         f.wt[0].closed = variant == 0;
         f.wt[0].open = variant != 1;

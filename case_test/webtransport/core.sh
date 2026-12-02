@@ -202,6 +202,42 @@ case_test_case "webtransport_draft07_exit_client" --id native \
 case_test_case "webtransport_draft07_exit_server" --id native \
     --run case_webtransport_draft07_exit_server
 
+case_webtransport_connect_headers()
+{
+    local binary="$(case_test_build_dir "${ROOT_DIR}")/tests/test_webtransport"
+    "${binary}" connect-headers
+}
+
+case_test_case "webtransport_connect_headers" --id native \
+    --run case_webtransport_connect_headers
+
+case_webtransport_reject_headers()
+{
+    local binary="$(case_test_build_dir "${ROOT_DIR}")/tests/test_webtransport"
+    "${binary}" reject-headers
+}
+
+case_test_case "webtransport_reject_headers" --id native \
+    --run case_webtransport_reject_headers
+
+case_webtransport_draft07_connect_headers()
+{
+    local binary="$(case_test_build_dir "${ROOT_DIR}")/tests/test_webtransport"
+    "${binary}" draft07-connect-headers
+}
+
+case_test_case "webtransport_draft07_connect_headers" --id native \
+    --run case_webtransport_draft07_connect_headers
+
+case_webtransport_draft07_reject_headers()
+{
+    local binary="$(case_test_build_dir "${ROOT_DIR}")/tests/test_webtransport"
+    "${binary}" draft07-reject-headers
+}
+
+case_test_case "webtransport_draft07_reject_headers" --id native \
+    --run case_webtransport_draft07_reject_headers
+
 if case_test_is_discovery; then
     case_test_run
     exit 0

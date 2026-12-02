@@ -204,6 +204,13 @@ xqc_wt_session_destroy(xqc_wt_session_t *session)
     xqc_wt_conn_unregister_session(session->wt_conn, session->session_id);
     xqc_free(session->client_authority);
     xqc_free(session->client_protocols);
+    if (session->client_headers) {
+        /* Free each combined name/value block once, via its name pointer. */
+        for (size_t i = 0; i < session->client_headers->count; i++) {
+            xqc_free(session->client_headers->fields[i].name.iov_base);
+        }
+        xqc_free(session->client_headers);
+    }
     xqc_free(session->application_protocol);
     xqc_free(session);
 }

@@ -1,5 +1,9 @@
 #ifndef XQC_WEBTRANSPORT_VERSION_TEST_H
 #define XQC_WEBTRANSPORT_VERSION_TEST_H
+
+void xqc_test_wt_connect_headers(void);
+void xqc_test_wt_connect_headers_errors(void);
+void xqc_test_wt_connect_headers_send_error(void);
 void xqc_test_wt_version_negotiation(void);
 void xqc_test_wt_version_legacy(void);
 void xqc_test_wt_draft07_session_limits(void);

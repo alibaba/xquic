@@ -98,6 +98,73 @@ CONNECT does not turn a session failure into an HTTP/3 connection failure.
 A QPACK-blocked request may outlive its transport stream; failure still
 notifies session closure but sends no transport frames once that stream is gone.
 
+## Client CONNECT header API
+
+`xqc_wt_connect_headers_add(session, key, value)` copies one NUL-terminated
+key/value pair into the client session per call. The session allocates its
+private `xqc_wt_headers_t` on the first successful add and owns all field
+storage until session destruction. There are no public create/destroy
+operations or caller-owned header collections.
+
+`xqc_wt_client_open_session_with_headers(h3_conn, authority, path, origin,
+protocols, protocol_count, err)` creates the session without serializing
+CONNECT inline, even when SETTINGS and TLS are already ready. Add headers
+immediately after this call, before returning to the event loop or calling
+another API that drives the engine. The existing request write notification,
+SETTINGS and handshake processing send the completed request. No explicit
+header commit or send call is required.
+
+The add operation returns `XQC_OK`, `-XQC_EPARAM` for invalid input or limits,
+`-XQC_ESTATE` for a server, closed, closing or already-started session, and
+`-XQC_EMALLOC` for allocation failure. Failure leaves earlier fields unchanged.
+If a required header cannot be added, close the connection before yielding;
+an add error does not cancel the pending CONNECT.
+The basic `xqc_wt_client_open_session` retains its automatic-send contract;
+use the extended API when adding headers. Protocol-only callers also use the
+extended API, with no add calls. A nonempty protocol list requires -16.
+Custom fields follow the generated fields, in insertion order, for both -16
+and -07; duplicate custom names and empty values are preserved. Storage
+remains session-owned across delayed SETTINGS, TLS, send retries and errors.
+
+Each collection holds at most 32 fields and 16384 aggregate key/value bytes
+(excluding NUL terminators). Names are ASCII HTTP tokens and are copied in
+lowercase, following
+[RFC 9114 Section 4.2](https://www.rfc-editor.org/rfc/rfc9114.html#section-4.2).
+Values reject CR, LF, DEL, other controls except interior HTAB, and leading or
+trailing SP/HTAB. Empty values and bytes above ASCII are permitted. Additional
+fields use QPACK never-index to accommodate application credentials.
+
+Pseudo-headers, `host`, `origin`, `wt-available-protocols`, `wt-protocol`,
+`content-length`, `connection`, `proxy-connection`, `keep-alive`,
+`transfer-encoding` and `upgrade` are rejected case-insensitively. Use the
+existing authority, Origin and protocol arguments for those managed fields.
+`te` is accepted only with value `trailers`, compared without ASCII case
+sensitivity, and stored and sent as lowercase `trailers`. Other field values
+are preserved. Normalization belongs to the WT add API; common HTTP/3
+validation remains unchanged. This follows the TE grammar in
+[RFC 9110 Section 10.1.4](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.1.4)
+and the ABNF string rule in
+[RFC 5234 Section 2.3](https://www.rfc-editor.org/rfc/rfc5234.html#section-2.3).
+This keeps HTTP/3 connection fields and CONNECT control data consistent with
+RFC 9114 Sections 4.2 and 4.3 and
+[RFC 9110 Section 5.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.5).
+
+For example, add fields before yielding to the engine:
+
+```c
+int err;
+xqc_wt_session_t *session = xqc_wt_client_open_session_with_headers(
+    h3_conn, authority, "/wt", origin, NULL, 0, &err);
+if (session == NULL) {
+    return err;
+}
+int ret = xqc_wt_connect_headers_add(session, "x-client", "native");
+if (ret != XQC_OK) {
+    xqc_h3_conn_close(engine, cid);
+    return ret;
+}
+```
+
 ## Streams, datagrams and lifecycle
 
 Sections 4.1 through 4.4 govern raw stream types, Session ID prefixes and

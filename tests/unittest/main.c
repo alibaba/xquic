@@ -119,6 +119,12 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite, "xqc_test_h3_optional_frame_errors",
                         xqc_test_h3_optional_frame_errors)
 #ifdef XQC_ENABLE_WEBTRANSPORT
+        || !CU_add_test(pSuite, "xqc_test_wt_connect_headers",
+                        xqc_test_wt_connect_headers)
+        || !CU_add_test(pSuite, "xqc_test_wt_connect_headers_errors",
+                        xqc_test_wt_connect_headers_errors)
+        || !CU_add_test(pSuite, "xqc_test_wt_connect_headers_send_error",
+                        xqc_test_wt_connect_headers_send_error)
         || !CU_add_test(pSuite, "xqc_test_wt_msg_send",
                         xqc_test_wt_msg_send)
         || !CU_add_test(pSuite, "xqc_test_wt_msg_receive",

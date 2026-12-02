@@ -9,6 +9,7 @@
 #include "src/http3/xqc_h3_conn.h"
 #include "src/http3/xqc_h3_request.h"
 #include "src/transport/xqc_conn.h"
+#include "src/transport/xqc_engine.h"
 #include "src/transport/xqc_stream.h"
 #include "src/transport/xqc_packet_out.h"
 #include "src/common/xqc_malloc.h"
@@ -579,16 +580,123 @@ xqc_wt_negotiate_protocol(xqc_wt_session_t *session,
     return -XQC_EPARAM;
 }
 
+xqc_int_t
+xqc_wt_connect_headers_add(xqc_wt_session_t *session,
+    const char *key, const char *value)
+{
+    static const char *reserved[] = {
+        "host", "origin", "wt-available-protocols", "wt-protocol",
+        "content-length", "connection", "proxy-connection", "keep-alive",
+        "transfer-encoding", "upgrade", "sec-webtransport-http3-draft02",
+        "sec-webtransport-http3-draft"
+    };
+    if (!session || !key || !*key || !value) {
+        return -XQC_EPARAM;
+    }
+    if (!session->client || !session->request || session->closed
+        || session->wt_conn->closing || session->request_sent
+        || session->wt_conn->h3_conn->conn->conn_state >= XQC_CONN_STATE_CLOSING
+        || session->request->header_sent)
+    {
+        return -XQC_ESTATE;
+    }
+    xqc_wt_headers_t *headers = session->client_headers;
+    if (headers && headers->count == XQC_WT_CONNECT_HEADERS_MAX_COUNT) {
+        return -XQC_EPARAM;
+    }
+    size_t klen = strlen(key), vlen = strlen(value);
+    size_t remaining = XQC_WT_CONNECT_HEADERS_MAX_BYTES
+                       - (headers ? headers->bytes : 0);
+    if (klen > remaining || vlen > remaining - klen) {
+        return -XQC_EPARAM;
+    }
+    /* RFC 9110 Sections 5.1, 5.6.2; RFC 9114 Section 4.2. */
+    for (size_t i = 0; i < klen; i++) {
+        unsigned char c = key[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+              || (c >= '0' && c <= '9') || strchr("!#$%&'*+-.^_`|~", c)))
+        {
+            return -XQC_EPARAM;
+        }
+    }
+    for (size_t i = 0; i < vlen; i++) {
+        unsigned char c = value[i];
+        if ((c < 0x20 && c != '\t') || c == 0x7f
+            || ((i == 0 || i == vlen - 1) && (c == ' ' || c == '\t')))
+        {
+            return -XQC_EPARAM;
+        }
+    }
+    if (klen == 2 && xqc_tolower(key[0]) == 't'
+        && xqc_tolower(key[1]) == 'e')
+    {
+        /* RFC 9110 Section 10.1.4 / RFC 5234 Section 2.3. */
+        if (vlen != 8) {
+            return -XQC_EPARAM;
+        }
+        for (size_t i = 0; i < vlen; i++) {
+            if (xqc_tolower((unsigned char)value[i]) != "trailers"[i]) {
+                return -XQC_EPARAM;
+            }
+        }
+        value = "trailers";
+    }
+    char *copy = xqc_malloc(klen + vlen + 2);
+    if (!copy) {
+        return -XQC_EMALLOC;
+    }
+    for (size_t i = 0; i < klen; i++) {
+        copy[i] = key[i] >= 'A' && key[i] <= 'Z' ? key[i] + 'a' - 'A' : key[i];
+    }
+    copy[klen] = '\0';
+    for (size_t i = 0; i < sizeof(reserved) / sizeof(reserved[0]); i++) {
+        if (strncmp(copy, reserved[i], klen + 1) == 0) {
+            xqc_free(copy);
+            return -XQC_EPARAM;
+        }
+    }
+    xqc_memcpy(copy + klen + 1, value, vlen + 1);
+    if (!headers) {
+        headers = xqc_calloc(1, sizeof(*headers));
+        if (!headers) {
+            xqc_free(copy);
+            return -XQC_EMALLOC;
+        }
+        session->client_headers = headers;
+    }
+    xqc_http_header_t *field = &headers->fields[headers->count++];
+    field->name.iov_base = copy;
+    field->name.iov_len = klen;
+    field->value.iov_base = copy + klen + 1;
+    field->value.iov_len = vlen;
+    field->flags = XQC_HTTP_HEADER_FLAG_NEVER_INDEX;
+    headers->bytes += klen + vlen;
+    return XQC_OK;
+}
+
 xqc_wt_session_t *
 xqc_wt_client_open_session(xqc_h3_conn_t *h3c, const char *authority,
     const char *path, const char *origin, int *err)
 {
     return xqc_wt_client_open_session_with_protocols(h3c, authority, path,
-                                                     origin, NULL, 0, err);
+        origin, NULL, 0, err);
 }
 
 xqc_wt_session_t *
 xqc_wt_client_open_session_with_protocols(xqc_h3_conn_t *h3c,
+    const char *authority, const char *path, const char *origin,
+    const char *const *protocols, size_t protocol_count, int *err)
+{
+    xqc_wt_session_t *session = xqc_wt_client_open_session_with_headers(
+        h3c, authority, path, origin, protocols, protocol_count, err);
+    if (session) {
+        xqc_wt_client_send_request(session);
+    }
+    return session;
+}
+
+xqc_wt_session_t *
+xqc_wt_client_open_session_with_headers(xqc_h3_conn_t *h3c,
     const char *authority, const char *path, const char *origin,
     const char *const *protocols, size_t protocol_count, int *err)
 {
@@ -683,7 +791,9 @@ xqc_wt_client_open_session_with_protocols(xqc_h3_conn_t *h3c,
     session->client_path = strings + alen;
     session->client_origin = olen ? strings + alen + plen : NULL;
     session->client_protocols = encoded_protocols;
-    xqc_wt_client_send_request(session);
+    /* Keep CONNECT editable until control returns to the engine. */
+    request->h3_stream->flags |= XQC_HTTP3_STREAM_NEED_WRITE_NOTIFY;
+    xqc_engine_wakeup_once(h3c->conn->engine);
     if (err) {
         *err = XQC_OK;
     }
@@ -695,6 +805,8 @@ xqc_wt_client_send_request(xqc_wt_session_t *session)
 {
     xqc_wt_conn_t *conn = session->wt_conn;
     if (!session->client || session->request_sent || session->closed
+        || conn->closing
+        || conn->h3_conn->conn->conn_state >= XQC_CONN_STATE_CLOSING
         || !conn->settings_received
         || !(conn->h3_conn->conn->conn_flag & XQC_CONN_FLAG_TLS_HSK_COMPLETED))
     {
@@ -731,7 +843,8 @@ xqc_wt_client_send_request(xqc_wt_session_t *session)
         /* draft-ietf-webtrans-http3-02 Section 6. */
         conn->negotiated_version == XQC_WEBTRANSPORT_DRAFT_VERSION_2
             ? "1" : NULL};
-    xqc_http_header_t fields[XQC_WT_CONNECT_HEADER_COUNT];
+    xqc_http_header_t fields[XQC_WT_CONNECT_HEADER_COUNT
+                             + XQC_WT_CONNECT_HEADERS_MAX_COUNT];
     xqc_memzero(fields, sizeof(fields));
     xqc_http_headers_t headers = {
         .headers = fields,
@@ -745,6 +858,12 @@ xqc_wt_client_send_request(xqc_wt_session_t *session)
         field->name.iov_len = strlen(names[i]);
         field->value.iov_base = (void *)values[i];
         field->value.iov_len = strlen(values[i]);
+    }
+    if (session->client_headers) {
+        size_t count = session->client_headers->count;
+        xqc_memcpy(fields + headers.count, session->client_headers->fields,
+                   count * sizeof(*fields));
+        headers.count += count;
     }
     ssize_t ret = xqc_h3_request_send_headers(session->request, &headers, 0);
     if (ret == -XQC_EAGAIN) {

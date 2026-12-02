@@ -23,6 +23,8 @@ ssize_t xqc_wt_get_varint(const uint8_t *buf, size_t buf_len, uint64_t *value);
 
 xqc_bool_t xqc_wt_valid_utf8(const unsigned char *data, size_t len);
 
+typedef struct xqc_wt_headers_s xqc_wt_headers_t;
+
 struct xqc_webtransport_session_s {
     uint64_t              session_id;
     xqc_wt_conn_t        *wt_conn;
@@ -53,6 +55,7 @@ struct xqc_webtransport_session_s {
     char                 *client_path;
     char                 *client_origin;
     char                 *client_protocols;
+    xqc_wt_headers_t     *client_headers;
     char                 *application_protocol;
     uint32_t              close_error;
     char                  close_reason[XQC_WT_CLOSE_REASON_MAX + 1];

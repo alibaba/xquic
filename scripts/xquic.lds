@@ -146,6 +146,8 @@ XQUIC_VERS_1.0 {
         xqc_wt_engine_set_default_settings;
         xqc_wt_client_open_session;
         xqc_wt_client_open_session_with_protocols;
+        xqc_wt_client_open_session_with_headers;
+        xqc_wt_connect_headers_add;
         xqc_wt_select_application_protocol;
         xqc_wt_session_get_application_protocol;
         xqc_wt_session_get_response_status;

@@ -34,6 +34,9 @@ typedef enum {
 #define XQC_WEBTRANSPORT_DEFAULT_PENDING_DGRAM_BYTES_MAX (64 * 1024)
 #define XQC_WEBTRANSPORT_DEFAULT_UNKNOWN_SESSION_DGRAM_WINDOW 32
 
+#define XQC_WT_CONNECT_HEADERS_MAX_COUNT 32
+#define XQC_WT_CONNECT_HEADERS_MAX_BYTES 16384
+
 typedef struct xqc_webtransport_conn_settings_s {
     /* Simultaneous sessions: 1..1024 (implementation cap), default 1. */
     uint64_t                         max_sessions_count;
@@ -203,15 +206,40 @@ XQC_EXPORT_PUBLIC_API
 xqc_wt_session_t *xqc_wt_client_open_session(xqc_h3_conn_t *h3_conn,
     const char *authority, const char *path, const char *origin, int *err);
 
+/* Send CONNECT as soon as ready, with draft-16 application protocols. */
+XQC_EXPORT_PUBLIC_API
+xqc_wt_session_t *xqc_wt_client_open_session_with_protocols(
+    xqc_h3_conn_t *h3_conn, const char *authority, const char *path,
+    const char *origin, const char *const *protocols, size_t protocol_count,
+    int *err);
+
+/*
+ * Copy one NUL-terminated key/value into a client session before CONNECT.
+ * The session owns all storage until destruction. Lowercase HTTP token names.
+ * Preserve order, duplicate custom fields and empty values. Reject managed
+ * CONNECT fields, connection-specific fields and malformed HTTP/3 values.
+ * Normalize TE trailers to lowercase; preserve other field values.
+ * Limits exclude NULs; see harness/spec/webtransport/spec.md for the contract.
+ * Return XQC_OK, -XQC_EPARAM, -XQC_ESTATE or -XQC_EMALLOC. Reject additions
+ * after sending starts or the session/connection closes; failure is atomic.
+ */
+XQC_EXPORT_PUBLIC_API
+xqc_int_t xqc_wt_connect_headers_add(xqc_wt_session_t *session,
+    const char *key, const char *value);
+
 /*
  * Copies protocols in preference order and requires a negotiated protocol
  * when protocol_count is nonzero. Each string is printable ASCII, at most
  * 1024 bytes; the encoded list is at most 4096 bytes. Zero preserves the
  * optional negotiation behavior of xqc_wt_client_open_session().
  * Nonzero protocol_count requires draft-16; a draft-07 result fails locally.
+ * Return before CONNECT serialization. Add headers before yielding to the
+ * event loop or calling another engine-driving API; existing write/SETTINGS/
+ * handshake notifications send the request. No explicit send is required.
+ * Custom fields use QPACK never-index and are freed with the session.
  */
 XQC_EXPORT_PUBLIC_API
-xqc_wt_session_t *xqc_wt_client_open_session_with_protocols(
+xqc_wt_session_t *xqc_wt_client_open_session_with_headers(
     xqc_h3_conn_t *h3_conn, const char *authority, const char *path,
     const char *origin, const char *const *protocols, size_t protocol_count,
     int *err);

@@ -1,49 +1,60 @@
 # XQUIC Agent Guide
 
-XQUIC implements QUIC, HTTP/3, WebTransport, and MoQ in C. Check the
-requested base, branch, and Git status first.
+## Mandatory Preflight
 
-## Development constraints
+Check the requested base, branch, and Git status. For changes to code, tests,
+build, validation, or automation, select `code` and read the
+[development workflow](harness/development/README.md) in full before planning
+or inspecting implementation paths. Satisfy its requirements, acceptance,
+and working-branch gates before editing.
 
-- For changes to code, tests, build, validation, or automation, select `code`
-  and read the [development workflow](harness/development/README.md) in full
-  before planning, inspecting implementation paths, or editing.
-  Complete its requirements, acceptance, and branch gates before editing.
-- Keep changes within the requested scope. Preserve unrelated edits, staged
-  changes, and untracked files. Leave vendored content in `third_party/` alone.
-- Stop and ask before a destructive operation, pushing to a protected branch,
-  relying on private context, or changing public protocol behavior without
-  an authoritative source. For wire changes, read the closest module contract
-  and governing RFC or draft before editing.
-- Before code or PR work, read [CONTRIBUTING.md](CONTRIBUTING.md). Read the
-  [coding rules](harness/development/coding.md) for source, comments, or docs,
-  the [validation rules](harness/development/validation.md) for tests or build,
-  and the [delivery rules](harness/development/delivery.md) for PR work.
-- For feature availability or dependency setup, see [README.md](README.md).
+## Sources of Truth
 
-## Select context
+- For features and dependency setup, see [README.md](README.md).
+- Use [routing.yml](harness/routing.yml) for task, path, and skill routing.
+  Discover with `ruby harness/scripts/context.rb --list` or `--skills`.
+  Query with `ruby harness/scripts/context.rb --task <task> --path <path>`.
+  Repeat options to combine contexts. Read applicable `read` sections and
+  selected skills in full. Consult `references` as needed. Inspect unmatched paths.
+- Before editing C, durable comments, or docs, read the
+  [coding rules](harness/development/coding.md). Use `docs` for comment-only work
+  and read the nearest contract for the text being edited.
+- For builds, tests, and acceptance gates, use `scripts/validate.sh` and read
+  [validation](harness/development/validation.md). For new endpoint IDs, read
+  [case ID allocation](harness/development/case-ids.md) before implementation.
+- For module boundary changes, read the [architecture map](harness/spec/architecture.md).
+  For wire changes, read the closest module contract and applicable RFC or
+  implemented draft section before editing.
+- For changes to instructions, routing, skills, or checks, select `harness`
+  and read the [harness rules](harness/README.md).
+- For long tasks, reviewable plans, or handoff, select `long-task` and read
+  [planning and run state](harness/config/run-state.md).
+- Use `analysis` for symptoms, `issue-check` for alleged defects, and `issue`
+  to draft or submit an issue. Use `ci` for hosted-check failures and
+  `pr-comments` for review feedback.
+- For PR work, read [delivery](harness/development/delivery.md). Select `git`
+  for commits or pushes, `pr` for the PR body or draft, and `pr-review` for
+  the published base and head before moving a code PR out of draft.
 
-1. Run `ruby harness/scripts/context.rb --list` to find the task trigger.
-2. Run `ruby harness/scripts/context.rb --task <task> --path <path>`.
-   Repeat either option for combined tasks or several known paths. For a
-   symptom, start with the task and query again after locating files.
-3. Read the applicable sections of every returned `read` document and the
-   complete selected skills. Follow links when their stated condition applies.
-   Choose from `references` based on the behavior at issue. Inspect source for
-   unmatched paths.
+## Change Rules
 
-Select `docs` for comment-only work and read the closest owning contract for
-the edited text. Use `analysis` for behavior questions, `test` for validation,
-and `ci` for GitHub check failures. Use `issue-check` to verify an alleged
-defect and `issue` to draft or submit an issue.
+- Keep changes scoped to the requested behavior. Preserve unrelated edits,
+  staged changes, and untracked files. Leave `third_party/` alone.
+- Stop and ask before destructive operations, protected-branch pushes, use of
+  required private context, or public protocol changes without a source of truth.
+  Never push directly to remote `main` or `master`.
+- Add or update happy-path and abnormal-path unit tests for every production
+  behavior change. For endpoint-visible behavior, identify matching
+  client-to-server coverage and record missing or unrun case evidence as a gap.
+- Cite the exact RFC or draft section in a test or nearby implementation
+  comment when it materially explains the protocol invariant.
+- Follow XQUIC's Nginx-derived C style: 4-space indentation, no `//` comments,
+  and an 80-column limit.
+- Run `bash harness/scripts/xqc_harness_check.sh` for harness changes.
 
-## Maintain and finish
+## Done Evidence
 
-- Select `harness` when changing routing, skills, or agent instructions.
-  The [harness index](harness/README.md) explains their ownership.
-- Select `long-task` for long-running, cross-module, or design-review work,
-  or when plans, evidence, or handoff must survive a context change.
-- Verify harness changes with `bash harness/scripts/xqc_harness_check.sh`.
-  Select `git` for commit and publication rules, and the applicable PR task
-  for a published change. Select `pr-review` for the exact published head
-  before moving a code PR out of draft.
+A code change is done when acceptance criteria are met, paired unit tests
+and applicable validation pass, endpoint results or gaps are recorded, and
+durable docs are current. Required pre-review passes at the published head
+with uncommitted local evidence. PR evidence follows the delivery rules.

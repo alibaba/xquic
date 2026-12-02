@@ -61,7 +61,11 @@ If you are suggesting a feature that you are intending to implement, please crea
 
 ### Contributor License Agreement (CLA)
 
-Before we accept a non-trivial patch or pull request we will need you to sign the [Contributor License Agreement](https://cla-assistant.io/alibaba/xquic). Signing the contributor’s agreement does not grant anyone commit rights to the main repository, but it does mean that we can accept your contributions, and you will get an author credit if we do. Active contributors might be asked to join the core team, and given the ability to merge pull requests.
+See the [contribution gates](harness/development/delivery.md#contribution-gates)
+for when to sign the [Contributor License Agreement](https://cla-assistant.io/alibaba/xquic).
+Signing lets us accept your contributions and credit you as an author. Active
+contributors might receive a separate invitation to join the core team and gain
+merge permissions.
 
 ### Contributing Documentation
 
@@ -81,53 +85,23 @@ For instructions regarding development environment setup, please visit the quick
 
 #### Working Branch
 
-For each new feature, create a working branch from where to base the contribution. Mostly, it's the main branch.
-
-```bash
-git checkout -b {branch-name} main
-```
-
-_Branch name_:
-* `dev/${feature_name}`: New feature
-* `fix/${function_or_module_name}`: Bug fix
-* `perf/${optimization_item}`: Performance optimization or other enhancement
-* `doc/${documentation_name}`: Documentation
+Use the [working-branch rules](harness/development/README.md#working-branch)
+to select the branch name and start it from the refreshed upstream base.
 
 #### Commit Messages
 
-Each commit message consists of a header, a body and a footer. The header has a special format that includes a type and a subject:
-
-_Template_:
-
-```bash
-[<type>]: <subject>
-<BLANK LINE>
-<body>
-<BLANK LINE>
-<footer>
-```
-
-_Type_:
-* `+`: Add a new feature / a new requirement
-* `-`: Remove deprecated code or functionality
-* `=`: Consistent with previous behaviour, generally representing code optimisation
-* `~`: Changed behaviour, sometimes fixing bugs can also change existing behaviour
-
-_Example_:
-
-```bash
-[~] Update CONTRIBUTING.md
-```
+Use the [commit message format](harness/development/README.md#commit-messages).
 
 #### Tests
 
-Run the full test suite and ensure that all existing tests pass.
-
-Write sufficient relevant tests for the code being added or changed, to verify that your contribution works as expected. 
+Follow the [validation rules](harness/development/validation.md), including the
+local pre-PR gate and the coverage required for your change.
 
 #### Rebase and Squash
 
-If any commits have been made to the upstream main branch, you should rebase your development branch so that merging it will be a simple fast-forward that won't require any conflict resolution work.
+For the conditions that require a rebase or squash, see the
+[contribution gates](harness/development/delivery.md#contribution-gates).
+After refreshing your local base, you can rebase your development branch:
 
 ```bash
 git checkout {branch-name} 
@@ -144,47 +118,20 @@ This will open up a text editor where you can specify which commits to squash.
 
 #### Pull Request
 
-Once you've validated that all continuous-integration checks have passed, go to the page for your fork on GitHub, select your development branch, and click the pull request button.
-
-If your PR is connected to an open issue, add a line in your PR's description that says `Fixes: #123` , where `#123` is the number of the issue you're fixing.
+Use the [publication workflow](harness/development/delivery.md#publication-workflow)
+and the [PR body rules](harness/development/delivery.md#mechanism) for issue
+linkage and validation evidence.
 
 #### Code Review
 
 All code submissions will be rigorously reviewed and tested. Reviewers may have questions, check back on your PR to keep up with the conversation.
 
-Before merging a PR, squash any fix review feedback, typo, merged, and rebased sorts of commits. The final commit message should be clear and concise.
+Check the [contribution gates](harness/development/delivery.md#contribution-gates)
+before merging a PR.
 
 ## Code Style
 
-We follow the [Nginx code style](https://nginx.org/en/docs/dev/development_guide.html#code_style), with the following points requiring special attention.
-
-* maximum text width is 80 characters
-* indentation is 4 spaces
-* no tabs, no trailing spaces
-* list elements on the same line are separated with spaces
-* Macro names start from xqc_ or XQC_ (or more specific) prefix. Macro names for constants are uppercase. Parameterized macros and macros for initializers are lowercase.
-
-* “//” comments are not used
-* multi-line comments are formatted like this:
-
-```C
-/*
- * The red-black tree code is based on the algorithm described in
- * the "Introduction to Algorithms" by Cormen, Leiserson and Rivest.
- */
- 
-/* find the server configuration for the address:port */
-```
-
-* All functions (even static ones) should have prototypes. Prototypes include argument names. Long prototypes are wrapped with a single indentation on continuation lines:
-* The function name in a definition starts with a new line. The function body opening and closing braces are on separate lines. The body of a function is indented. 
-* There is no space after the function name and opening parenthesis. Long function calls are wrapped such that continuation lines start from the position of the first function argument. If this is impossible, format the first continuation line such that it ends at position 79.
-
-* Binary operators except “.” and “−>” should be separated from their operands by one space. Unary operators and subscripts are not separated from their operands by spaces:
-* If an expression does not fit into single line, it is wrapped. The preferred point to break a line is a binary operator. The continuation line is lined up with the start of expression.
-
-* The “if” keyword is separated from the condition by one space. Opening brace is located on the same line, or on a dedicated line if the condition takes several lines. Closing brace is located on a dedicated line, optionally followed by “else if / else”. Usually, there is an empty line before the “else if / else” part. Similar formatting rules are applied to “do” and “while” loops.
-* The “switch” keyword is separated from the condition by one space. Opening brace is located on the same line. Closing brace is located on a dedicated line. The “case” keywords are lined up with “switch”.
+Follow the [XQUIC C style](harness/development/coding.md#c-style).
 
 ## All-contributors
 

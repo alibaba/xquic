@@ -18,13 +18,20 @@ no issue is being closed. Use one contribution change marker (`+`, `-`,
 `=`, or `~`) and one concise English sentence describing the core change.
 Use GitHub metadata for draft state.
 
-## CONTRIBUTING.md Compliance
+## Contribution Gates
 
-Before review, check the [contribution guide](../../CONTRIBUTING.md) for
-the task's branch, commits, CLA, style, rebase and squash, issue linkage, and
-required checks. Apply the [local pre-PR gate](validation.md#mandatory-local-pre-pr-gate)
+Before review, verify the [branch pattern](README.md#working-branch),
+[commit format](README.md#commit-messages), [C style](coding.md#c-style),
+issue linkage, CLA, rebase and squash state, and required checks. Review
+documentation changes through the same PR process. Apply the
+[local pre-PR gate](validation.md#mandatory-local-pre-pr-gate)
 for production code or the [document checks](validation.md#required-coverage-contract)
 for documentation-only work. Publish the [aggregate result](#aggregate-gate).
+
+Before merge, confirm the [CLA](https://cla-assistant.io/alibaba/xquic) for
+non-trivial contributions and that required CI checks passed. Rebase on the
+current base when it has advanced. Squash fixup, typo, merge, and rebase
+commits into cohesive changes with clear commit messages.
 
 ## Mechanism
 

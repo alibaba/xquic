@@ -6,7 +6,6 @@ tasks:
     when: Implement or change code, tests, or tooling
     read:
       - harness/development/README.md
-      - CONTRIBUTING.md
       - harness/development/coding.md
       - harness/development/validation.md
   docs:
@@ -48,11 +47,11 @@ tasks:
     skills: [xquic-safe-push]
   pr:
     when: Prepare or update a pull request body or draft
-    read: [CONTRIBUTING.md, harness/development/delivery.md]
+    read: [harness/development/delivery.md, harness/development/validation.md]
     skills: [xquic-pr-formatting]
   pr-review:
     when: Pre-review the published head before moving a draft to review
-    read: [CONTRIBUTING.md, harness/development/delivery.md]
+    read: [harness/development/delivery.md, harness/development/validation.md]
     skills: [xquic-pr-pre-review]
   pr-comments:
     when: Address actionable review comments

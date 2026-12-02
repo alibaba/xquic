@@ -1,8 +1,34 @@
 # Coding and Documentation
 
-Follow the [Nginx-derived C style](../../CONTRIBUTING.md#code-style) for
-source changes.
-The rules below govern durable comments and repository documentation.
+## C Style
+
+Apply the XQUIC rules below. For formatting cases they do not cover, consult
+the [Nginx code style](https://nginx.org/en/docs/dev/development_guide.html#code_style).
+
+- Limit lines to 80 columns. Use four spaces for indentation. Keep tabs and
+  trailing whitespace out of changed lines. Separate list elements with spaces.
+- Prefix macro names with `xqc_`, `XQC_`, or a more specific prefix. Use
+  uppercase for constants and lowercase for parameterized and initializer macros.
+- Use block comments. Start a multi-line comment with `/*` on its own line,
+  prefix each content line with ` *`, and end with ` */` on its own line.
+  Single-line comments use `/* comment */`.
+- Declare prototypes for functions, including static functions, with argument
+  names. Indent continuation lines one level in long prototypes.
+- Start the function name on a new line in a definition. Put the function's
+  opening and closing braces on separate lines and indent its body.
+- Put the opening parenthesis directly after a function name. Align wrapped
+  call arguments with the first argument. If that alignment is impossible,
+  end the first continuation line at column 79.
+- Put a space on either side of binary operators except `.` and `->`. Keep
+  unary operators and subscripts adjacent to their operands. Prefer wrapping
+  long expressions at a binary operator, aligned with the expression start.
+- Put one space between `if` and its condition. Place the opening brace on
+  the same line, or on a separate line for a multi-line condition. Put the
+  closing brace on its own line, optionally followed by `else if` or `else`.
+  Usually leave an empty line before the `else if` or `else` part. Apply the
+  same formatting conventions to `do` and `while` loops.
+- Put one space between `switch` and its condition. Put the opening brace on
+  the same line and the closing brace on its own line. Align `case` with `switch`.
 
 ## Purpose
 

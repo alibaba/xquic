@@ -44,7 +44,12 @@ class HarnessTest < Minitest::Test
 
   def test_root_entry_links_to_development_constraints
     guide = File.read(File.join(ROOT, "AGENTS.md"), encoding: "UTF-8")
-    %w[README.md coding.md validation.md delivery.md].each do |name|
+    headings = guide.lines.map(&:strip)
+    ["Mandatory Preflight", "Sources of Truth", "Change Rules", "Done Evidence"].each do |section|
+      assert_includes headings, "## #{section}"
+    end
+    refute_includes guide, "CONTRIBUTING.md"
+    %w[README.md coding.md validation.md case-ids.md delivery.md].each do |name|
       assert_match(%r{\]\(harness/development/#{Regexp.escape(name)}(?:#[^)]+)?\)}, guide)
     end
   end
@@ -55,15 +60,16 @@ class HarnessTest < Minitest::Test
     validation = "harness/development/validation.md"
     delivery = "harness/development/delivery.md"
     {
-      "code" => [workflow, "CONTRIBUTING.md", coding, validation],
+      "code" => [workflow, coding, validation],
       "docs" => [coding],
       "build" => [validation],
       "test" => [validation],
-      "pr" => ["CONTRIBUTING.md", delivery],
-      "pr-review" => ["CONTRIBUTING.md", delivery],
+      "pr" => [delivery, validation],
+      "pr-review" => [delivery, validation],
     }.each do |task, required|
       read = select_context(ROOT, "--task", task).fetch("read")
       assert_empty required - read, "#{task} is missing required development context"
+      refute_includes read, "CONTRIBUTING.md"
     end
   end
 

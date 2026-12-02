@@ -489,12 +489,186 @@ xqc_test_moqt_relay_errors(void)
 }
 
 static void
+xqc_test_filter_updates(xqc_moqt_session_t *session)
+{
+    /* Draft-22 §9.20: replace matching SetIDs and retain the others. */
+    uint8_t one[] = {3, 1, 2, 0}, two[] = {3, 2, 3, 0};
+    uint8_t replacement[] = {3, 2, 4, 0}, three[] = {3, 3, 5, 0};
+    uint8_t clear[] = {0};
+    uint64_t type = XQC_MOQT_PARAM_OBJECTID_FILTER;
+    xqc_moqt_message_t state = {.parameter_count = 2, .parameters = {
+        {type, sizeof(one), one}, {type, sizeof(two), two}}};
+    xqc_moqt_message_t update = {.parameter_count = 2, .parameters = {
+        {type, sizeof(replacement), replacement}, {type, sizeof(three), three}}};
+    CU_ASSERT_EQUAL_FATAL(xqc_moqt_merge(&state, &update), XQC_OK);
+    CU_ASSERT_EQUAL_FATAL(state.parameter_count, 3);
+    xqc_moqt_filters_t *filters = NULL;
+    size_t budget = session->config.max_buffered_bytes;
+    size_t before = session->buffered_bytes;
+    session->config.max_buffered_bytes = before;
+    CU_ASSERT_EQUAL(xqc_moqt_delivery_filters(session, &state, &filters),
+                    XQC_ERROR);
+    session->config.max_buffered_bytes = budget;
+    CU_ASSERT_EQUAL_FATAL(xqc_moqt_delivery_filters(session, &state, &filters),
+                          XQC_OK);
+    for (unsigned id = 1; id <= 6; id++) {
+        xqc_moqt_object_t o = {.object_id = id};
+        CU_ASSERT_EQUAL(xqc_moqt_filters_match(filters, &o),
+                        id == 2 || id == 4 || id == 5);
+    }
+    update.parameters[0] = (xqc_moq_message_parameter_t){type, 1, clear};
+    update.parameter_count = 1;
+    CU_ASSERT_EQUAL(xqc_moqt_merge(&state, &update), XQC_OK);
+    CU_ASSERT_EQUAL(state.parameter_count, 0);
+    CU_ASSERT_EQUAL(xqc_moqt_delivery_filters(session, &state, &filters),
+                    XQC_OK);
+    CU_ASSERT_PTR_NULL(filters);
+    CU_ASSERT_EQUAL(session->buffered_bytes, before);
+
+    xqc_moqt_filters_t compiled;
+    update.parameters[1] = (xqc_moq_message_parameter_t){type, sizeof(one), one};
+    update.parameter_count = 2;
+    CU_ASSERT_EQUAL(xqc_moqt_filters_compile(&update, 2, &compiled), XQC_ERROR);
+    update.parameters[0] = update.parameters[1];
+    update.parameters[1] = (xqc_moq_message_parameter_t){type, 1, clear};
+    CU_ASSERT_EQUAL(xqc_moqt_filters_compile(&update, 2, &compiled), XQC_ERROR);
+
+    uint8_t truncated[] = {2, 1, 0xff}, odd[] = {3, 1, 3, 0};
+    uint8_t high[] = {3, 1, 0x81, 0};
+    xqc_moq_message_parameter_t invalid[] = {
+        {type, 0, NULL}, {type, 1, one}, {type, sizeof(truncated), truncated},
+        {XQC_MOQT_PARAM_OBJECT_PROPERTY_FILTER, sizeof(odd), odd},
+        {XQC_MOQT_PARAM_PRIORITY_FILTER, sizeof(high), high},
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        update.parameter_count = 1;
+        update.parameters[0] = invalid[i];
+        CU_ASSERT_EQUAL(xqc_moqt_delivery_filters(session, &update, &filters),
+                        XQC_ERROR);
+        CU_ASSERT_PTR_NULL(filters);
+    }
+
+    uint8_t forward = 0, effective, prop[] = {3, 7, 2, 3};
+    uint8_t nested[] = {XQC_MOQT_PROPERTY_IMMUTABLE, 2, 2, 3};
+    struct iovec properties = {nested, sizeof(nested)};
+    update = (xqc_moqt_message_t){.parameter_count = 2, .parameters = {
+        {XQC_MOQT_PARAM_FORWARD, 1, &forward},
+        {XQC_MOQT_PARAM_TRACK_PROPERTY_FILTER, sizeof(prop), prop}}};
+    CU_ASSERT_TRUE(xqc_moqt_filters_project(&update, &properties, &state));
+    CU_ASSERT_EQUAL(state.parameter_count, 0);
+    update.parameters[1].type = XQC_MOQT_PARAM_OBJECT_PROPERTY_FILTER;
+    CU_ASSERT_TRUE(xqc_moqt_filters_project(&update, &properties, &state));
+    CU_ASSERT_EQUAL_FATAL(state.parameter_count, 1);
+    CU_ASSERT_EQUAL(xqc_moqt_publish_forward(&state, &update, &effective),
+                    XQC_OK);
+    CU_ASSERT_EQUAL(state.parameter_count, 2);
+    CU_ASSERT_EQUAL(state.parameters[0].type, XQC_MOQT_PARAM_FORWARD);
+    CU_ASSERT_EQUAL(effective, 0);
+    CU_ASSERT_EQUAL(xqc_moqt_filters_compile(&state, 2, &compiled), XQC_OK);
+    xqc_moqt_object_t object = {.properties = properties};
+    CU_ASSERT_TRUE(xqc_moqt_filters_match(&compiled, &object));
+    nested[3] = 1;
+    CU_ASSERT_FALSE(xqc_moqt_filters_match(&compiled, &object));
+    object.properties.iov_len--;
+    CU_ASSERT_FALSE(xqc_moqt_filters_match(&compiled, &object));
+    CU_ASSERT_FALSE(xqc_moqt_subscription_object_matches(NULL, NULL));
+
+    uint8_t other[] = {4, 7, 42, 3, 0};
+    update.parameters[1] = (xqc_moq_message_parameter_t){
+        XQC_MOQT_PARAM_OBJECT_PROPERTY_FILTER, sizeof(other), other};
+    CU_ASSERT_EQUAL(xqc_moqt_filters_compile(&update, 1, &compiled), XQC_OK);
+    object.properties = properties;
+    CU_ASSERT_FALSE(xqc_moqt_filters_match(&compiled, &object));
+    update.parameters[1].length--;
+    CU_ASSERT_FALSE(xqc_moqt_filters_project(&update, &properties, &state));
+
+    state.parameter_count = XQC_MOQT_MAX_PARAMETERS;
+    uint8_t sets[XQC_MOQT_MAX_PARAMETERS][3];
+    for (size_t i = 0; i < state.parameter_count; i++) {
+        sets[i][0] = 2;
+        sets[i][1] = 4 + i;
+        sets[i][2] = 0;
+        state.parameters[i] = (xqc_moq_message_parameter_t){
+            XQC_MOQT_PARAM_OBJECTID_FILTER, sizeof(sets[i]), sets[i]};
+    }
+    CU_ASSERT_EQUAL(xqc_moqt_publish_forward(&state, &update, &effective),
+                    -XQC_ELIMIT);
+    update.parameter_count = 1;
+    update.parameters[0] = (xqc_moq_message_parameter_t){
+        type, sizeof(three), three};
+    CU_ASSERT_EQUAL(xqc_moqt_merge(&state, &update), -XQC_ELIMIT);
+    CU_ASSERT_EQUAL(state.parameter_count, XQC_MOQT_MAX_PARAMETERS);
+}
+
+static void
+xqc_test_relay_filtered_subgroups(xqc_test_relay_t *f,
+    xqc_moqt_relay_request_t *up, xqc_moqt_request_t *down,
+    const xqc_moqt_message_t *interest)
+{
+    xqc_test_relay_peer_t *publisher = &f->peers[XQC_TEST_RELAY_PUBLISHER];
+    xqc_moqt_session_t *session = down->stream->session;
+    for (unsigned end_group = 0; end_group < 2; end_group++) {
+        if (end_group) {
+            xqc_moqt_message_t unfiltered = {0};
+            CU_ASSERT_EQUAL_FATAL(xqc_moqt_delivery_filters(session,
+                &unfiltered, &down->subscription->filters), XQC_OK);
+        }
+        xqc_stream_t *raw = xqc_create_stream_with_conn(publisher->conn,
+            XQC_CLI_UNI + (end_group + 1) * XQC_TEST_RELAY_STREAM_ID_STEP,
+            XQC_CLI_UNI, NULL, NULL);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(raw);
+        xqc_moqt_stream_t *input = raw->user_data;
+        uint8_t wire[64];
+        uint64_t flags = XQC_MOQT_SUBGROUP_FIXED_BITS
+            | (end_group ? XQC_MOQT_SUBGROUP_END_GROUP : 0);
+        xqc_moqt_object_t first = {.group_id = 2 + end_group, .object_id = 6,
+            .priority = XQC_MOQT_DEFAULT_PRIORITY, .payload_length = 1};
+        xqc_int_t n = xqc_moqt_subgroup_header_encode(
+            up->subscription->track_alias, flags, &first, wire, sizeof(wire));
+        CU_ASSERT_FATAL(n > 0);
+        xqc_int_t h = xqc_moqt_object_header_encode(flags, NULL, &first,
+            wire + n, sizeof(wire) - n);
+        CU_ASSERT_FATAL(h > 0);
+        wire[n + h] = 42;
+        CU_ASSERT_EQUAL(xqc_moqt_stream_input(input, wire, n + h + 1, 0),
+                        XQC_OK);
+        xqc_moqt_relay_stream_t *flow = f->relay->streams;
+        CU_ASSERT_PTR_NOT_NULL_FATAL(flow);
+        CU_ASSERT_PTR_EQUAL_FATAL(flow->input, input);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(flow->output);
+        if (end_group) {
+            CU_ASSERT_TRUE(xqc_moqt_stream_end_of_group(flow->output));
+            CU_ASSERT_EQUAL_FATAL(xqc_moqt_delivery_filters(session,
+                interest, &down->subscription->filters), XQC_OK);
+        }
+        size_t forwarded = f->relay->stats.forwarded;
+        xqc_moqt_object_t last = first;
+        last.object_id++;
+        h = xqc_moqt_object_header_encode(flags, &first, &last,
+                                          wire, sizeof(wire));
+        CU_ASSERT_FATAL(h > 0);
+        wire[h] = 43;
+        CU_ASSERT_EQUAL(xqc_moqt_stream_input(input, wire, h + 1, 0), XQC_OK);
+        CU_ASSERT_EQUAL(f->relay->stats.forwarded, forwarded);
+        CU_ASSERT_TRUE(flow->excluded);
+        if (end_group) {
+            CU_ASSERT_PTR_NULL(flow->output);
+        }
+        /* Draft-22 §11.3.2: a filtered final Object cannot imply a FIN. */
+        CU_ASSERT_EQUAL(xqc_moqt_stream_input(input, NULL, 0, 1), XQC_OK);
+        CU_ASSERT_PTR_NULL(flow->output);
+        CU_ASSERT_FALSE(up->stopped);
+    }
+}
+
+static void
 xqc_test_relay_range_filters(void)
 {
     xqc_test_relay_t f;
     xqc_test_relay_init(&f);
     xqc_test_relay_peer_t *subscriber = &f.peers[XQC_TEST_RELAY_SUBSCRIBER];
     CU_ASSERT_EQUAL(subscriber->session->local_limits.max_filter_ranges, 8);
+    xqc_test_filter_updates(subscriber->session);
     xqc_moqt_message_t m = xqc_test_relay_message(
         XQC_MOQT_MSG_PUBLISH_NAMESPACE);
     xqc_test_relay_receive(&f.peers[XQC_TEST_RELAY_PUBLISHER], &m);
@@ -534,6 +708,7 @@ xqc_test_relay_range_filters(void)
     }
     CU_ASSERT_FALSE(record->stopped);
 
+    xqc_test_relay_filtered_subgroups(&f, up, down, &m);
     /* Repeating the same (type, SetID) fails the request only. */
     m.parameters[1] = m.parameters[0];
     xqc_moqt_request_t *invalid = xqc_test_relay_receive(subscriber, &m);
@@ -763,6 +938,79 @@ xqc_test_moqt_relay_delivery(void)
 }
 
 static void
+xqc_test_relay_cache_fragments(xqc_test_relay_peer_t *publisher,
+    xqc_moqt_request_t *pub)
+{
+    xqc_moqt_stream_t *inputs[2];
+    xqc_moqt_relay_t *relay = publisher->peer->relay;
+    uint8_t wire[64], payload[24 * 1024] = {0x41, 0x42};
+    size_t initial = relay->history_bytes;
+    for (unsigned i = 0; i < 2; i++) {
+        xqc_stream_t *raw = xqc_create_stream_with_conn(publisher->conn,
+            XQC_CLI_UNI + (i + 1) * XQC_TEST_RELAY_STREAM_ID_STEP,
+            XQC_CLI_UNI, NULL, NULL);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(raw);
+        inputs[i] = raw->user_data;
+        xqc_moqt_object_t obj = {.group_id = 1, .subgroup_id = i,
+            .object_id = i, .payload_length = sizeof(payload),
+            .priority = XQC_MOQT_DEFAULT_PRIORITY};
+        uint64_t flags = XQC_MOQT_SUBGROUP_FIXED_BITS
+            | XQC_MOQT_SUBGROUP_EXPLICIT_ID;
+        xqc_int_t n = xqc_moqt_subgroup_header_encode(
+            pub->subscription->track_alias, flags, &obj, wire, sizeof(wire));
+        CU_ASSERT_FATAL(n > 0);
+        xqc_int_t h = xqc_moqt_object_header_encode(flags, NULL, &obj,
+            wire + n, sizeof(wire) - n);
+        CU_ASSERT_FATAL(h > 0);
+        wire[n + h] = payload[0];
+        CU_ASSERT_EQUAL(xqc_moqt_stream_input(inputs[i], wire, n + h + 1, 0),
+                        XQC_OK);
+    }
+    size_t partial = relay->history_bytes;
+    CU_ASSERT_TRUE(partial > initial);
+    CU_ASSERT_EQUAL(xqc_moqt_stream_input(inputs[0], payload + 1,
+                                          sizeof(payload) - 1, 1), XQC_OK);
+    CU_ASSERT_EQUAL(relay->history_bytes, partial);
+    xqc_moqt_error_t error = {.normalized_code = XQC_MOQT_RESET_CANCELLED};
+    xqc_moqt_relay_stream_closed(inputs[1], NULL, &error, publisher->peer);
+    CU_ASSERT_TRUE(relay->history_bytes < partial);
+    CU_ASSERT_TRUE(relay->history_bytes > initial);
+}
+
+static void
+xqc_test_relay_cache_misses(xqc_test_relay_t *f)
+{
+    xqc_test_relay_peer_t *peer = &f->peers[XQC_TEST_RELAY_OTHER_SUBSCRIBER];
+    uint8_t hole[] = {XQC_MOQT_FILTER_ABSOLUTE_RANGE, 0, 3, 0, 3};
+    uint8_t objects[] = {3, 0, 7, 0};
+    xqc_moq_message_parameter_t selections[] = {
+        {XQC_MOQT_PARAM_LOCATION_FILTER, sizeof(hole), hole},
+        {XQC_MOQT_PARAM_OBJECTID_FILTER, sizeof(objects), objects},
+    };
+    for (unsigned i = 0; i < 2; i++) {
+        xqc_moqt_message_t m = xqc_test_relay_message(XQC_MOQT_MSG_FETCH);
+        m.parameters[0] = selections[i];
+        m.parameter_count = 1;
+        xqc_moqt_request_t *down = xqc_test_relay_receive(peer, &m);
+        xqc_moqt_relay_request_t *up = f->relay->requests;
+        CU_ASSERT_PTR_EQUAL_FATAL(up->parent,
+                                  xqc_test_relay_record(f->relay, down));
+        m = (xqc_moqt_message_t){.type = XQC_MOQT_MSG_REQUEST_ERROR,
+            .error.code = XQC_MOQT_REQUEST_NOT_SUPPORTED};
+        xqc_test_relay_input(up->request->stream, &m, XQC_MOQT_MSG_FETCH);
+        if (i == 0) {
+            CU_ASSERT_EQUAL(down->error.code, XQC_MOQT_REQUEST_NOT_SUPPORTED);
+        } else {
+            CU_ASSERT_TRUE_FATAL(down->established);
+            CU_ASSERT_PTR_NOT_NULL_FATAL(f->relay->fetches);
+            CU_ASSERT_TRUE(f->relay->fetches->closed);
+            CU_ASSERT_FALSE(f->relay->fetches->has_last);
+        }
+        CU_ASSERT_FALSE(peer->session->closed);
+    }
+}
+
+static void
 xqc_test_relay_cached_history(void)
 {
     xqc_test_relay_t f;
@@ -789,14 +1037,38 @@ xqc_test_relay_cached_history(void)
     uint8_t wire[128], byte = 0x51;
     xqc_moqt_object_t object = {.group_id = 0, .datagram = 1,
         .payload = {&byte, 1}, .payload_length = 1};
-    xqc_int_t n = xqc_moqt_datagram_encode(pub->subscription->track_alias,
-                                           &object, wire, sizeof(wire));
-    CU_ASSERT_FATAL(n > 0);
-    xqc_moqt_datagram_input(publisher->session, wire, n);
+    uint8_t metadata[] = {16, 42};
+    object.properties = (struct iovec){metadata, sizeof(metadata)};
+    /* Unordered arrivals, holes within/across groups, and a duplicate. */
+    xqc_moqt_location_t locations[] = {{2, 5}, {0, 2}, {2, 0}, {0, 2}};
+    for (size_t i = 0; i < sizeof(locations) / sizeof(locations[0]); i++) {
+        object.group_id = locations[i].group_id;
+        object.object_id = locations[i].object_id;
+        xqc_int_t n = xqc_moqt_datagram_encode(pub->subscription->track_alias,
+                                               &object, wire, sizeof(wire));
+        CU_ASSERT_FATAL(n > 0);
+        size_t before = f.relay->history_bytes;
+        xqc_moqt_datagram_input(publisher->session, wire, n);
+        if (i == 3) {
+            CU_ASSERT_EQUAL(f.relay->history_bytes, before);
+        } else {
+            CU_ASSERT_TRUE(f.relay->history_bytes > before);
+        }
+    }
+    xqc_test_relay_cache_fragments(publisher, pub);
+    xqc_test_relay_cache_misses(&f);
     CU_ASSERT(f.relay->history_bytes > 0);
 
-    for (unsigned expired = 0; expired < 2; expired++) {
+    for (unsigned pass = 0; pass < 3; pass++) {
         m = xqc_test_relay_message(XQC_MOQT_MSG_FETCH);
+        uint8_t order = pass ? XQC_MOQT_GROUP_ASCENDING
+                             : XQC_MOQT_GROUP_DESCENDING;
+        uint8_t range[] = {XQC_MOQT_FILTER_ABSOLUTE_RANGE, 0, 2, 4, 9};
+        m.parameters[0] = (xqc_moq_message_parameter_t){
+            XQC_MOQT_PARAM_LOCATION_FILTER, sizeof(range), range};
+        m.parameters[1] = (xqc_moq_message_parameter_t){
+            XQC_MOQT_PARAM_GROUP_ORDER, 1, &order};
+        m.parameter_count = 2;
         xqc_moqt_request_t *down = xqc_test_relay_receive(
             &f.peers[XQC_TEST_RELAY_OTHER_SUBSCRIBER], &m);
         xqc_moqt_relay_request_t *up = f.relay->requests;
@@ -804,25 +1076,41 @@ xqc_test_relay_cached_history(void)
                                   xqc_test_relay_record(f.relay, down));
         m = (xqc_moqt_message_t){.type = XQC_MOQT_MSG_REQUEST_ERROR,
             .error.code = XQC_MOQT_REQUEST_NOT_SUPPORTED};
+        xqc_moqt_session_t *destination = down->stream->session;
+        size_t capacity = destination->config.max_buffered_bytes;
+        if (pass == 1) {
+            destination->config.max_buffered_bytes =
+                destination->buffered_bytes + 8 * 1024;
+        }
         xqc_test_relay_input(up->request->stream, &m, XQC_MOQT_MSG_FETCH);
-        if (expired) {
+        destination->config.max_buffered_bytes = capacity;
+        if (pass == 2) {
             CU_ASSERT_EQUAL(down->error.code, XQC_MOQT_REQUEST_NOT_SUPPORTED);
             continue;
         }
         CU_ASSERT_TRUE_FATAL(down->established);
         xqc_moqt_relay_fetch_t *fetch = f.relay->fetches;
         CU_ASSERT_PTR_NOT_NULL_FATAL(fetch);
+        if (pass == 1) {
+            CU_ASSERT_TRUE_FATAL(fetch->history != NULL && fetch->stream != NULL);
+            CU_ASSERT_TRUE(fetch->history_index < fetch->history_count);
+            size_t pinned = f.relay->history_bytes;
+            xqc_moqt_relay_history_collect(f.relay, UINT64_MAX);
+            CU_ASSERT_EQUAL(f.relay->history_bytes, pinned);
+            CU_ASSERT_EQUAL(xqc_moqt_stream_flush(fetch->stream), XQC_OK);
+        }
         /* The simulated native transport may retire the output on FIN. */
         CU_ASSERT_TRUE(fetch->has_last);
-        CU_ASSERT_EQUAL(fetch->history_index, 1);
-        CU_ASSERT_EQUAL(fetch->last.group_id, object.group_id);
-        CU_ASSERT_EQUAL(fetch->last.object_id, object.object_id);
+        CU_ASSERT_EQUAL(fetch->history_index, 4);
+        CU_ASSERT_EQUAL(fetch->last.group_id, pass ? 2 : 0);
+        CU_ASSERT_EQUAL(fetch->last.object_id, pass ? 5 : UINT64_MAX);
         if (fetch->stream != NULL) {
             CU_ASSERT_TRUE(fetch->stream->tx_fin);
-            CU_ASSERT_EQUAL(fetch->stream->state.data.object.payload_length, 1);
         }
-        xqc_moqt_relay_history_collect(f.relay, f.relay->history_deadline);
-        CU_ASSERT_EQUAL(f.relay->history_bytes, 0);
+        if (pass == 1) {
+            xqc_moqt_relay_history_collect(f.relay, UINT64_MAX);
+            CU_ASSERT_EQUAL(f.relay->history_bytes, 0);
+        }
     }
     CU_ASSERT_FALSE(holder->failed);
     xqc_test_relay_destroy(&f);
@@ -1171,7 +1459,7 @@ xqc_test_relay_direct_new_group(void)
         m = (xqc_moqt_message_t){.type = XQC_MOQT_MSG_REQUEST_OK};
         xqc_test_relay_input(pub->stream, &m, XQC_MOQT_MSG_PUBLISH);
         xqc_moqt_relay_request_t *up = xqc_test_relay_record(f.relay, pub);
-        uint8_t values[] = {4, 5, 5, 8, 8};
+        uint8_t values[] = {4, 5, 5, 8, 8, 9};
         for (unsigned i = 0; i < sizeof(values); i++) {
             if (i == 4) {
                 largest[0] = 6;
@@ -1182,13 +1470,14 @@ xqc_test_relay_direct_new_group(void)
                                     sizeof(largest), largest}}};
                 xqc_test_relay_input(pub->stream, &m, XQC_MOQT_MSG_PUBLISH);
             }
+            p->forward_denied = (i == 5);
             m = (xqc_moqt_message_t){.type = XQC_MOQT_MSG_REQUEST_UPDATE,
                 .request_id = s->next_request, .parameter_count = 1,
                 .parameters = {{XQC_MOQT_PARAM_NEW_GROUP_REQUEST,
                                 1, &values[i]}}};
             s->next_request += XQC_MOQT_REQUEST_ID_STEP;
             xqc_test_relay_input(sub->stream, &m, XQC_MOQT_MSG_SUBSCRIBE);
-            if (support && (i == 1 || i >= 3)) {
+            if (support && !p->forward_denied && (i == 1 || i >= 3)) {
                 CU_ASSERT_TRUE(up->waiting_update);
                 CU_ASSERT_EQUAL(up->group_requested, values[i]);
                 m = (xqc_moqt_message_t){.type = XQC_MOQT_MSG_REQUEST_OK};

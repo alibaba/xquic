@@ -19,6 +19,31 @@ static xqc_int_t
 xqc_moqt_wt_created(xqc_wt_stream_base_t *wt)
 {
     xqc_moqt_session_t *s = wt->session->binding_data;
+    if (s->closed) {
+        return -XQC_ESTATE;
+    }
+    size_t limit = s->config.max_streams;
+    if (wt->can_recv && s->control_tx == NULL) {
+        limit--;
+    }
+    if (wt->bidi && s->control_rx == NULL) {
+        limit--;
+    }
+    if (s->stream_count >= limit) {
+        /* Draft-22 §12.5: refuse this stream and keep the session usable. */
+        uint32_t error = XQC_MOQT_RESET_EXCESSIVE_LOAD;
+        if (wt->bidi) {
+            xqc_wt_bidistream_reset((void *)wt, error);
+            if (!wt->closed) {
+                xqc_wt_bidistream_stop_sending((void *)wt, error);
+            }
+        } else if (wt->can_recv) {
+            xqc_wt_unistream_stop_sending((void *)wt, error);
+        } else {
+            xqc_wt_unistream_reset((void *)wt, error);
+        }
+        return -XQC_ELIMIT;
+    }
     xqc_moqt_stream_t *st = xqc_moqt_stream_allocate(s,
                                                      wt->h3_stream->stream);
     if (!st) {

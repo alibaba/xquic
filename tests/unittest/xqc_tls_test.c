@@ -271,6 +271,44 @@ static xqc_tls_ctx_t *ctx_cli, *ctx_svr;
 #define TEST_ALPN_1 "transport"
 #define TEST_ALPN_2 "h3"
 
+#ifdef XQC_TEST_WRAP_TRUST_PATHS
+static int fail_trust_paths;
+int __real_SSL_CTX_set_default_verify_paths(SSL_CTX *ctx);
+int __wrap_SSL_CTX_set_default_verify_paths(SSL_CTX *ctx);
+
+int
+__wrap_SSL_CTX_set_default_verify_paths(SSL_CTX *ctx)
+{
+    return fail_trust_paths ? 0 : __real_SSL_CTX_set_default_verify_paths(ctx);
+}
+
+void
+xqc_test_client_trust_store_failure(void)
+{
+    def_engine_ssl_config_cli;
+    xqc_log_callbacks_t callbacks = xqc_null_log_cb;
+    xqc_log_t *log = xqc_log_init(0, 0, 0, 0, 0, NULL, &callbacks, NULL);
+    xqc_tls_ctx_t *ctx;
+
+    CU_ASSERT_PTR_NOT_NULL_FATAL(log);
+    fail_trust_paths = 1;
+    ctx = xqc_tls_ctx_create(XQC_TLS_TYPE_CLIENT, &engine_ssl_config_cli,
+                             &tls_test_cbs, log);
+    fail_trust_paths = 0;
+    CU_ASSERT_PTR_NULL(ctx);
+    if (ctx != NULL) {
+        xqc_tls_ctx_destroy(ctx);
+    }
+    ctx = xqc_tls_ctx_create(XQC_TLS_TYPE_CLIENT, &engine_ssl_config_cli,
+                             &tls_test_cbs, log);
+    CU_ASSERT_PTR_NOT_NULL(ctx);
+    if (ctx != NULL) {
+        xqc_tls_ctx_destroy(ctx);
+    }
+    xqc_free(log);
+}
+#endif
+
 static int xqc_test_tls_default_ca_verify(const char *ca_file,
     const char *hostname);
 

@@ -87,8 +87,7 @@ xqc_moqt_stream_allocate(xqc_moqt_session_t *s, xqc_stream_t *transport)
     if (s == NULL || s->closed) {
         return NULL;
     }
-    if (s->stream_count == s->config.max_streams) {
-        xqc_moqt_session_close(s, XQC_MOQT_INTERNAL_ERROR);
+    if (s->stream_count >= s->config.max_streams) {
         return NULL;
     }
     xqc_moqt_stream_t *st = xqc_calloc(1, sizeof(*st));
@@ -102,9 +101,6 @@ xqc_moqt_stream_allocate(xqc_moqt_session_t *s, xqc_stream_t *transport)
     s->streams = st;
     s->stream_count++;
     xqc_init_list_head(&st->tx);
-    if (!s->webtransport) {
-        xqc_stream_set_user_data(transport, st);
-    }
     if (xqc_stream_is_recv_only(s->conn->conn_type, xqc_stream_id(transport))) {
         st->deadline = xqc_monotonic_timestamp() + s->config.timeout;
         xqc_moqt_timer_update(s);
@@ -134,9 +130,11 @@ xqc_moqt_stream_created(xqc_stream_t *transport, void *data)
         xqc_stream_close_with_error(transport, XQC_MOQT_RESET_EXCESSIVE_LOAD);
         return -XQC_ELIMIT;
     }
-    if (xqc_moqt_stream_allocate(s, transport) == NULL) {
+    xqc_moqt_stream_t *st = xqc_moqt_stream_allocate(s, transport);
+    if (st == NULL) {
         return -XQC_EMALLOC;
     }
+    xqc_stream_set_user_data(transport, st);
     return XQC_OK;
 }
 
@@ -205,6 +203,7 @@ xqc_moqt_stream_read(xqc_stream_t *transport, void *data)
         if (st == NULL) {
             return -XQC_EMALLOC;
         }
+        xqc_stream_set_user_data(transport, st);
     }
     if (st->reading) {
         return XQC_OK;

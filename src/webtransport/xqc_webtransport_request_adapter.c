@@ -749,13 +749,13 @@ xqc_wt_client_open_protocols(xqc_h3_conn_t *h3c, const char *authority,
     if (!conn || conn->closing || !h3c->conn
         || h3c->conn->conn_type != XQC_CONN_TYPE_CLIENT
         || (h3c->flags & XQC_H3_CONN_FLAG_GOAWAY_RECVD)
-        || (protocol_count && conn->negotiated_version
-                              == XQC_WEBTRANSPORT_DRAFT_VERSION_2)
         || (protocol_count && !draft07_compat
             && (conn->ctx->settings.draft_version
                     == XQC_WEBTRANSPORT_DRAFT_VERSION_7
                 || conn->negotiated_version
-                    == XQC_WEBTRANSPORT_DRAFT_VERSION_7))
+                    == XQC_WEBTRANSPORT_DRAFT_VERSION_7
+                || conn->negotiated_version
+                    == XQC_WEBTRANSPORT_DRAFT_VERSION_2))
         || (conn->settings_received && !xqc_wt_conn_requirements_met(conn)))
     {
         return NULL;
@@ -853,10 +853,10 @@ xqc_wt_client_send_request(xqc_wt_session_t *session)
         xqc_wt_request_fail(session, XQC_WT_REQUIREMENTS_NOT_MET);
         return XQC_OK;
     }
-    if (session->client_protocols
-        && (conn->negotiated_version == XQC_WEBTRANSPORT_DRAFT_VERSION_2
-            || (conn->negotiated_version == XQC_WEBTRANSPORT_DRAFT_VERSION_7
-                && !session->draft07_protocols)))
+    if (session->client_protocols && !session->draft07_protocols
+        && (conn->negotiated_version == XQC_WEBTRANSPORT_DRAFT_VERSION_7
+            || conn->negotiated_version
+                == XQC_WEBTRANSPORT_DRAFT_VERSION_2))
     {
         xqc_wt_request_fail(session, H3_REQUEST_REJECTED);
         return XQC_OK;

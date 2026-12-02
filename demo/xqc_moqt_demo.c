@@ -2,6 +2,7 @@
  * @copyright Copyright (c) 2026, Alibaba Group Holding Limited
  */
 #include "xqc_moqt_demo.h"
+#include "xqc_demo_event.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <event2/event.h>
@@ -77,120 +78,41 @@ struct app_s {
     size_t                   certificate_length;
 };
 
-static void schedule(xqc_usec_t delay, void *data);
-static void engine_tick(evutil_socket_t fd, short flags, void *data);
-static void read_packets(evutil_socket_t fd, short flags, void *data);
-static void stop(evutil_socket_t fd, short flags, void *data);
-static void expired(evutil_socket_t fd, short flags, void *data);
-static void relay_tick(evutil_socket_t fd, short flags, void *data);
-static void process_relay(app_t *app);
-static void release_channel(channel_t *channel);
-static uint64_t relay_setup(xqc_moqt_relay_peer_t *peer,
-    const xqc_moqt_setup_t *setup, void *data);
-static xqc_int_t relay_authorize(xqc_moqt_relay_peer_t *peer,
-    const xqc_moqt_message_t *message, const xqc_moqt_message_t *candidate,
+static void xqc_demo_moqt_process_relay(app_t *app);
+static uint64_t xqc_demo_moqt_relay_setup(xqc_moqt_relay_peer_t *peer,
+    const xqc_moqt_setup_t *value, void *data);
+static xqc_int_t xqc_demo_moqt_relay_authorize(xqc_moqt_relay_peer_t *peer,
+    const xqc_moqt_message_t *value, const xqc_moqt_message_t *candidate,
     uint64_t *error, void *data);
-static xqc_int_t relay_forward(xqc_moqt_relay_peer_t *peer,
-    xqc_moqt_message_t *message, void *data);
-static void relay_closed(xqc_moqt_relay_peer_t *peer, uint64_t error,
-    void *data);
-static void log_error(xqc_log_level_t level, const void *buf, size_t size,
-    void *data);
-static int verify(const unsigned char **certs, const size_t *lengths,
-    size_t count, void *data);
-static uint64_t setup(xqc_moqt_session_t *session,
-    const xqc_moqt_setup_t *peer, void *data);
-static void ready(xqc_moqt_session_t *session, void *data);
-static void closed(xqc_moqt_session_t *session, uint64_t error, void *data);
-static xqc_int_t authorize(xqc_moqt_request_t *request,
-    const xqc_moqt_message_t *message, const xqc_moqt_message_t *candidate,
-    uint64_t *error, void *data);
-static void message(xqc_moqt_request_t *request,
-    const xqc_moqt_message_t *m, void *data);
-static void object(xqc_moqt_subscription_t *subscription,
-    xqc_moqt_stream_t *stream, const xqc_moqt_object_t *value, void *data);
-static xqc_int_t accept_connection(xqc_engine_t *engine,
-    xqc_connection_t *conn, const xqc_cid_t *cid, void *data);
-static void refuse_connection(xqc_engine_t *engine, xqc_connection_t *conn,
-    const xqc_cid_t *cid, void *data);
-static xqc_int_t native_create(xqc_connection_t *conn,
-    const xqc_cid_t *cid, void *data, void *protocol_data);
-static void native_handshake(xqc_connection_t *conn, void *data,
-    void *protocol_data);
-static xqc_int_t native_close(xqc_connection_t *conn,
-    const xqc_cid_t *cid, void *data, void *protocol_data);
-static xqc_int_t h3_create(xqc_h3_conn_t *h3, const xqc_cid_t *cid,
-    void *data);
-static xqc_int_t h3_close(xqc_h3_conn_t *h3, const xqc_cid_t *cid,
-    void *data);
-static int wt_accept(xqc_http_headers_t *headers,
-    xqc_http_headers_t *response, void *data);
-static int wt_create(xqc_wt_session_t *wt, xqc_http_headers_t *headers,
-    const xqc_cid_t *cid, void *data);
-static int wt_close(xqc_wt_session_t *wt, xqc_http_headers_t *headers,
-    const xqc_cid_t *cid, void *data);
-static void wt_handshake(xqc_h3_conn_t *h3, void *data);
-static int initialize(app_t *app, unsigned port);
-static void print_bytes(const struct iovec *value);
-static void release_connection(connection_t *connection);
-static ssize_t demo_write(const unsigned char *bytes, size_t size,
-    const struct sockaddr *peer, socklen_t peer_length, void *data);
-static ssize_t demo_write_ex(uint64_t path, const unsigned char *bytes,
-    size_t size, const struct sockaddr *peer, socklen_t peer_length,
-    void *data);
-
-static const xqc_moqt_callbacks_t callbacks = {
-    .on_setup = setup, .on_ready = ready, .on_closed = closed,
-    .on_authorize = authorize, .on_message = message, .on_object = object,
-};
-
-static ssize_t
-demo_write(const unsigned char *bytes, size_t size, const struct sockaddr *peer,
-    socklen_t peer_length, void *data)
-{
-    struct sockaddr_storage address;
-    if (!peer || peer_length > sizeof(address)) {
-        return XQC_SOCKET_ERROR;
-    }
-    memcpy(&address, peer, peer_length);
-#ifdef __APPLE__
-    ((struct sockaddr *)&address)->sa_len = peer_length;
-#endif
-    return xqc_complex_case_write_socket(bytes, size,
-        (struct sockaddr *)&address, peer_length, data);
-}
-
-static ssize_t
-demo_write_ex(uint64_t path, const unsigned char *bytes, size_t size,
-    const struct sockaddr *peer, socklen_t peer_length, void *data)
-{
-    return demo_write(bytes, size, peer, peer_length, data);
-}
+static xqc_int_t xqc_demo_moqt_relay_forward(xqc_moqt_relay_peer_t *peer,
+    xqc_moqt_message_t *value, void *data);
+static void xqc_demo_moqt_relay_closed(xqc_moqt_relay_peer_t *peer,
+    uint64_t error, void *data);
+static void xqc_demo_moqt_release_connection(connection_t *connection);
 
 static void
-schedule(xqc_usec_t delay, void *data)
+xqc_demo_moqt_set_event_timer(xqc_usec_t delay, void *data)
 {
     app_t *app = data;
-    struct timeval timeout = {delay / 1000000, delay % 1000000};
-    evtimer_add(app->timer, &timeout);
+    xqc_demo_arm_timer(app->timer, delay);
 }
 
 static void
-engine_tick(evutil_socket_t fd, short flags, void *data)
+xqc_demo_moqt_engine_tick(evutil_socket_t fd, short flags, void *data)
 {
     app_t *app = data;
     xqc_engine_main_logic(app->base.engine);
-    process_relay(app);
+    xqc_demo_moqt_process_relay(app);
 }
 
 static void
-relay_tick(evutil_socket_t fd, short flags, void *data)
+xqc_demo_moqt_relay_tick(evutil_socket_t fd, short flags, void *data)
 {
-    process_relay(data);
+    xqc_demo_moqt_process_relay(data);
 }
 
 static void
-process_relay(app_t *app)
+xqc_demo_moqt_process_relay(app_t *app)
 {
     if (!app->relay) {
         return;
@@ -200,8 +122,7 @@ process_relay(app_t *app)
     evtimer_del(app->relay_timer);
     if (next) {
         xqc_usec_t delay = next > now ? next - now : 1;
-        struct timeval timeout = {delay / 1000000, delay % 1000000};
-        evtimer_add(app->relay_timer, &timeout);
+        xqc_demo_arm_timer(app->relay_timer, delay);
     }
     if (now - app->relay_log_time >= 1000000) {
         const xqc_moqt_relay_stats_t *stats = xqc_moqt_relay_stats(app->relay);
@@ -214,7 +135,7 @@ process_relay(app_t *app)
 }
 
 static void
-read_packets(evutil_socket_t fd, short flags, void *data)
+xqc_demo_moqt_read_packets(evutil_socket_t fd, short flags, void *data)
 {
     app_t *app = data;
     unsigned char bytes[65536];
@@ -236,35 +157,36 @@ read_packets(evutil_socket_t fd, short flags, void *data)
     }
     xqc_engine_finish_recv(app->base.engine);
     xqc_engine_main_logic(app->base.engine);
-    process_relay(app);
+    xqc_demo_moqt_process_relay(app);
 }
 
 static void
-stop(evutil_socket_t fd, short flags, void *data)
+xqc_demo_moqt_stop(evutil_socket_t fd, short flags, void *data)
 {
     app_t *app = data;
     event_base_loopbreak(app->events);
 }
 
 static void
-expired(evutil_socket_t fd, short flags, void *data)
+xqc_demo_moqt_probe_timeout(evutil_socket_t fd, short flags, void *data)
 {
     app_t *app = data;
     app->failed = 1;
     puts("PROBE TIMEOUT");
-    stop(fd, flags, data);
+    xqc_demo_moqt_stop(fd, flags, data);
 }
 
 static void
-log_error(xqc_log_level_t level, const void *buf, size_t size, void *data)
+xqc_demo_moqt_write_log(xqc_log_level_t level, const void *buf, size_t size,
+    void *data)
 {
     fwrite(buf, 1, size, stderr);
     fputc('\n', stderr);
 }
 
 static int
-verify(const unsigned char **certs, const size_t *lengths, size_t count,
-    void *data)
+xqc_demo_moqt_verify_cert(const unsigned char **certs, const size_t *lengths,
+    size_t count, void *data)
 {
     connection_t *connection = data;
     app_t *app = connection->app;
@@ -274,7 +196,7 @@ verify(const unsigned char **certs, const size_t *lengths, size_t count,
 }
 
 static void
-print_bytes(const struct iovec *value)
+xqc_demo_moqt_print_bytes(const struct iovec *value)
 {
     const unsigned char *p = value->iov_base;
     size_t length = value->iov_len < 64 ? value->iov_len : 64;
@@ -287,7 +209,8 @@ print_bytes(const struct iovec *value)
 }
 
 static uint64_t
-setup(xqc_moqt_session_t *session, const xqc_moqt_setup_t *peer, void *data)
+xqc_demo_moqt_on_setup(xqc_moqt_session_t *session,
+    const xqc_moqt_setup_t *peer, void *data)
 {
     channel_t *channel = data;
     printf("MOQT SETUP transport=%s options=%zu tokens=%zu\n",
@@ -298,7 +221,7 @@ setup(xqc_moqt_session_t *session, const xqc_moqt_setup_t *peer, void *data)
 }
 
 static void
-ready(xqc_moqt_session_t *session, void *data)
+xqc_demo_moqt_on_ready(xqc_moqt_session_t *session, void *data)
 {
     channel_t *channel = data;
     app_t *app = channel->connection->app;
@@ -317,7 +240,7 @@ ready(xqc_moqt_session_t *session, void *data)
 }
 
 static void
-closed(xqc_moqt_session_t *session, uint64_t error, void *data)
+xqc_demo_moqt_on_closed(xqc_moqt_session_t *session, uint64_t error, void *data)
 {
     channel_t *channel = data;
     app_t *app = channel->connection->app;
@@ -328,16 +251,17 @@ closed(xqc_moqt_session_t *session, uint64_t error, void *data)
 }
 
 static xqc_int_t
-authorize(xqc_moqt_request_t *request, const xqc_moqt_message_t *m,
-    const xqc_moqt_message_t *candidate, uint64_t *error, void *data)
+xqc_demo_moqt_on_authorize(xqc_moqt_request_t *request,
+    const xqc_moqt_message_t *m, const xqc_moqt_message_t *candidate,
+    uint64_t *error, void *data)
 {
     /* No storage or forwarding; anonymous peers may submit parser input. */
     return XQC_OK;
 }
 
 static void
-message(xqc_moqt_request_t *request, const xqc_moqt_message_t *m,
-    void *data)
+xqc_demo_moqt_on_message(xqc_moqt_request_t *request,
+    const xqc_moqt_message_t *m, void *data)
 {
     channel_t *channel = data;
     app_t *app = channel->connection->app;
@@ -345,7 +269,7 @@ message(xqc_moqt_request_t *request, const xqc_moqt_message_t *m,
            " request=%" PRIu64 " namespace_fields=%zu name_hex=",
            channel->wt ? "webtransport" : "quic", m->type,
            m->request_id, m->track_namespace.count);
-    print_bytes(&m->track_name);
+    xqc_demo_moqt_print_bytes(&m->track_name);
     putchar('\n');
     if (app->probe) {
         if (m->type == XQC_MOQT_MSG_REQUEST_OK) {
@@ -403,8 +327,8 @@ message(xqc_moqt_request_t *request, const xqc_moqt_message_t *m,
 }
 
 static void
-object(xqc_moqt_subscription_t *subscription, xqc_moqt_stream_t *stream,
-    const xqc_moqt_object_t *value, void *data)
+xqc_demo_moqt_on_object(xqc_moqt_subscription_t *subscription,
+    xqc_moqt_stream_t *stream, const xqc_moqt_object_t *value, void *data)
 {
     channel_t *channel = data;
     printf("MOQT OBJECT transport=%s carrier=%s group=%" PRIu64
@@ -414,12 +338,21 @@ object(xqc_moqt_subscription_t *subscription, xqc_moqt_stream_t *stream,
            value->datagram ? "datagram" : "stream", value->group_id,
            value->subgroup_id, value->object_id, value->payload_offset,
            value->payload_length, value->payload.iov_len);
-    print_bytes(&value->payload);
+    xqc_demo_moqt_print_bytes(&value->payload);
     putchar('\n');
 }
 
+static const xqc_moqt_callbacks_t callbacks = {
+    .on_setup = xqc_demo_moqt_on_setup,
+    .on_ready = xqc_demo_moqt_on_ready,
+    .on_closed = xqc_demo_moqt_on_closed,
+    .on_authorize = xqc_demo_moqt_on_authorize,
+    .on_message = xqc_demo_moqt_on_message,
+    .on_object = xqc_demo_moqt_on_object,
+};
+
 static xqc_int_t
-accept_connection(xqc_engine_t *engine, xqc_connection_t *conn,
+xqc_demo_moqt_accept_connection(xqc_engine_t *engine, xqc_connection_t *conn,
     const xqc_cid_t *cid, void *data)
 {
     app_t *app = data;
@@ -438,8 +371,8 @@ accept_connection(xqc_engine_t *engine, xqc_connection_t *conn,
 }
 
 static xqc_int_t
-native_create(xqc_connection_t *conn, const xqc_cid_t *cid, void *data,
-    void *protocol_data)
+xqc_demo_moqt_native_create(xqc_connection_t *conn, const xqc_cid_t *cid,
+    void *data, void *protocol_data)
 {
     connection_t *connection = data;
     channel_t *channel = &connection->native;
@@ -458,16 +391,17 @@ native_create(xqc_connection_t *conn, const xqc_cid_t *cid, void *data,
 }
 
 static void
-refuse_connection(xqc_engine_t *engine, xqc_connection_t *conn,
+xqc_demo_moqt_refuse_connection(xqc_engine_t *engine, xqc_connection_t *conn,
     const xqc_cid_t *cid, void *data)
 {
     if (data) {
-        release_connection(data);
+        xqc_demo_moqt_release_connection(data);
     }
 }
 
 static void
-native_handshake(xqc_connection_t *conn, void *data, void *protocol_data)
+xqc_demo_moqt_native_handshake(xqc_connection_t *conn, void *data,
+    void *protocol_data)
 {
     connection_t *connection = data;
     if (xqc_moqt_session_start(connection->native.session) != XQC_OK) {
@@ -476,7 +410,7 @@ native_handshake(xqc_connection_t *conn, void *data, void *protocol_data)
 }
 
 static void
-release_channel(channel_t *channel)
+xqc_demo_moqt_release_channel(channel_t *channel)
 {
     if (channel->peer) {
         xqc_moqt_relay_peer_destroy(channel->peer);
@@ -488,14 +422,14 @@ release_channel(channel_t *channel)
 }
 
 static void
-release_connection(connection_t *connection)
+xqc_demo_moqt_release_connection(connection_t *connection)
 {
     app_t *app = connection->app;
-    release_channel(&connection->native);
+    xqc_demo_moqt_release_channel(&connection->native);
     while (connection->channels) {
         channel_t *channel = connection->channels;
         connection->channels = channel->next;
-        release_channel(channel);
+        xqc_demo_moqt_release_channel(channel);
         free(channel);
     }
     if (app->server) {
@@ -505,15 +439,15 @@ release_connection(connection_t *connection)
 }
 
 static xqc_int_t
-native_close(xqc_connection_t *conn, const xqc_cid_t *cid, void *data,
-    void *protocol_data)
+xqc_demo_moqt_native_close(xqc_connection_t *conn, const xqc_cid_t *cid,
+    void *data, void *protocol_data)
 {
-    release_connection(data);
+    xqc_demo_moqt_release_connection(data);
     return XQC_OK;
 }
 
 static xqc_int_t
-h3_create(xqc_h3_conn_t *h3, const xqc_cid_t *cid, void *data)
+xqc_demo_moqt_h3_create(xqc_h3_conn_t *h3, const xqc_cid_t *cid, void *data)
 {
     connection_t *connection = data;
     connection->h3 = h3;
@@ -521,17 +455,17 @@ h3_create(xqc_h3_conn_t *h3, const xqc_cid_t *cid, void *data)
 }
 
 static xqc_int_t
-h3_close(xqc_h3_conn_t *h3, const xqc_cid_t *cid, void *data)
+xqc_demo_moqt_h3_close(xqc_h3_conn_t *h3, const xqc_cid_t *cid, void *data)
 {
     connection_t *connection = data;
     connection->h3 = NULL;
-    release_connection(connection);
+    xqc_demo_moqt_release_connection(connection);
     return XQC_OK;
 }
 
 static int
-wt_accept(xqc_http_headers_t *headers, xqc_http_headers_t *response,
-    void *data)
+xqc_demo_moqt_wt_accept(xqc_wt_session_t *wt, xqc_http_headers_t *headers,
+    xqc_http_headers_t *response, void *data)
 {
     int path = 0, origins = 0, origin_ok = 1;
     const char *allowed = getenv("XQC_MOQT_ALLOWED_ORIGIN");
@@ -573,7 +507,7 @@ wt_accept(xqc_http_headers_t *headers, xqc_http_headers_t *response,
 }
 
 static int
-wt_create(xqc_wt_session_t *wt, xqc_http_headers_t *headers,
+xqc_demo_moqt_wt_create(xqc_wt_session_t *wt, xqc_http_headers_t *headers,
     const xqc_cid_t *cid, void *data)
 {
     connection_t *connection = data;
@@ -608,7 +542,7 @@ wt_create(xqc_wt_session_t *wt, xqc_http_headers_t *headers,
 }
 
 static int
-wt_close(xqc_wt_session_t *wt, xqc_http_headers_t *headers,
+xqc_demo_moqt_wt_close(xqc_wt_session_t *wt, xqc_http_headers_t *headers,
     const xqc_cid_t *cid, void *data)
 {
     connection_t *connection = data;
@@ -633,7 +567,7 @@ wt_close(xqc_wt_session_t *wt, xqc_http_headers_t *headers,
         channel_t *channel = *link;
         if (channel->wt == wt) {
             *link = channel->next;
-            release_channel(channel);
+            xqc_demo_moqt_release_channel(channel);
             free(channel);
             break;
         }
@@ -643,7 +577,7 @@ wt_close(xqc_wt_session_t *wt, xqc_http_headers_t *headers,
 }
 
 static void
-wt_handshake(xqc_h3_conn_t *h3, void *data)
+xqc_demo_moqt_wt_handshake(xqc_h3_conn_t *h3, void *data)
 {
     connection_t *connection = data;
     app_t *app = connection->app;
@@ -661,19 +595,20 @@ wt_handshake(xqc_h3_conn_t *h3, void *data)
 }
 
 static int
-initialize(app_t *app, unsigned port)
+xqc_demo_moqt_initialize(app_t *app, unsigned port)
 {
     app->events = event_base_new();
     if (!app->events) {
         return -1;
     }
     if (app->relay) {
-        app->relay_timer = evtimer_new(app->events, relay_tick, app);
+        app->relay_timer = evtimer_new(app->events,
+                                      xqc_demo_moqt_relay_tick, app);
         if (!app->relay_timer) {
             return -1;
         }
     }
-    app->timer = evtimer_new(app->events, engine_tick, app);
+    app->timer = evtimer_new(app->events, xqc_demo_moqt_engine_tick, app);
     struct sockaddr_in local = {.sin_family = AF_INET,
         .sin_port = htons(app->server ? port : 0),
         .sin_addr.s_addr = htonl(INADDR_ANY)};
@@ -698,13 +633,11 @@ initialize(app_t *app, unsigned port)
     xqc_transport_callbacks_t transport_callbacks;
     xqc_complex_case_init_engine_callbacks(&engine_callbacks);
     xqc_complex_case_init_transport_callbacks(&transport_callbacks);
-    engine_callbacks.set_event_timer = schedule;
-    engine_callbacks.log_callbacks.xqc_log_write_err = log_error;
-    transport_callbacks.server_accept = accept_connection;
-    transport_callbacks.server_refuse = refuse_connection;
-    transport_callbacks.cert_verify_cb = verify;
-    transport_callbacks.write_socket = demo_write;
-    transport_callbacks.write_socket_ex = demo_write_ex;
+    engine_callbacks.set_event_timer = xqc_demo_moqt_set_event_timer;
+    engine_callbacks.log_callbacks.xqc_log_write_err = xqc_demo_moqt_write_log;
+    transport_callbacks.server_accept = xqc_demo_moqt_accept_connection;
+    transport_callbacks.server_refuse = xqc_demo_moqt_refuse_connection;
+    transport_callbacks.cert_verify_cb = xqc_demo_moqt_verify_cert;
     app->base.engine = xqc_engine_create(type, &config, &tls,
         &engine_callbacks, &transport_callbacks, app);
     if (!app->base.engine) {
@@ -724,16 +657,21 @@ initialize(app_t *app, unsigned port)
     if (app->server) {
         xqc_server_set_conn_settings(app->base.engine, &app->settings);
     }
-    xqc_conn_callbacks_t native = {.conn_create_notify = native_create,
-        .conn_handshake_finished = native_handshake,
-        .conn_close_notify = native_close};
+    xqc_conn_callbacks_t native = {
+        .conn_create_notify = xqc_demo_moqt_native_create,
+        .conn_handshake_finished = xqc_demo_moqt_native_handshake,
+        .conn_close_notify = xqc_demo_moqt_native_close,
+    };
     xqc_h3_callbacks_t h3 = {.h3c_cbs = {
-        .h3_conn_create_notify = h3_create, .h3_conn_close_notify = h3_close}};
+        .h3_conn_create_notify = xqc_demo_moqt_h3_create,
+        .h3_conn_close_notify = xqc_demo_moqt_h3_close,
+    }};
     xqc_webtransport_session_callbacks_t wt = {
-        .webtransport_will_create_session_notify = wt_accept,
-        .webtransport_session_create_notify = wt_create,
-        .webtransport_session_close_notify = wt_close,
-        .webtransport_conn_handshake_finished_notify = wt_handshake,
+        .webtransport_will_create_session_notify = xqc_demo_moqt_wt_accept,
+        .webtransport_session_create_notify = xqc_demo_moqt_wt_create,
+        .webtransport_session_close_notify = xqc_demo_moqt_wt_close,
+        .webtransport_conn_handshake_finished_notify =
+            xqc_demo_moqt_wt_handshake,
     };
     if (xqc_moqt_init_alpn(app->base.engine, &app->config, &native)
         || xqc_h3_ctx_init(app->base.engine, &h3)
@@ -753,9 +691,9 @@ initialize(app_t *app, unsigned port)
         return -1;
     }
     app->reader = event_new(app->events, app->base.socket.fd,
-        EV_READ | EV_PERSIST, read_packets, app);
-    app->term = evsignal_new(app->events, SIGTERM, stop, app);
-    app->interrupt = evsignal_new(app->events, SIGINT, stop, app);
+        EV_READ | EV_PERSIST, xqc_demo_moqt_read_packets, app);
+    app->term = evsignal_new(app->events, SIGTERM, xqc_demo_moqt_stop, app);
+    app->interrupt = evsignal_new(app->events, SIGINT, xqc_demo_moqt_stop, app);
     if (!app->reader || !app->term || !app->interrupt) {
         return -1;
     }
@@ -777,9 +715,12 @@ xqc_demo_moqt_main(int argc, char **argv)
         xqc_moqt_relay_config_t config;
         xqc_moqt_relay_config_init(&config);
         config.max_peers = XQC_DEMO_MOQT_MAX_CONNECTIONS;
-        const xqc_moqt_relay_callbacks_t policy = {.on_setup = relay_setup,
-            .on_authorize = relay_authorize, .on_forward = relay_forward,
-            .on_closed = relay_closed};
+        const xqc_moqt_relay_callbacks_t policy = {
+            .on_setup = xqc_demo_moqt_relay_setup,
+            .on_authorize = xqc_demo_moqt_relay_authorize,
+            .on_forward = xqc_demo_moqt_relay_forward,
+            .on_closed = xqc_demo_moqt_relay_closed,
+        };
         app.relay = xqc_moqt_relay_create(&config, &policy);
         if (!app.relay) {
             return 1;
@@ -845,7 +786,7 @@ xqc_demo_moqt_main(int argc, char **argv)
                 argv[0]);
         return 2;
     }
-    if (initialize(&app, port)) {
+    if (xqc_demo_moqt_initialize(&app, port)) {
         fputs("initialization failed\n", stderr);
         return 1;
     }
@@ -884,7 +825,7 @@ xqc_demo_moqt_main(int argc, char **argv)
             return 1;
         }
         app.base.cid = *cid;
-        app.limit = evtimer_new(app.events, expired, &app);
+        app.limit = evtimer_new(app.events, xqc_demo_moqt_probe_timeout, &app);
         struct timeval timeout = {12, 0};
         evtimer_add(app.limit, &timeout);
         xqc_engine_main_logic(app.base.engine);
@@ -945,7 +886,7 @@ xqc_demo_moqt_main(int argc, char **argv)
     }
     xqc_complex_case_engine_release(&app.base);
     if (app.relay) {
-        process_relay(&app);
+        xqc_demo_moqt_process_relay(&app);
         xqc_moqt_relay_destroy(app.relay);
         event_free(app.relay_timer);
     }
@@ -961,15 +902,17 @@ xqc_demo_moqt_main(int argc, char **argv)
 }
 
 static uint64_t
-relay_setup(xqc_moqt_relay_peer_t *peer, const xqc_moqt_setup_t *value,
-    void *data)
+xqc_demo_moqt_relay_setup(xqc_moqt_relay_peer_t *peer,
+    const xqc_moqt_setup_t *value, void *data)
 {
-    return setup(xqc_moqt_relay_peer_session(peer), value, data);
+    return xqc_demo_moqt_on_setup(xqc_moqt_relay_peer_session(peer),
+                                  value, data);
 }
 
 static xqc_int_t
-relay_authorize(xqc_moqt_relay_peer_t *peer, const xqc_moqt_message_t *value,
-    const xqc_moqt_message_t *candidate, uint64_t *error, void *data)
+xqc_demo_moqt_relay_authorize(xqc_moqt_relay_peer_t *peer,
+    const xqc_moqt_message_t *value, const xqc_moqt_message_t *candidate,
+    uint64_t *error, void *data)
 {
     /* Public test scope: anonymous namespace and Track grants are explicit. */
     printf("RELAY AUTHORIZE type=0x%" PRIx64 " namespace_fields=%zu\n",
@@ -978,8 +921,8 @@ relay_authorize(xqc_moqt_relay_peer_t *peer, const xqc_moqt_message_t *value,
 }
 
 static xqc_int_t
-relay_forward(xqc_moqt_relay_peer_t *peer, xqc_moqt_message_t *value,
-    void *data)
+xqc_demo_moqt_relay_forward(xqc_moqt_relay_peer_t *peer,
+    xqc_moqt_message_t *value, void *data)
 {
     /* Draft-22 section 7.6: the core owns registration/Track routing. */
     printf("RELAY FORWARD type=0x%" PRIx64 " namespace_fields=%zu\n",
@@ -988,7 +931,8 @@ relay_forward(xqc_moqt_relay_peer_t *peer, xqc_moqt_message_t *value,
 }
 
 static void
-relay_closed(xqc_moqt_relay_peer_t *peer, uint64_t error, void *data)
+xqc_demo_moqt_relay_closed(xqc_moqt_relay_peer_t *peer, uint64_t error,
+    void *data)
 {
-    closed(xqc_moqt_relay_peer_session(peer), error, data);
+    xqc_demo_moqt_on_closed(xqc_moqt_relay_peer_session(peer), error, data);
 }

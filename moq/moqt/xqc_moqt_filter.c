@@ -132,7 +132,7 @@ xqc_int_t
 xqc_moqt_delivery_filters(xqc_moqt_session_t *s,
     const xqc_moqt_message_t *state, xqc_moqt_filters_t **filters)
 {
-    xqc_moqt_filters_t compiled = {0};
+    xqc_moqt_filters_t compiled = {.rule_count = 0};
     if (xqc_moqt_filters_compile(state, XQC_MOQT_MAX_FILTER_RANGES,
                                  &compiled) != XQC_OK)
     {

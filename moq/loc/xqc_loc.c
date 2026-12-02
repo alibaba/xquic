@@ -50,7 +50,7 @@ xqc_loc_encode(const xqc_loc_metadata_t *metadata, uint8_t *buf, size_t cap)
     {
         return -XQC_EPARAM;
     }
-    xqc_moqt_kv_t kv[7] = {0};
+    xqc_moqt_kv_t kv[7] = {{0}};
     kv[0].value.integer = metadata->timescale;
     kv[1].value.bytes = metadata->video_marking;
     kv[2].value.integer = metadata->audio_level;

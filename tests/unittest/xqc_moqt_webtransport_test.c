@@ -74,6 +74,7 @@ moqt_wt_init(moqt_wt_fixture_t *f)
         f->wt[i].wt_conn = &f->connection;
         f->wt[i].session_id = 4 * i;
         f->wt[i].open = XQC_TRUE;
+        f->wt[i].upper_layer_exists = XQC_TRUE;
         f->wt[i].application_protocol = (char *)"moqt-22";
         xqc_init_list_head(&f->wt[i].stream_list);
     }
@@ -144,6 +145,19 @@ xqc_test_moqt_webtransport(void)
     CU_ASSERT_PTR_EQUAL(xqc_wt_session_get_binding_user_data(&f.wt[1]),
                        f.session[1]);
     CU_ASSERT_PTR_EQUAL(xqc_wt_session_get_callback_user_data(&f.wt[0]), &f);
+    f.conn->dgram_mss = 1200;
+    CU_ASSERT_EQUAL(xqc_moqt_transport_mss(f.session[1]), 1199);
+    uint8_t datagram[1200] = {0};
+    CU_ASSERT_EQUAL(xqc_moqt_transport_datagram(f.session[1], datagram,
+        sizeof(datagram)), -XQC_EDGRAM_TOO_LARGE);
+    xqc_moqt_object_t object = {.datagram = 1};
+    xqc_int_t n = xqc_moqt_datagram_encode(1, &object, datagram,
+                                           sizeof(datagram));
+    CU_ASSERT_TRUE_FATAL(n > 0);
+    f.wt[1].binding->dgram_cbs.dgram_read_notify(&f.wt[1], datagram,
+        n, f.session[1], 0);
+    CU_ASSERT_EQUAL(f.session[1]->wt_callback_depth, 0);
+    CU_ASSERT_FALSE(f.session[1]->closed);
     /* A queued WT capsule delays CLOSE without losing its error code. */
     f.session[0]->wt_close_pending = 1;
     f.session[0]->wt_close_error = XQC_MOQT_UNAUTHORIZED;
@@ -158,6 +172,7 @@ xqc_test_moqt_webtransport(void)
     xqc_wt_session_close_streams(&f.wt[0]);
     CU_ASSERT_PTR_NULL(f.wt[0].binding);
     CU_ASSERT_PTR_NULL(f.session[0]->wt_session);
+    CU_ASSERT_EQUAL(xqc_moqt_transport_mss(f.session[0]), 0);
     CU_ASSERT(f.session[0]->closed && !f.session[1]->closed);
     CU_ASSERT_EQUAL(f.error, XQC_MOQT_UNAUTHORIZED);
     CU_ASSERT_EQUAL(xqc_conn_get_errno(f.conn), 0);
@@ -203,6 +218,23 @@ xqc_test_moqt_webtransport_errors(void)
     CU_ASSERT_PTR_NOT_NULL_FATAL(moqt_wt_create(&f, 0));
     CU_ASSERT_PTR_NULL(xqc_moqt_session_create_webtransport(&f.wt[0], &f.config,
         &moqt_wt_callbacks, &f));
+    /* Destroying a binding from a callback must detach it even with queued I/O. */
+    xqc_h3_stream_t connect = {.flags = XQC_HTTP3_STREAM_FLAG_FIN_SENT};
+    xqc_h3_request_t request = {.h3_stream = &connect};
+    f.wt[0].request = &request;
+    f.wt[0].send_len = 1;
+    f.session[0]->wt_callback_depth = 1;
+    xqc_moqt_session_close(f.session[0], UINT64_MAX);
+    CU_ASSERT_EQUAL(f.error, XQC_MOQT_INTERNAL_ERROR);
+    CU_ASSERT_PTR_NULL(xqc_moqt_stream_allocate(f.session[0], NULL));
+    xqc_wt_stream_base_t late = {.session = &f.wt[0]};
+    CU_ASSERT_EQUAL(f.wt[0].binding->stream_cbs.wt_unistream_create_notify(
+        (void *)&late, &f.wt[0], NULL), -XQC_ESTATE);
+    xqc_moqt_session_destroy(f.session[0]);
+    f.session[0] = NULL;
+    CU_ASSERT_TRUE(f.wt[0].closed);
+    CU_ASSERT_PTR_NULL(f.wt[0].binding);
+    CU_ASSERT_PTR_NULL(f.wt[0].binding_data);
     moqt_wt_destroy(&f);
 }
 
@@ -245,7 +277,7 @@ xqc_test_moqt_webtransport_compat_errors(void)
         f.wt[0].open = variant != 1;
         f.wt[0].application_protocol = variant == 2 ? NULL
             : variant == 3 ? (char *)"moqt-18" : (char *)"moqt-22";
-        xqc_wt_session_binding_t binding = {0};
+        xqc_wt_session_binding_t binding = {.closed = NULL};
         if (variant == 6) {
             f.wt[0].binding = &binding;
         }
@@ -544,8 +576,33 @@ xqc_test_moqt_webtransport_streams(void)
     CU_ASSERT_EQUAL(f.reset_error, 0);
     CU_ASSERT_PTR_EQUAL(raw[2].user_data, &h3[2]);
     CU_ASSERT(!f.session[0]->closed && !f.session[1]->closed);
+    /* Keep both control slots available when a further bidi is refused. */
+    f.session[0]->config.max_streams = f.session[0]->stream_count + 2;
+    xqc_wt_stream_base_t excess = wt[2];
+    excess.user_data = NULL;
+    CU_ASSERT_EQUAL(xqc_wt_stream_notify_create(&excess), -XQC_ELIMIT);
+    CU_ASSERT_PTR_NULL(excess.user_data);
+    CU_ASSERT(excess.send_reset && excess.recv_stopped);
+    CU_ASSERT_EQUAL(f.reset_error,
+                    UINT64_C(0x52e4a40fa8db) + XQC_MOQT_RESET_EXCESSIVE_LOAD);
+    CU_ASSERT_EQUAL(f.session[0]->stream_count, 1);
+    xqc_moqt_transport_reset(wt[2].user_data, XQC_MOQT_RESET_CANCELLED);
+    CU_ASSERT_TRUE(wt[2].send_reset && wt[2].recv_stopped);
+    CU_ASSERT(!f.session[0]->closed && !f.session[1]->closed);
+    f.session[0]->config.max_streams = f.config.max_streams;
+    f.reset_error = 0;
     moqt_wt_stream(&f, &wt[0], &h3[0], &raw[0], XQC_FALSE);
     wt[0].io = &io;
+    f.session[0]->config.max_streams = f.session[0]->stream_count;
+    CU_ASSERT_PTR_NULL(xqc_moqt_stream_allocate(f.session[0], &raw[0]));
+    excess = wt[0];
+    excess.user_data = NULL;
+    CU_ASSERT_EQUAL(xqc_wt_stream_notify_create(&excess), -XQC_ELIMIT);
+    CU_ASSERT(excess.send_reset && !excess.recv_stopped);
+    CU_ASSERT_PTR_NULL(excess.user_data);
+    CU_ASSERT_EQUAL(f.session[0]->stream_count, 2);
+    CU_ASSERT_FALSE(f.session[0]->closed);
+    f.session[0]->config.max_streams = f.config.max_streams;
     wt[0].prefix_len = 2;
     memcpy(wt[0].prefix, "WT", 2);
     const char payload[] = "abc";
@@ -564,6 +621,9 @@ xqc_test_moqt_webtransport_streams(void)
     CU_ASSERT_EQUAL(xqc_moqt_transport_offset(wt[0].user_data), 3);
     CU_ASSERT_PTR_EQUAL(raw[0].user_data, &h3[0]);
     xqc_moqt_stream_t *sent = wt[0].user_data;
+    sent->wt_stream = NULL;
+    CU_ASSERT_EQUAL(xqc_moqt_transport_send(sent, payload, 3, 0), -XQC_ESTATE);
+    sent->wt_stream = &wt[0];
     sent->kind = XQC_MOQT_STREAM_SUBGROUP;
     sent->state.data.prefix_length = 3;
     f.conn->conn_flag |= XQC_CONN_FLAG_TLS_HSK_COMPLETED;
@@ -590,11 +650,25 @@ xqc_test_moqt_webtransport_streams(void)
         CU_ASSERT_EQUAL(f.ready, i == len - 1);
     }
     CU_ASSERT_EQUAL(f.setups, 1);
+    wt[1].io = &io;
+    f.session[0]->config.max_streams = f.session[0]->stream_count;
+    excess = wt[1];
+    excess.user_data = NULL;
+    CU_ASSERT_EQUAL(xqc_wt_stream_notify_create(&excess), -XQC_ELIMIT);
+    CU_ASSERT_TRUE(excess.recv_stopped);
+    CU_ASSERT_EQUAL(f.wt[0].binding->stream_cbs.wt_unistream_read_notify(
+        (void *)&excess, &f.wt[0], wire, len, NULL), XQC_OK);
+    CU_ASSERT_EQUAL(f.wt[0].binding->stream_cbs.wt_unistream_closing_notify(
+        (void *)&excess, &f.wt[0], NULL), XQC_OK);
+    f.session[0]->config.max_streams = f.config.max_streams;
     /* An unfinished raw stream disappears when its transport is destroyed. */
     CU_ASSERT_EQUAL(f.wt[0].binding->stream_cbs.wt_unistream_close_notify(
         (void *)&wt[1], &f.wt[0], NULL), XQC_OK);
     CU_ASSERT(f.session[0]->closed && !f.session[1]->closed);
     CU_ASSERT_PTR_NULL(f.session[0]->wt_session);
+    f.wt[0].closed = XQC_TRUE;
+    CU_ASSERT_EQUAL(xqc_wt_stream_notify_read(&wt[1], wire, 1, 1), 1);
+    CU_ASSERT_TRUE(wt[1].recv_fin);
     moqt_wt_destroy(&f);
 }
 

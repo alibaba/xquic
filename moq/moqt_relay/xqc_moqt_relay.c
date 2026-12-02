@@ -938,7 +938,7 @@ xqc_moqt_relay_pause_sources(xqc_moqt_relay_t *r)
         uint8_t group[XQC_MOQT_VI64_MAX_LEN];
         if (new_group) {
             size_t len = xqc_moqt_vi64_write(group, group + sizeof(group),
-                                             up->group_pending);
+                                        up->group_pending);
             m.parameters[m.parameter_count++] = (xqc_moq_message_parameter_t){
                 XQC_MOQT_PARAM_NEW_GROUP_REQUEST, len, group};
             if (xqc_moqt_relay_forward_message(up->peer, &m) != XQC_OK) {

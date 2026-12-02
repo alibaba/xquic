@@ -1596,7 +1596,7 @@ xqc_test_wt_draft07_protocol_compat(void)
         }
         const char *protocols[] = {"moqt-22"};
         int error;
-        CU_ASSERT_PTR_NULL(xqc_wt_client_open_session_with_protocols(h3,
+        CU_ASSERT_PTR_NULL(xqc_wt_client_open_session_with_headers(h3,
             "localhost", "/moqt", NULL, protocols, 1, &error));
         xqc_wt_session_t *session =
             xqc_wt_client_open_session_with_protocols_compat(h3, "localhost",
@@ -1604,9 +1604,13 @@ xqc_test_wt_draft07_protocol_compat(void)
         CU_ASSERT_PTR_NOT_NULL_FATAL(session);
         CU_ASSERT(session->draft07_protocols);
         CU_ASSERT_EQUAL(error, XQC_OK);
+        CU_ASSERT_EQUAL(session->request->header_sent, 0);
         if (pending) {
-            CU_ASSERT_EQUAL(session->request->header_sent, 0);
             version_peer_settings(conn, XQC_TRUE, XQC_FALSE);
+        } else {
+            xqc_stream_t *stream = session->h3_stream->stream;
+            CU_ASSERT_EQUAL(stream->stream_if->stream_write_notify(
+                stream, session->h3_stream), XQC_OK);
         }
         CU_ASSERT(session->request->header_sent > 0);
         CU_ASSERT_EQUAL(conn->negotiated_version,

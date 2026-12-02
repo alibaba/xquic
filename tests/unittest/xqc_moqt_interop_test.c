@@ -208,7 +208,7 @@ xqc_test_moqt_interop_fixture_errors(void)
 void
 xqc_test_moqt_interop_validator(void)
 {
-    xqc_interop_validator_t validator = {0};
+    xqc_interop_validator_t validator = {.origin = 0};
     xqc_interop_fixture_case("data-subgroup-basic", &validator.fixture);
     char bytes[64];
     memset(bytes, 't', sizeof(bytes));
@@ -267,7 +267,7 @@ xqc_test_moqt_interop_validator(void)
 void
 xqc_test_moqt_interop_fragmentation(void)
 {
-    xqc_interop_validator_t validator = {0};
+    xqc_interop_validator_t validator = {.origin = 0};
     CU_ASSERT_EQUAL(xqc_interop_fixture_case(
         "moq-test-object-fragmentation", &validator.fixture), 0);
     unsigned char bytes[96];
@@ -288,7 +288,7 @@ xqc_test_moqt_interop_fragmentation(void)
 void
 xqc_test_moqt_interop_fragmentation_errors(void)
 {
-    xqc_interop_validator_t validator = {0};
+    xqc_interop_validator_t validator = {.origin = 0};
     xqc_interop_fixture_case("moq-test-object-fragmentation",
                              &validator.fixture);
     unsigned char bytes[96];
@@ -304,7 +304,7 @@ xqc_test_moqt_interop_fragmentation_errors(void)
     xqc_interop_validator_object(&validator, &object);
     CU_ASSERT_FALSE(xqc_interop_validator_complete(&validator, 0));
 
-    validator = (xqc_interop_validator_t){0};
+    validator = (xqc_interop_validator_t){.origin = 0};
     xqc_interop_fixture_case("moq-test-object-fragmentation",
                              &validator.fixture);
     object = (xqc_moqt_object_t){.priority = 200, .payload_length = 96,
@@ -317,7 +317,7 @@ xqc_test_moqt_interop_fragmentation_errors(void)
 void
 xqc_test_moqt_interop_large_id(void)
 {
-    xqc_interop_validator_t validator = {0};
+    xqc_interop_validator_t validator = {.origin = 0};
     CU_ASSERT_EQUAL(xqc_interop_fixture_case(
         "moq-test-object-large-id", &validator.fixture), 0);
     const char *tuple[] = {"moq-test-00", "0", "1099511627776",
@@ -354,7 +354,7 @@ xqc_test_moqt_interop_large_id(void)
 void
 xqc_test_moqt_interop_large_id_errors(void)
 {
-    xqc_interop_validator_t validator = {0};
+    xqc_interop_validator_t validator = {.origin = 0};
     xqc_interop_fixture_case("moq-test-object-large-id", &validator.fixture);
     xqc_moqt_object_t object = {.group_id = validator.fixture.first_group,
         .object_id = validator.fixture.first_object - 1, .priority = 200};
@@ -366,7 +366,7 @@ xqc_test_moqt_interop_large_id_errors(void)
 void
 xqc_test_moqt_interop_validator_errors(void)
 {
-    xqc_interop_validator_t validator = {0};
+    xqc_interop_validator_t validator = {.origin = 0};
     xqc_interop_fixture_case("data-subgroup-basic", &validator.fixture);
     CU_ASSERT_FALSE(xqc_interop_validator_complete(&validator, 0));
     xqc_moqt_location_t start = {0, 0}, end = {2, 4};
@@ -405,7 +405,7 @@ xqc_test_moqt_interop_properties(void)
     xqc_interop_validator_object(&validator, &object);
     CU_ASSERT_FALSE(validator.failed);
     CU_ASSERT_EQUAL(validator.objects, 1);
-    validator = (xqc_interop_validator_t){0};
+    validator = (xqc_interop_validator_t){.origin = 0};
     xqc_interop_fixture_case("moq-test-extensions", &validator.fixture);
     unsigned char fixed[] = {2, 1, 3, 1, 'x'};
     object.properties = (struct iovec){fixed, sizeof(fixed)};
@@ -419,7 +419,7 @@ xqc_test_moqt_interop_properties(void)
     unsigned char variable[] = {5, 1, 'x'};
     unsigned char variable_random[] = {5, 3, 'a', 'b', 'c'};
     for (unsigned i = 0; i < 2; i++) {
-        validator = (xqc_interop_validator_t){0};
+        validator = (xqc_interop_validator_t){.origin = 0};
         CU_ASSERT_EQUAL(xqc_interop_fixture_case(cases[i],
                                                  &validator.fixture), 0);
         object.properties = i == 0

@@ -31,6 +31,7 @@
 
 
 #include "common.h"
+#include "xqc_demo_event.h"
 #include "xqc_hq.h"
 #ifdef XQC_ENABLE_MOQT_DEMO
 #include "xqc_moqt_demo.h"
@@ -283,14 +284,11 @@ xqc_demo_svr_wt_schedule(void *user_data)
  ******************************************************************************/
 
 void
-xqc_demo_svr_set_event_timer(xqc_msec_t wake_after, void *eng_user_data)
+xqc_demo_svr_set_event_timer(xqc_usec_t wake_after, void *eng_user_data)
 {
     xqc_demo_svr_ctx_t *ctx = (xqc_demo_svr_ctx_t *)eng_user_data;
 
-    struct timeval tv;
-    tv.tv_sec = wake_after / 1000000;
-    tv.tv_usec = wake_after % 1000000;
-    event_add(ctx->ev_engine, &tv);
+    xqc_demo_arm_timer(ctx->ev_engine, wake_after);
 }
 
 

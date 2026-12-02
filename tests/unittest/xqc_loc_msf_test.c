@@ -4,9 +4,11 @@
 
 #include <CUnit/CUnit.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <moq/xqc_loc.h>
 #include <moq/xqc_msf.h>
 #include "xqc_loc_msf_test.h"
+#include "moq/cjson/cJSON.h"
 #include "moq/moqt/xqc_moqt_codec.h"
 #include "src/common/xqc_str.h"
 
@@ -100,6 +102,9 @@ xqc_test_loc_errors(void)
     metadata.present = XQC_LOC_VIDEO_CONFIG;
     metadata.video_config.iov_len = 1;
     CU_ASSERT_EQUAL(xqc_loc_encode(&metadata, out, sizeof(out)), -XQC_EPARAM);
+    uint8_t config[XQC_LOC_MAX_BYTES] = {0};
+    metadata.video_config = (struct iovec){config, sizeof(config)};
+    CU_ASSERT_EQUAL(xqc_loc_encode(&metadata, NULL, 0), -XQC_ELIMIT);
 }
 
 /* MSF-01 sections 5/5.1/5.2: independent, case-sensitive catalog schema. */
@@ -161,7 +166,7 @@ xqc_test_msf_catalog(void)
         "\"DELTA\":[],\"tracks\":[{\"name\":\"v\",\"packaging\":\"loc\","
         "\"isLive\":true,\"EncryptionScheme\":\"custom\"}]}"), XQC_OK);
 
-    xqc_msf_track_t maximum[XQC_MSF_MAX_TRACKS] = {0};
+    xqc_msf_track_t maximum[XQC_MSF_MAX_TRACKS] = {{0}};
     char names[XQC_MSF_MAX_TRACKS][8];
     uint8_t large[8192];
     for (size_t i = 0; i < XQC_MSF_MAX_TRACKS; i++) {
@@ -191,10 +196,75 @@ xqc_msf_test_parse(const char *json)
     return ret;
 }
 
+static size_t xqc_msf_alloc_count;
+static size_t xqc_msf_fail_at;
+static size_t xqc_msf_live_allocations;
+
+static void *
+xqc_msf_test_malloc(size_t size)
+{
+    if (++xqc_msf_alloc_count == xqc_msf_fail_at) {
+        return NULL;
+    }
+    void *ptr = malloc(size);
+    if (ptr != NULL) {
+        xqc_msf_live_allocations++;
+    }
+    return ptr;
+}
+
+static void
+xqc_msf_test_free(void *ptr)
+{
+    if (ptr != NULL) {
+        xqc_msf_live_allocations--;
+        free(ptr);
+    }
+}
+
+static void
+xqc_msf_test_catalog_allocations(void)
+{
+    const char *name = "\xc2\xa2\xe6\xb5\x81\xf0\x9f\x8e\xb5";
+    xqc_msf_track_t track = {.name = name, .samplerate = 48000};
+    uint8_t wire[256];
+    cJSON_Hooks hooks = {xqc_msf_test_malloc, xqc_msf_test_free};
+    xqc_msf_alloc_count = xqc_msf_fail_at = 0;
+    cJSON_InitHooks(&hooks);
+    xqc_int_t len = xqc_msf_catalog_encode(NULL, &track, 1, wire, sizeof(wire));
+    size_t count = xqc_msf_alloc_count;
+    CU_ASSERT_EQUAL(xqc_msf_live_allocations, 0);
+    for (size_t i = 1; i <= count; i++) {
+        xqc_msf_fail_at = i;
+        xqc_msf_alloc_count = 0;
+        CU_ASSERT_EQUAL(xqc_msf_catalog_encode(NULL, &track, 1, NULL, 0),
+                        -XQC_EMALLOC);
+        CU_ASSERT_EQUAL(xqc_msf_live_allocations, 0);
+    }
+    cJSON_InitHooks(NULL);
+    CU_ASSERT_TRUE_FATAL(len > 0);
+    xqc_msf_catalog_t *catalog = NULL;
+    CU_ASSERT_EQUAL_FATAL(xqc_msf_catalog_decode(wire, len, NULL, &catalog),
+                          XQC_OK);
+    CU_ASSERT_EQUAL(xqc_msf_catalog_track(catalog, 0, &track), XQC_OK);
+    CU_ASSERT_STRING_EQUAL(track.name, name);
+    xqc_msf_catalog_destroy(catalog);
+}
+
 void
 xqc_test_msf_errors(void)
 {
+    xqc_msf_test_catalog_allocations();
     const char *invalid[] = {
+        "}", "\"unfinished\\", "\"line\nbreak\"", "\x01", "-", "1x",
+        "\xed\xa0\x80", "\xf4\x90\x80\x80", "\xe0\x80\x80",
+        "\xe6\xb5", "\xe6\x41\x81", "{\"a\" 1}",
+        "{\"msfVersion\":\"draft-01\",\"tracks\":[1]}",
+        "{\"msfVersion\":\"draft-01\",\"tracks\":[{\"isLive\":true,"
+        "\"packaging\":\"loc\"}]}",
+        "{\"msfVersion\":\"draft-01\",\"generatedAt\":-1,\"tracks\":[]}",
+        "{\"msfVersion\":\"draft-01\",\"isComplete\":true,\"tracks\":["
+        "{\"name\":\"v\",\"isLive\":true,\"packaging\":\"loc\"}]}",
         "{}", "[]", "{\"msfVersion\":1,\"tracks\":[]}",
         "{\"msfVersion\":\"draft-01\",\"tracks\":{}}",
         "{\"msfVersion\":\"draft-01\",\"tracks\":[],\"tracks\":[]}",
@@ -243,6 +313,12 @@ xqc_test_msf_errors(void)
         CU_ASSERT_EQUAL(xqc_msf_test_parse(json), -XQC_EPROTO);
     }
     const char *valid = "{\"msfVersion\":\"draft-01\",\"tracks\":[]}";
+    CU_ASSERT_EQUAL(xqc_msf_test_parse("{\"msfVersion\":\"draft-01\","
+        "\"custom\":-1.25e+3,\"tracks\":[]}"), XQC_OK);
+    xqc_msf_catalog_t *embedded = NULL;
+    CU_ASSERT_EQUAL(xqc_msf_catalog_decode((const uint8_t *)valid,
+        strlen(valid) + 1, NULL, &embedded), -XQC_EILLEGAL_FRAME);
+    CU_ASSERT_PTR_NULL(embedded);
     for (size_t n = 1; n < strlen(valid); n++) {
         xqc_msf_catalog_t *catalog = NULL;
         CU_ASSERT_EQUAL(xqc_msf_catalog_decode((const uint8_t *)valid, n,
@@ -284,11 +360,25 @@ xqc_test_msf_errors(void)
     xqc_memset(oversized, 'x', sizeof(oversized) - 1);
     oversized[sizeof(oversized) - 1] = '\0';
     tracks[0].name = oversized;
+    CU_ASSERT_EQUAL(xqc_msf_catalog_encode(NULL, NULL, 1, NULL, 0),
+                    -XQC_EPARAM);
+    char document[sizeof(oversized) + 20];
+    snprintf(document, sizeof(document), "{\"unknown\":\"%s\"}", oversized);
+    CU_ASSERT_EQUAL(xqc_msf_test_parse(document), -XQC_ELIMIT);
+    char nodes[8200] = {'['};
+    size_t pos = 1;
+    for (size_t i = 0; i < 4096; i++) {
+        nodes[pos++] = '0';
+        nodes[pos++] = ',';
+    }
+    nodes[pos - 1] = ']';
+    nodes[pos] = '\0';
+    CU_ASSERT_EQUAL(xqc_msf_test_parse(nodes), -XQC_ELIMIT);
     CU_ASSERT_EQUAL(xqc_msf_catalog_encode(NULL, tracks, 1, NULL, 0),
                     -XQC_EPARAM);
 
     uint8_t excess[4096];
-    size_t pos = (size_t)snprintf((char *)excess, sizeof(excess),
+    pos = (size_t)snprintf((char *)excess, sizeof(excess),
         "{\"msfVersion\":\"draft-01\",\"tracks\":[");
     for (size_t i = 0; i <= XQC_MSF_MAX_TRACKS; i++) {
         pos += (size_t)snprintf((char *)excess + pos, sizeof(excess) - pos,

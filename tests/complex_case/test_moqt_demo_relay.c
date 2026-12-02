@@ -78,10 +78,6 @@ struct fixture_s {
 };
 
 static int trust(SSL *ssl, fixture_t *f);
-static ssize_t write_packet(const unsigned char *bytes, size_t size,
-    const struct sockaddr *peer, socklen_t length, void *data);
-static ssize_t write_packet_ex(uint64_t path, const unsigned char *bytes,
-    size_t size, const struct sockaddr *peer, socklen_t length, void *data);
 static int verify(const unsigned char **certs, const size_t *sizes,
     size_t count, void *data);
 static uint64_t setup(xqc_moqt_session_t *session,
@@ -136,29 +132,6 @@ trust(SSL *ssl, fixture_t *f)
         && SSL_set1_verify_cert_store(ssl, store) == 1;
     X509_STORE_free(store);
     return ok;
-}
-
-static ssize_t
-write_packet(const unsigned char *bytes, size_t size,
-    const struct sockaddr *peer, socklen_t length, void *data)
-{
-    struct sockaddr_storage address;
-    if (!peer || length > sizeof(address)) {
-        return XQC_SOCKET_ERROR;
-    }
-    memcpy(&address, peer, length);
-#ifdef __APPLE__
-    ((struct sockaddr *)&address)->sa_len = length;
-#endif
-    return xqc_complex_case_write_socket(bytes, size,
-        (struct sockaddr *)&address, length, data);
-}
-
-static ssize_t
-write_packet_ex(uint64_t path, const unsigned char *bytes, size_t size,
-    const struct sockaddr *peer, socklen_t length, void *data)
-{
-    return write_packet(bytes, size, peer, length, data);
 }
 
 static int
@@ -580,8 +553,6 @@ initialize(fixture_t *f)
     xqc_transport_callbacks_t transport;
     xqc_complex_case_init_engine_callbacks(&engine);
     xqc_complex_case_init_transport_callbacks(&transport);
-    transport.write_socket = write_packet;
-    transport.write_socket_ex = write_packet_ex;
     transport.cert_verify_cb = verify;
     f->base.engine = xqc_engine_create(XQC_ENGINE_CLIENT, &config, &ssl,
         &engine, &transport, f);

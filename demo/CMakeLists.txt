@@ -56,7 +56,6 @@ add_executable(demo_client ${DEMO_CLIENT_SOURCES})
 if(XQC_ENABLE_MOQ AND XQC_ENABLE_WEBTRANSPORT AND UNIX)
     target_compile_definitions(demo_server PRIVATE XQC_ENABLE_MOQT_DEMO=1)
 endif()
-
 target_link_libraries(demo_server ${APP_DEPEND_LIBS})
 target_link_libraries(demo_client ${APP_DEPEND_LIBS})
 

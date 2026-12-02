@@ -200,8 +200,8 @@ static xqc_int_t xqc_interop_h3_created(xqc_h3_conn_t *h3,
     const xqc_cid_t *cid, void *data);
 static xqc_int_t xqc_interop_h3_closed(xqc_h3_conn_t *h3,
     const xqc_cid_t *cid, void *data);
-static int xqc_interop_wt_accept(xqc_http_headers_t *headers,
-    xqc_http_headers_t *response, void *data);
+static int xqc_interop_wt_accept(xqc_wt_session_t *wt,
+    xqc_http_headers_t *headers, xqc_http_headers_t *response, void *data);
 static int xqc_interop_wt_ready(xqc_wt_session_t *wt,
     xqc_http_headers_t *headers, const xqc_cid_t *cid, void *data);
 static int xqc_interop_wt_closed(xqc_wt_session_t *wt,
@@ -340,7 +340,7 @@ xqc_interop_message(xqc_moqt_request_t *r, const xqc_moqt_message_t *m,
                     const uint8_t *end = v + m->parameters[i].length;
                     int n = xqc_moqt_vi64_read(v, end, &p->largest.group_id);
                     if (n < 0 || xqc_moqt_vi64_read(v + n, end,
-                                                    &p->largest.object_id) < 0)
+                                                &p->largest.object_id) < 0)
                     {
                         p->error = 1;
                     } else {
@@ -453,10 +453,9 @@ xqc_interop_message(xqc_moqt_request_t *r, const xqc_moqt_message_t *m,
                     + (p->available - 1) / width;
                 uint64_t o = p->fixture.first_object
                     + (p->available - 1) % width;
-                int n = xqc_moqt_vi64_write(largest, largest + sizeof(largest),
-                                            g);
-                n += xqc_moqt_vi64_write(largest + n, largest + sizeof(largest),
-                                         o);
+                int n = xqc_moqt_vi64_write(largest, largest + sizeof(largest), g);
+                n += xqc_moqt_vi64_write(largest + n,
+                                      largest + sizeof(largest), o);
                 reply.parameters[reply.parameter_count++] =
                     (xqc_moq_message_parameter_t){XQC_MOQT_PARAM_LARGEST_OBJECT,
                                                   n, largest};
@@ -621,7 +620,7 @@ xqc_interop_session_create(xqc_interop_peer_t *p, xqc_connection_t *conn)
         p->session = xqc_moqt_relay_peer_session(p->relay_peer);
         return p->session ? XQC_OK : XQC_ERROR;
     }
-    xqc_moqt_kv_t opts[2] = {0};
+    xqc_moqt_kv_t opts[2] = {{0}};
     if (!p->app->server && !p->app->webtransport) {
         opts[0].type = XQC_MOQT_OPT_PATH;
         opts[0].value.bytes = (struct iovec){p->app->path,
@@ -722,7 +721,7 @@ xqc_interop_h3_closed(xqc_h3_conn_t *h3, const xqc_cid_t *cid, void *data)
 }
 
 static int
-xqc_interop_wt_accept(xqc_http_headers_t *headers,
+xqc_interop_wt_accept(xqc_wt_session_t *wt, xqc_http_headers_t *headers,
     xqc_http_headers_t *response, void *data)
 {
     xqc_interop_peer_t *p = data;
@@ -1430,7 +1429,7 @@ xqc_interop_request(xqc_interop_peer_t *p, uint64_t type,
     xqc_moqt_message_t m = {.type = type, .track_namespace = *ns};
     unsigned char timeout[9], zero = 0, order = 1;
     int timeout_len = xqc_moqt_vi64_write(timeout, timeout + sizeof(timeout),
-                                          rendezvous == 1 ? 5000 : 500);
+                                     rendezvous == 1 ? 5000 : 500);
     if (track) {
         m.track_name = (struct iovec){(void *)track, strlen(track)};
     }

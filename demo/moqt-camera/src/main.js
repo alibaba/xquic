@@ -1,15 +1,15 @@
-import { MOQTransport, Logger, LogLevel } from '@moq-web/core';
+import { DEFAULT_DRAFT, MOQTransport, Logger, LogLevel } from '@moq-web/core';
 import { MOQTSession } from '@moq-web/session';
 import { packFrame, unpackFrame } from './packet.mjs';
 
 Logger.setLevel(LogLevel.WARN);
 const $ = id => document.getElementById(id);
 const WIDTH = 640, HEIGHT = 360, FPS = 15;
+const CODEC = 'vp8';
 let stream, transport, session, encoder, decoder, captureTimer, paintTimer;
 let subscriberTransport, subscriber, subscriberClose, subscriptionId;
 let receiveQueue = Promise.resolve(), paused = false, changing = false;
-const pendingEcho = new Map();
-let sendQueue = Promise.resolve(), closePromise, pending = 0;
+let run, sendQueue = Promise.resolve(), closePromise;
 let active = false, closing = false, busy = false;
 let forwarding = true;
 let alias, namespace, group, objectId, captureCount = 0, stats;
@@ -21,7 +21,7 @@ const decodeContext = $('decoded').getContext('2d');
 
 function resetStats() {
     stats = { runId: Date.now().toString(36), startedAt: null, stoppedAt: null,
-        state: 'idle', source: $('source').value, codec: 'vp8', draft: 'draft-22',
+        state: 'idle', source: $('source').value, codec: CODEC, draft: DEFAULT_DRAFT,
         width: WIDTH, height: HEIGHT, fps: FPS, encoded: 0, decoded: 0,
         sent: 0, bytes: 0, dropped: 0, errors: [], closeCode: null,
         subscriberCloseCode: null, received: 0, receivedBytes: 0,
@@ -31,13 +31,13 @@ function resetStats() {
     group = Date.now();
     objectId = 0;
     captureCount = 0;
-    pending = 0;
+    run = { pending: 0, echoes: new Map() };
     sendQueue = Promise.resolve();
     receiveQueue = Promise.resolve();
-    pendingEcho.clear();
     paused = changing = false;
     forwarding = true;
     $('log').textContent = '';
+    $('track').textContent = `${WIDTH} × ${HEIGHT} · ${FPS} fps · ${CODEC.toUpperCase()} · No audio`;
     const labels = { tls: 'WebTransport / certificate: awaiting connection',
         setup: 'MoQT SETUP: pending', publish: 'PUBLISH / REQUEST_OK: pending',
         subscribe: 'SUBSCRIBE / playback: pending', close: 'Normal close: pending' };
@@ -68,8 +68,9 @@ function step(name, message, ok = true) {
 function state(name, label) {
     stats.state = name;
     $('state').textContent = label;
-    $('state').className = 'pill ' +
-        (name === 'failed' ? 'error' : ['publishing', 'stopped'].includes(name) ? 'ok' : '');
+    $('state').className = 'pill';
+    if (name === 'failed') $('state').classList.add('error');
+    if (name === 'publishing' || name === 'stopped') $('state').classList.add('ok');
 }
 
 function controls() {
@@ -127,9 +128,17 @@ function failure(error) {
     if (active && !closing) void stop();
 }
 
+function forCurrentRun(callback) {
+    const owner = run;
+    return (...args) => {
+        if (owner === run) return callback(...args);
+    };
+}
+
 async function start() {
     if (busy || active || closing) return;
     resetStats();
+    const owner = run;
     busy = true;
     controls();
     try {
@@ -150,59 +159,65 @@ async function start() {
         $('device').textContent = track.label || 'Video source ready';
         $('preview').srcObject = stream;
         await $('preview').play();
-        const config = { codec: 'vp8', width: WIDTH, height: HEIGHT,
+        const config = { codec: CODEC, width: WIDTH, height: HEIGHT,
             bitrate: 400000, framerate: FPS, latencyMode: 'realtime' };
         if (!(await VideoEncoder.isConfigSupported(config)).supported) {
             throw new Error('This Chrome does not support VP8 encoding');
         }
         state('connecting', 'Connecting to Relay');
-        transport = new MOQTransport({ draft: 'draft-22', connectionTimeout: 8000 });
+        transport = new MOQTransport({ draft: DEFAULT_DRAFT, connectionTimeout: 8000 });
         closePromise = new Promise(resolve => transport.on('closed', info => {
+            resolve(info);
+            if (owner !== run) return;
             stats.closeCode = info.closeCode;
             log(`WebTransport closed: code=${info.closeCode} ${info.reason || ''}`);
-            resolve(info);
             if (active && !closing) failure(new Error('Relay closed the session unexpectedly'));
         }));
         await transport.connect(url.href);
         step('tls', 'WebTransport connected · Certificate validated by Chrome');
         session = new MOQTSession(transport);
-        session.on('error', e => { if (active && !closing) failure(e); });
-        session.on('forward-state-change', ({ forward }) => {
+        const sessionError = forCurrentRun(e => { if (active && !closing) failure(e); });
+        session.on('error', sessionError);
+        session.on('forward-state-change', forCurrentRun(({ forward }) => {
             forwarding = forward !== 0;
             if (forwarding) captureCount = 0;
-        });
+        }));
         await timeout(session.setup(), 8000, 'MoQT SETUP');
-        if (session.draft !== 'draft-22') throw new Error('MoQT draft version mismatch');
-        step('setup', 'MoQT draft-22 SETUP succeeded');
+        if (session.draft !== DEFAULT_DRAFT) throw new Error('MoQT draft version mismatch');
+        step('setup', `MoQT ${DEFAULT_DRAFT} SETUP succeeded`);
         alias = await timeout(session.publish(namespace, 'vp8', {
             deliveryMode: 'stream', priority: 128, skipForwardWait: true,
         }), 8000, 'PUBLISH');
         step('publish', `PUBLISH accepted · REQUEST_OK · alias=${alias}`);
         $('track').textContent = namespace.join('/') + '/vp8';
         decoder = new VideoDecoder({ output: frame => {
-            decodeContext.drawImage(frame, 0, 0, WIDTH, HEIGHT);
+            if (owner === run) {
+                decodeContext.drawImage(frame, 0, 0, WIDTH, HEIGHT);
+                stats.decoded++;
+            }
             frame.close();
-            stats.decoded++;
-        }, error: failure });
-        decoder.configure({ codec: 'vp8', codedWidth: WIDTH, codedHeight: HEIGHT });
-        subscriberTransport = new MOQTransport({ draft: 'draft-22',
+        }, error: forCurrentRun(failure) });
+        decoder.configure({ codec: CODEC, codedWidth: WIDTH, codedHeight: HEIGHT });
+        subscriberTransport = new MOQTransport({ draft: DEFAULT_DRAFT,
             connectionTimeout: 8000 });
         subscriberClose = new Promise(resolve =>
             subscriberTransport.on('closed', info => {
+                resolve(info);
+                if (owner !== run) return;
                 stats.subscriberCloseCode = info.closeCode;
                 log(`Subscriber closed: code=${info.closeCode}`);
-                resolve(info);
                 if (active && !closing) failure(new Error('Subscriber session closed unexpectedly'));
             }));
         await subscriberTransport.connect(url.href);
         subscriber = new MOQTSession(subscriberTransport);
-        subscriber.on('error', e => { if (active && !closing) failure(e); });
+        subscriber.on('error', sessionError);
         await timeout(subscriber.setup(), 8000, 'Subscriber SETUP');
         subscriptionId = await timeout(subscriber.subscribe(namespace, 'vp8',
-            {}, receiveFrame), 8000, 'SUBSCRIBE');
+            {}, forCurrentRun(receiveFrame)), 8000, 'SUBSCRIBE');
         stats.subscribe = { status: 'accepted', subscriptionId };
         step('subscribe', 'SUBSCRIBE_OK · Waiting for Relay video');
-        encoder = new VideoEncoder({ output: queueChunk, error: failure });
+        encoder = new VideoEncoder({ output: forCurrentRun(queueChunk),
+            error: forCurrentRun(failure) });
         encoder.configure(config);
         stats.startedAt = new Date().toISOString();
         const clockStart = performance.now();
@@ -212,7 +227,7 @@ async function start() {
             if (!active || closing || $('preview').readyState < 2) return;
             stats.captureTicks++;
             if (paused || !forwarding) return;
-            if (pending >= 8 || encoder.encodeQueueSize >= 2) {
+            if (owner.pending >= 8 || encoder.encodeQueueSize >= 2) {
                 stats.dropped++;
                 return;
             }
@@ -227,6 +242,7 @@ async function start() {
         log('Capture → Publisher → Relay → Independent subscriber → Player');
     } catch (error) {
         failure(error);
+        run = null;
         try { await subscriber?.close(); } catch {}
         try { await subscriberTransport?.close(); } catch {}
         try { await session?.close(); } catch {}
@@ -243,18 +259,27 @@ async function start() {
 }
 
 function queueChunk(chunk) {
+    const owner = run;
     const data = packFrame(chunk, WIDTH, HEIGHT);
     stats.encoded++;
     if (chunk.type === 'key') { group++; objectId = 0; }
     const metadata = { groupId: group, objectId: objectId++, type: 'video',
         isKeyframe: chunk.type === 'key', timestamp: chunk.timestamp };
-    pending++;
+    owner.pending++;
     sendQueue = sendQueue.then(async () => {
+        if (owner !== run) return;
         const hash = await digest(data);
+        if (owner !== run) return;
         const key = metadata.groupId + '/' + metadata.objectId;
-        if (pendingEcho.size >= 300) throw new Error('Relay echo backlog limit exceeded');
-        pendingEcho.set(key, { hash, at: performance.now() });
-        await session.sendObject(alias, data, metadata);
+        if (owner.echoes.size >= 300) throw new Error('Relay echo backlog limit exceeded');
+        owner.echoes.set(key, { hash, at: performance.now() });
+        try {
+            await session.sendObject(alias, data, metadata);
+        } catch (error) {
+            owner.echoes.delete(key);
+            throw error;
+        }
+        if (owner !== run) return;
         stats.sent++;
         stats.bytes += data.length;
         if (stats.objects.length < 600) stats.objects.push({
@@ -262,7 +287,7 @@ function queueChunk(chunk) {
             key: chunk.type === 'key', timestamp: chunk.timestamp,
             hash,
         });
-    }).catch(failure).finally(() => pending--);
+    }).catch(forCurrentRun(failure)).finally(() => owner.pending--);
 }
 
 async function digest(data) {
@@ -272,15 +297,18 @@ async function digest(data) {
 }
 
 function receiveFrame(bytes, groupId, objectId) {
+    const owner = run;
     const data = bytes.slice();
     receiveQueue = receiveQueue.then(async () => {
         const key = groupId + '/' + objectId;
-        const expected = pendingEcho.get(key);
+        if (owner !== run) return;
+        const expected = owner.echoes.get(key);
         const hash = await digest(data);
+        if (owner !== run) return;
         if (!expected || expected.hash !== hash) {
             throw new Error('Relay Object identity or SHA-256 mismatch');
         }
-        pendingEcho.delete(key);
+        owner.echoes.delete(key);
         stats.received++;
         stats.receivedBytes += data.length;
         stats.matched++;
@@ -290,16 +318,17 @@ function receiveFrame(bytes, groupId, objectId) {
             decoder.decode(new EncodedVideoChunk(frame));
         }
         if (stats.received === 1) step('subscribe', 'Playing video received from Relay');
-    }).catch(failure);
+    }).catch(forCurrentRun(failure));
 }
 
 async function drainEcho() {
+    const owner = run;
     const deadline = performance.now() + 6000;
-    while (pendingEcho.size) {
+    while (owner === run && owner.echoes.size) {
         if (performance.now() >= deadline) throw new Error('Waiting for Relay echo timed out');
         await new Promise(resolve => setTimeout(resolve, 20));
     }
-    await receiveQueue;
+    if (owner === run) await receiveQueue;
 }
 
 async function stop() {
@@ -308,10 +337,10 @@ async function stop() {
     releaseCapture();
     controls();
     try {
-        if (encoder?.state === 'configured') await encoder.flush();
+        if (encoder?.state === 'configured') await timeout(encoder.flush(), 6000, 'Encoder flush');
         await timeout(sendQueue, 6000, 'Send queue');
         await drainEcho();
-        if (decoder?.state === 'configured') await decoder.flush();
+        if (decoder?.state === 'configured') await timeout(decoder.flush(), 6000, 'Decoder flush');
         await timeout(subscriber.close(), 6000, 'Subscriber session close');
         const subInfo = await timeout(subscriberClose, 6000, 'Subscriber WT close');
         await timeout(session.close(), 6000, 'MoQT close');
@@ -324,11 +353,12 @@ async function stop() {
     } catch (error) {
         failure(error);
     } finally {
+        run = null;
         try { await subscriberTransport?.close(); } catch {}
         try { await transport?.close(); } catch {}
         if (encoder?.state === 'configured') encoder.close();
         if (decoder?.state === 'configured') decoder.close();
-        active = closing = false;
+        active = closing = changing = false;
         session = transport = encoder = decoder = undefined;
         subscriber = subscriberTransport = undefined;
         controls();
@@ -339,25 +369,34 @@ async function stop() {
 async function toggleSubscribe() {
     if (changing || closing || !active) return;
     changing = true;
+    const owner = run;
+    const reader = subscriber, player = decoder;
     controls();
     try {
         if (!paused) {
             paused = true;
-            await encoder.flush();
-            await sendQueue;
+            await timeout(encoder.flush(), 6000, 'Encoder flush');
+            if (owner !== run || closing) return;
+            await timeout(sendQueue, 6000, 'Send queue');
+            if (owner !== run || closing) return;
             await drainEcho();
-            await timeout(subscriber.unsubscribe(subscriptionId), 6000, 'Unsubscribe');
-            await decoder.flush();
-            decoder.reset();
-            decoder.configure({ codec: 'vp8', codedWidth: WIDTH, codedHeight: HEIGHT });
+            if (owner !== run || closing) return;
+            await timeout(reader.unsubscribe(subscriptionId), 6000, 'Unsubscribe');
+            if (owner !== run || closing) return;
+            await timeout(player.flush(), 6000, 'Decoder flush');
+            if (owner !== run || closing) return;
+            player.reset();
+            player.configure({ codec: CODEC, codedWidth: WIDTH, codedHeight: HEIGHT });
             stats.paused = true;
             $('subscribe').textContent = 'Resume subscription';
             $('subscribe-result').textContent =
                 'Subscription paused; capture preview continues and the player is frozen.';
             log('Unsubscribed; player paused');
         } else {
-            subscriptionId = await timeout(subscriber.subscribe(namespace, 'vp8',
-                {}, receiveFrame), 8000, 'Resume subscription');
+            const id = await timeout(subscriber.subscribe(namespace, 'vp8',
+                {}, forCurrentRun(receiveFrame)), 8000, 'Resume subscription');
+            if (owner !== run || closing) return;
+            subscriptionId = id;
             captureCount = 0;
             paused = false;
             stats.paused = false;
@@ -367,10 +406,15 @@ async function toggleSubscribe() {
             log('New SUBSCRIBE_OK; resuming Relay video');
         }
     } catch (error) {
+        if (owner !== run || closing) return;
+        paused = stats.paused;
+        $('subscribe-result').textContent = paused ? 'Resume failed.' : 'Pause failed.';
         failure(error);
     } finally {
-        changing = false;
-        controls();
+        if (owner === run) {
+            changing = false;
+            controls();
+        }
     }
 }
 
@@ -404,6 +448,8 @@ window.addEventListener('pagehide', () => {
     void subscriberTransport?.close();
 });
 window.cameraProbe = { snapshot: () => structuredClone(stats),
+    progress: () => ({ state: stats.state, decoded: stats.decoded,
+        paused: stats.paused, captureTicks: stats.captureTicks }),
     tracks: () => stream?.getTracks().map(t => ({ kind: t.kind, state: t.readyState })) || [] };
 resetStats();
 const query = new URLSearchParams(location.search);

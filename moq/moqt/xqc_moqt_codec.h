@@ -71,7 +71,10 @@ xqc_moqt_vi64_append(uint8_t **p, const uint8_t *end, uint64_t value)
 
 xqc_int_t xqc_moqt_is_initial_request(uint64_t type);
 xqc_int_t xqc_moqt_is_namespace_request(uint64_t type);
-/* Draft-22 3.6.2/9.20.18: apply St FORWARD, borrowing caller-owned storage. */
+/*
+ * Draft-22 3.6.2/9.20.18: both messages have validated parameters.
+ * The resulting FORWARD parameter borrows the caller's forward byte.
+ */
 xqc_int_t xqc_moqt_publish_forward(xqc_moqt_message_t *publish,
     const xqc_moqt_message_t *interest, uint8_t *forward);
 xqc_int_t xqc_moqt_fill_parameters_decode(

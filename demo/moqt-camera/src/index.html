@@ -10,11 +10,11 @@
   <h1>MOQ Relay Validation</h1>
   <p class="intro">Camera → MoQT publisher → Relay → Independent subscriber → Player.</p>
   <section class="controls">
-    <label class="url">Relay URL<input id="relay" type="url" placeholder="https://relay.example/moqt"></label>
+    <label class="url">Relay URL<input id="relay" type="url"></label>
     <label>Video source<select id="source"><option value="camera">Camera</option><option value="test">Animated test pattern</option></select></label>
     <button id="start">Start capture &amp; publish</button><button id="stop" disabled class="secondary">Stop</button>
   </section>
-  <div class="session"><span id="state" class="pill">Not connected</span><span id="track">640 × 360 · 15 fps · VP8 · No audio</span></div>
+  <div class="session"><span id="state" class="pill">Not connected</span><span id="track"></span></div>
   <section class="previews">
     <article><div class="caption"><h2>Capture preview</h2><span id="device">Waiting for a video source</span></div><div class="screen"><video id="preview" autoplay muted playsinline></video></div></article>
     <article><div class="caption"><h2>Relay subscriber player</h2><span>Decodes video Objects received from the Relay</span></div><div class="screen"><canvas id="decoded" width="640" height="360"></canvas></div></article>

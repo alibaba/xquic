@@ -757,21 +757,28 @@ xqc_moqt_relay_history_send(xqc_moqt_relay_fetch_t *f)
         xqc_moqt_location_t next = start;
         if (f->has_last) {
             next = f->last;
-            if (next.object_id != UINT64_MAX) {
+            /* Draft-22 §3.2: descending groups still respect both bounds. */
+            uint64_t last_id = desc && next.group_id == info->end.group_id
+                ? info->end.object_id : UINT64_MAX;
+            if (next.object_id != last_id) {
                 next.object_id++;
             } else {
                 next.group_id += desc ? -1 : 1;
-                next.object_id = 0;
+                next.object_id = next.group_id == info->start.group_id
+                    ? info->start.object_id : 0;
             }
         }
         /* Draft-22 §3.2.2: missing cache data is unknown. */
         if (next.group_id != at.group_id || next.object_id != at.object_id) {
             xqc_moqt_location_t gap = at;
-            if (gap.object_id) {
+            uint64_t first_id = gap.group_id == info->start.group_id
+                ? info->start.object_id : 0;
+            if (gap.object_id > first_id) {
                 gap.object_id--;
             } else {
                 gap.group_id += desc ? 1 : -1;
-                gap.object_id = UINT64_MAX;
+                gap.object_id = gap.group_id == info->end.group_id
+                    ? info->end.object_id : UINT64_MAX;
             }
             ret = xqc_moqt_relay_history_gap(f, gap);
             if (ret != XQC_OK) {

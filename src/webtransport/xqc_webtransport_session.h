@@ -47,6 +47,7 @@ struct xqc_webtransport_session_s {
     xqc_bool_t            close_notified;
     /* Server acceptance returned 1; final close notification is pending. */
     xqc_bool_t            upper_layer_exists;
+
     const xqc_wt_session_binding_t *binding;
     void                 *binding_data;
     xqc_bool_t            binding_closed;

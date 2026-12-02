@@ -38,14 +38,29 @@ moqt_demo_start()
 {
     case_test_stop_server
     local binary="$(case_test_build_dir "${ROOT_DIR}")/demo/demo_server"
+    local cert_dir="${CASE_TEST_WORK_DIR}/moqt-demo-certs"
+    mkdir -p "${cert_dir}" || return 1
     (umask 077; openssl req -newkey rsa:2048 -x509 -nodes -days 1 \
-        -keyout server.key -out server.crt -subj /CN=localhost \
-        -addext subjectAltName=DNS:localhost,IP:127.0.0.1) \
-        > demo-certificate.log 2>&1 || return 1
-    openssl x509 -in server.crt -outform DER -out server.der || return 1
-    XQC_MOQT_ALLOWED_ORIGIN=http://localhost:8080,https://example.test \
-        "${binary}" "${1:---moqt}" \
-        -p "${CASE_TEST_PORT:-8443}" > demo-server.log 2>&1 &
+        -keyout "${cert_dir}/server.key" -out "${cert_dir}/server.crt" \
+        -subj /CN=localhost \
+        -config /dev/stdin -extensions demo_cert <<'EOF'
+[req]
+distinguished_name = dn
+[dn]
+[demo_cert]
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always
+basicConstraints = critical,CA:TRUE
+subjectAltName = DNS:localhost,IP:127.0.0.1
+EOF
+    ) > demo-certificate.log 2>&1 || return 1
+    openssl x509 -in "${cert_dir}/server.crt" -outform DER -out server.der \
+        || return 1
+    (
+        cd "${cert_dir}" || exit 1
+        export XQC_MOQT_ALLOWED_ORIGIN=http://localhost:8080,https://example.test
+        exec "${binary}" "${1:---moqt}" -p "${CASE_TEST_PORT:-8443}"
+    ) > demo-server.log 2>&1 &
     CASE_TEST_SERVER_PID="$!"
     sleep 0.2
     kill -0 "${CASE_TEST_SERVER_PID}"

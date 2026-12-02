@@ -200,7 +200,8 @@ moqt_fetch_closed(xqc_moqt_fetch_t *fetch, const xqc_moqt_error_t *error,
 }
 
 static int
-wt_accept(xqc_http_headers_t *headers, xqc_http_headers_t *response, void *data)
+wt_accept(xqc_wt_session_t *wt, xqc_http_headers_t *headers,
+    xqc_http_headers_t *response, void *data)
 {
     const char *protocols[] = {"moqt-22"}, *selected = NULL;
     if (xqc_wt_select_application_protocol(headers, protocols, 1, &selected)
@@ -510,7 +511,7 @@ run_relay(unsigned bad)
         server.base.locallen, &client) != NULL);
     const char *protocols[] = {"moqt-22"};
     for (unsigned i = 0; i < 2; i++) {
-        CHECK(xqc_wt_client_open_session_with_protocols(client.h3,
+        CHECK(xqc_wt_client_open_session_with_headers(client.h3,
             "localhost", "/moqt", NULL, protocols, 1, &error) != NULL);
         CHECK(!wait_for(&client, &server, &client.channel[i].ready, 1));
     }
@@ -572,7 +573,7 @@ run(unsigned bad)
             ? xqc_wt_client_open_session_with_protocols_compat(client.h3,
                 "localhost", i ? "/moqt/b" : "/moqt/a", NULL,
                 protocols, 1, &error)
-            : xqc_wt_client_open_session_with_protocols(client.h3,
+            : xqc_wt_client_open_session_with_headers(client.h3,
                 "localhost", i ? "/moqt/b" : "/moqt/a", NULL,
                 protocols, 1, &error);
         CHECK(wt != NULL);

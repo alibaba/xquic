@@ -3316,6 +3316,8 @@ xqc_test_moqt_arrival_clock(void)
     return xqc_test_moqt_clock_value;
 }
 
+static void xqc_test_moqt_fetch_group_order(void);
+
 static void
 xqc_test_moqt_fetch_group_order(void)
 {
@@ -4111,11 +4113,11 @@ xqc_test_moqt_fill_lifecycle(void)
     moqt_fixture_t f;
     uint8_t empty[] = {1, 0};
     xqc_moqt_request_t *r = xqc_test_moqt_fill_request(
-        &f, 1, empty, sizeof(empty), 1,
-        XQC_MOQT_FILTER_NONE);
+        &f, 1, empty, sizeof(empty), 1, XQC_MOQT_FILTER_NONE);
     f.session->config.max_streams = f.session->stream_count;
     f.session->callbacks.on_fetch_ready = NULL;
     CU_ASSERT_EQUAL(xqc_test_moqt_fill_response(r, 1), XQC_OK);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(f.session->fetches);
     CU_ASSERT_TRUE(f.session->fetches->reset_pending);
     xqc_moqt_request_cancel(r, XQC_MOQT_RESET_CANCELLED);
     xqc_test_moqt_destroy(&f);

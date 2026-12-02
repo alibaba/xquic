@@ -160,7 +160,10 @@ BoringSSL and BabaSSL jobs with CUnit and selected parallel endpoints.
 The macOS job builds. QUIC and WebTransport interoperability have their own
 [workflows](../../.github/workflows/).
 The BoringSSL job runs the static harness check before dependency setup,
-compilation, and product tests. Bind evidence to the exact workflow run,
+compilation, and product tests. After setup it runs the Harness regression
+suite in both locales. On pull requests it runs the
+[C style check](coding.md#static-check) against the first parent of the
+checked-out merge commit. Bind evidence to the exact workflow run,
 attempt, job, and its actual checked-out SHA. A failure in the harness step
 leaves subsequent product tests unrun in that job. Use the
 [CI skill](../skills/gh-fix-ci/SKILL.md) for reproduction.

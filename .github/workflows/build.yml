@@ -54,13 +54,28 @@ jobs:
         sudo env DEBIAN_FRONTEND=noninteractive \
           apt-get "${apt_options[@]}" install -y \
             build-essential \
+            clang-format-18 \
             libcunit1 \
             libcunit1-dev \
             libcunit1-doc \
             libevent-dev \
             python3-lxml \
             python3-pip \
+            ruby-minitest \
             gcovr
+
+    - name: Check harness regressions
+      env:
+        CLANG_FORMAT: clang-format-18
+      run: |
+        /usr/bin/ruby tests/harness/harness_test.rb
+        LC_ALL=C LANG=C RUBYOPT=-EUS-ASCII /usr/bin/ruby tests/harness/harness_test.rb
+
+    - name: Check pull request C style
+      if: github.event_name == 'pull_request'
+      env:
+        CLANG_FORMAT: clang-format-18
+      run: /usr/bin/ruby harness/scripts/check_c_style.rb 'HEAD^1'
 
     - name: Update Submodule
       run: |

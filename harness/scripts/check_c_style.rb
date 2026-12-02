@@ -2,6 +2,10 @@
 
 require "open3"
 require "rexml/document"
+require_relative "c_record_layout"
+require_relative "c_unit_registrations"
+
+FormattingEdit = Struct.new(:offset, :length, :text, :first_line, :last_line)
 
 def git(*args)
   output, error, status = Open3.capture3("git", "--literal-pathspecs", *args, binmode: true)
@@ -30,11 +34,7 @@ def changed_lines(base, path, previous)
   end
 end
 
-def line_number(starts, offset)
-  starts.bsearch_index { |start| start > offset } || starts.length
-end
-
-def report_line_comments(path, lines, changed, errors)
+def report_comments(path, lines, changed, errors)
   # C removes backslash-newline before tokenizing comments and literals.
   starts = []
   source = String.new(encoding: Encoding::BINARY)
@@ -43,22 +43,50 @@ def report_line_comments(path, lines, changed, errors)
     source << line.b.sub(/\\\r?\n\z/, "")
   end
   tokens = %r{^[ \t]*\#[ \t]*(?:include(?:_next)?|import)[ \t]*<[^>\n]*> |
-             /\*.*?(?:\*/|\z) | "(?:\\.|[^"\\\n])*" | '(?:\\.|[^'\\\n])*' | (//[^\n]*)}mx
-  source.scan(tokens) do |(comment)|
-    next unless comment
+             (#{CSource::BLOCK_COMMENT}) | #{CSource::STRING} | #{CSource::CHARACTER} | (#{CSource::LINE_COMMENT})}x
+  source.scan(tokens) do |block, line_comment|
+    next unless block || line_comment
 
     offset = Regexp.last_match.begin(0)
-    first = line_number(starts, offset)
-    last = line_number(starts, offset + comment.bytesize - 1)
-    line = (first..last).find { |number| changed[number] }
-    errors << "#{path}:#{line}:1: use a block comment instead of a C line comment" if line
+    first = CSource.line_number(starts, offset)
+    last = CSource.line_number(starts, offset + (block || line_comment).bytesize - 1)
+    if line_comment
+      line = (first..last).find { |number| changed[number] }
+      errors << "#{path}:#{line}:1: use a block comment instead of a C line comment" if line
+    elsif block.include?("\n") && block.end_with?("*/")
+      report_block_comment(path, lines, first..last, changed, errors)
+    end
   end
 end
 
-def report_formatting(formatter, path, source, lines, ranges, changed, errors)
+def report_block_comment(path, lines, range, changed, errors)
+  comment_lines = lines[(range.begin - 1)..(range.end - 1)]
+  return if comment_lines.any? { |line| /\\\r?\n\z/.match(line) }
+
+  indent = Regexp.escape(comment_lines.first[/\A[ \t]*/])
+  range.each do |number|
+    next unless changed[number]
+
+    pattern = if number == range.begin
+                /\A#{indent}\/\*[*!]?\z/
+              elsif number == range.end
+                /\A#{indent} \*\/\z/
+              else
+                /\A#{indent} \*(?: .*|)\z/
+              end
+    unless pattern.match(lines[number - 1].chomp)
+      errors << "#{path}:#{number}:1: use the XQUIC multiline block comment layout"
+    end
+  end
+end
+
+def report_formatting(formatter, path, source, starts, changed, groups, errors)
   args = [formatter, "--style=file:#{File.expand_path('.clang-format')}", "--assume-filename=#{path}",
           "--output-replacements-xml"]
-  args.concat(ranges.map { |range| "--lines=#{range.begin}:#{range.end}" })
+  scope = changed.keys | groups.flatten
+  scope.sort.slice_when { |before, after| after != before + 1 }.each do |group|
+    args << "--lines=#{group.first}:#{group.last}"
+  end
   output, stderr, status = Open3.capture3(*args, stdin_data: source, binmode: true)
   unless status.success?
     errors << "#{path}: clang-format failed (#{status.exitstatus}): #{stderr.strip}"
@@ -72,16 +100,18 @@ def report_formatting(formatter, path, source, lines, ranges, changed, errors)
     return
   end
 
-  starts = [0]
-  lines[0...-1].each { |line| starts << starts.last + line.bytesize }
-  affected = result.elements.to_a("replacement").each_with_object([]) do |replacement, affected_lines|
+  edits = result.elements.to_a("replacement").map do |replacement|
     offset = Integer(replacement.attributes["offset"])
     length = Integer(replacement.attributes["length"])
-    first = line_number(starts, offset)
-    last = line_number(starts, offset + [length - 1, 0].max)
-    line = (first..last).find { |number| changed[number] }
-    affected_lines << line if line
+    first = CSource.line_number(starts, offset)
+    last = CSource.line_number(starts, offset + [length - 1, 0].max)
+    FormattingEdit.new(offset, length, replacement.text.to_s, first, last)
   end
+  remaining = edits - CRecordLayout.preserved_padding(groups, edits, source, starts)
+  selected = scope.each_with_object({}) { |line, lookup| lookup[line] = true }
+  affected = remaining.map do |edit|
+    (edit.first_line..edit.last_line).find { |line| selected[line] }
+  end.compact
   affected.uniq.each do |line|
     errors << "#{path}:#{line}:1: format this change with clang-format"
   end
@@ -113,8 +143,51 @@ def check_source(base, path, previous, formatter, errors)
       errors << "#{path}:#{number}:1: remove trailing whitespace" if /[ \t]\z/.match(line)
     end
   end
-  report_line_comments(path, lines, changed, errors)
-  report_formatting(formatter, path, source, lines, ranges, changed, errors)
+  report_comments(path, lines, changed, errors)
+  starts = CSource.line_starts(lines)
+  groups = CRecordLayout.touched_groups(path, source, starts, changed, errors)
+  report_formatting(formatter, path, source, starts, changed, groups, errors)
+end
+
+def check_cunit_registrations(base, errors)
+  path = CUnitRegistrations::PATH
+  return unless File.file?(path)
+
+  previous = if git("ls-tree", base, "--", path).empty?
+               ""
+             else
+               git("show", "#{base}:#{path}").force_encoding("UTF-8")
+             end
+  existing = CUnitRegistrations.read(previous).map { |entry| [entry.label, entry.callback] }
+  registrations = CUnitRegistrations.read(File.read(path, encoding: "UTF-8"))
+  unknown = registrations.select { |entry| entry.callback.nil? }
+  unless unknown.empty?
+    touched = changed_lines(base, path, nil)
+    unknown.each do |entry|
+      if touched.any? { |range| range.begin <= entry.last_line && range.end >= entry.line }
+        errors << "#{path}:#{entry.line}:1: cannot check CUnit naming for this registration expression"
+      end
+    end
+  end
+  added = registrations.select { |entry| entry.callback && !existing.include?([entry.label, entry.callback]) }
+  return if added.empty?
+
+  unit_sources = git("ls-files", "-z", "--", "tests/unittest/").force_encoding("UTF-8").split("\0")
+  definitions = unit_sources.flat_map do |file|
+    if file.end_with?(".c") && File.file?(file) && !File.symlink?(file)
+      CUnitRegistrations.definitions(File.read(file, encoding: "UTF-8"))
+    else
+      []
+    end
+  end
+  added.each do |entry|
+    location = "#{path}:#{entry.line}:1"
+    if !CUnitRegistrations::NAME.match(entry.callback)
+      errors << "#{location}: #{entry.callback} must use xqc_test_<module>_<scenario>"
+    elsif !definitions.include?(entry.callback)
+      errors << "#{location}: define void #{entry.callback}(void) in a CUnit source file"
+    end
+  end
 end
 
 begin
@@ -124,13 +197,17 @@ begin
   base = git("rev-parse", "--verify", "--end-of-options", "#{ARGV[0]}^{commit}").strip
   errors = []
   formatter = ENV.fetch("CLANG_FORMAT", "clang-format")
-  changed_paths(base).each do |path, previous|
+  paths = changed_paths(base)
+  paths.each do |path, previous|
     vendor_paths = [path, previous].compact.select { |name| name == "third_party" || name.start_with?("third_party/") }
     if !vendor_paths.empty?
       vendor_paths.each { |name| errors << "#{name}: vendored content must remain unchanged" }
     elsif path.end_with?(".c", ".h")
       check_source(base, path, previous, formatter, errors)
     end
+  end
+  if paths.any? { |path, _| path == CUnitRegistrations::PATH }
+    check_cunit_registrations(base, errors)
   end
   abort errors.join("\n") unless errors.empty?
 

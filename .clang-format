@@ -10,9 +10,12 @@ BraceWrapping:
   AfterControlStatement: MultiLine
 AllowShortFunctionsOnASingleLine: None
 AllowShortIfStatementsOnASingleLine: Never
+InsertBraces: true
 IndentCaseLabels: false
 PointerAlignment: Right
 AlignAfterOpenBracket: Align
+AlignConsecutiveDeclarations: Consecutive
+SpaceBeforeParens: ControlStatements
 BreakBeforeBinaryOperators: All
 SortIncludes: Never
 ReflowComments: false

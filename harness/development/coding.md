@@ -9,26 +9,40 @@ the [Nginx code style](https://nginx.org/en/docs/dev/development_guide.html#code
   trailing whitespace out of changed lines. Separate list elements with spaces.
 - Prefix macro names with `xqc_`, `XQC_`, or a more specific prefix. Use
   uppercase for constants and lowercase for parameterized and initializer macros.
-- Use block comments. Start a multi-line comment with `/*` on its own line,
+- Use block comments. Start a multi-line comment with `/*` on its own line
+  or `/**` for API documentation,
   prefix each content line with ` *`, and end with ` */` on its own line.
   Single-line comments use `/* comment */`.
 - Declare prototypes for functions, including static functions, with argument
   names. Indent continuation lines one level in long prototypes.
 - Start the function name on a new line in a definition. Put the function's
   opening and closing braces on separate lines and indent its body.
+- Put one member on each declaration line in a structure or union. Align
+  member names in consecutive declaration groups. Follow the surrounding
+  type declarations when aligning columns across records in the same file.
 - Put the opening parenthesis directly after a function name. Align wrapped
   call arguments with the first argument. If that alignment is impossible,
   end the first continuation line at column 79.
 - Put a space on either side of binary operators except `.` and `->`. Keep
   unary operators and subscripts adjacent to their operands. Prefer wrapping
   long expressions at a binary operator, aligned with the expression start.
-- Put one space between `if` and its condition. Place the opening brace on
+- Use braced bodies for `if`, `else`, `for`, `do`, and `while`. Put one space
+  between `if` and its condition. Place the opening brace on
   the same line, or on a separate line for a multi-line condition. Put the
   closing brace on its own line, optionally followed by `else if` or `else`.
   Usually leave an empty line before the `else if` or `else` part. Apply the
   same formatting conventions to `do` and `while` loops.
 - Put one space between `switch` and its condition. Put the opening brace on
   the same line and the closing brace on its own line. Align `case` with `switch`.
+
+## CUnit Naming
+
+Name a CUnit callback `void xqc_test_<module>_<scenario>(void)` with lowercase
+letters, digits, and underscore-separated words. Choose a test suite name
+that identifies the module. Put new suites in module-specific
+`xqc_<module>_test.c` and `.h` files, add the source to the `run_tests` target,
+and register the callback in `tests/unittest/main.c`. Keep existing CUnit
+labels stable for callers such as `XQC_TEST_NAME`.
 
 ## Static Check
 
@@ -38,16 +52,25 @@ Run the check against the recorded task base before delivery:
 ruby harness/scripts/check_c_style.rb <base-sha>
 ```
 
-The check reports `third_party/` paths present in the Git diff. For added and
-modified C and header lines, it enforces the
-[formatter configuration](../../.clang-format), 80 columns, whitespace, and
-block-comment syntax. It checks the working tree against the given commit and
-reports diagnostics without rewriting files. Include newly created C and header
-files in the Git diff with `git add -N` or staging.
+The check reads the working tree against the given commit. It reports changed
+`third_party/` paths, violations in added or modified C and header lines, and
+formatting in a consecutive member group touched by the diff. It reports
+diagnostics without rewriting files. Include newly created C and header files
+in the Git diff with `git add -N` or staging.
 
-Put `clang-format` on `PATH` or set `CLANG_FORMAT` to its executable. A diff
-with changed C lines requires the formatter. Use the C style rules above to
-review prototypes, macro names, and other conventions outside its checks.
+Use `clang-format` 18, as in CI, or set `CLANG_FORMAT` to its executable. A
+diff with changed C lines and the [Harness regression suite](../README.md#maintain-and-verify)
+require the formatter.
+
+| Rule | Check |
+| --- | --- |
+| Indentation, braces and keyword spacing, function layout, operators and wrapping | [clang-format configuration](../../.clang-format) on the selected lines. |
+| One member per line and alignment | Source check for ordinary `struct`/`union` definitions and `clang-format` for touched consecutive declaration groups. Consistent padding can preserve the file's member columns. Review macro-generated or attributed declarations and alignment across records. |
+| Line width, tabs, trailing whitespace, comments | Script checks changed lines for `//` and ordinary multiline block-comment layout. Review wording and line-spliced macro comments. |
+| CUnit callback names and signatures | Check added or changed literal registrations and locate their `void callback(void)` definitions. An unrecognized changed registration is reported. Review suite and file naming, scenario descriptions, and whether unregistered functions are intended as tests. |
+| Macro namespace and intent, general function prototypes and argument names | Review the C source and applicable build variants. |
+| Blank line before `else`, exceptional call wrapping, and exact RFC relevance | Review the change in context. |
+| Vendored paths | Git diff rejects `third_party/` changes. |
 
 ## Purpose
 

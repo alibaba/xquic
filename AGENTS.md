@@ -50,7 +50,7 @@ and working-branch gates before editing.
   comment when it materially explains the protocol invariant.
 - Run `ruby harness/scripts/check_c_style.rb <base-sha>` for C style
   (4-space indentation, no `//`, 80 columns) and the `third_party/` boundary.
-- Run `bash harness/scripts/xqc_harness_check.sh` for harness changes.
+- For harness changes, run the [static and regression checks](harness/README.md#maintain-and-verify).
 
 ## Done Evidence
 

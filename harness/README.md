@@ -72,7 +72,9 @@ bash harness/scripts/xqc_harness_check.sh
 ruby tests/harness/harness_test.rb
 ```
 
-Run the same checks under `LC_ALL=C LANG=C RUBYOPT=-EUS-ASCII`. The static
+Run the same checks under `LC_ALL=C LANG=C RUBYOPT=-EUS-ASCII`. The regression
+suite runs the real C formatter. Use `clang-format` 18 on `PATH` or set
+`CLANG_FORMAT` to its executable. The static
 gate checks references, skill metadata, paths, CMake and CUnit registrations,
 and endpoint case ownership in discovery mode. Product validation uses
 `scripts/validate.sh`. Endpoint operations are documented with the

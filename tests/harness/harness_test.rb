@@ -124,11 +124,141 @@ class HarnessTest < Minitest::Test
     end
   end
 
+  def test_c_style_checks_changed_multiline_block_comment_layout
+    with_c_style_checkout("/*\nlegacy text\n*/\n") do |root|
+      path = File.join(root, "sample.c")
+      File.write(path, <<~C)
+        /*
+        legacy text
+        */
+
+        /**
+         * Good documentation.
+         */
+      C
+      output, status = run_c_style(root)
+      assert status.success?, output
+
+      File.write(path, File.read(path).sub(" * Good documentation.", " Bad documentation."))
+      output, status = run_c_style(root)
+      refute status.success?, output
+      assert_match(/sample\.c:6:\d+:.*block comment/, output)
+    end
+  end
+
   def test_c_style_keeps_legacy_lines_out_of_a_pure_rename
     with_c_style_checkout("int legacy=1;\n") do |root|
       assert system("git", "-C", root, "mv", "sample.c", "renamed file.c")
       result, status = run_c_style(root, "", formatter: "/missing/clang-format")
       assert status.success?, result
+    end
+  end
+
+  def test_c_style_regression_uses_clang_format_for_members_and_if
+    with_c_style_checkout("int legacy=1;\n") do |root|
+      path = File.join(root, "sample.c")
+      good = <<~C
+        int legacy=1;
+
+        typedef struct {
+            int           count;
+            unsigned long limit;
+        } xqc_config_t;
+
+        int
+        xqc_sample(int value)
+        {
+            if (value) {
+                return 1;
+            } else {
+                return 0;
+            }
+        }
+      C
+      formatter = ENV.fetch("CLANG_FORMAT", "clang-format")
+      File.write(path, good)
+      output, status = run_c_style(root, formatter: formatter)
+      assert status.success?, output
+
+      bad = good.sub("int           count;", "int count;").sub("if (value) {", "if(value){")
+      File.write(path, bad)
+      output, status = run_c_style(root, formatter: formatter)
+      refute status.success?, output
+      assert_match(/sample\.c:4:\d+:.*clang-format/, output)
+      assert_match(/sample\.c:11:\d+:.*clang-format/, output)
+      refute_match(/sample\.c:1:/, output)
+      assert_equal bad, File.read(path)
+
+      File.write(path, good.sub("if (value) {\n        return 1;\n    } else {", "if (value)\n        return 1;\n    else {"))
+      output, status = run_c_style(root, formatter: formatter)
+      refute status.success?, output
+      assert_match(/sample\.c:11:\d+:.*clang-format/, output)
+    end
+  end
+
+  def test_c_style_checks_member_groups_and_one_member_per_line
+    old = <<~C
+      typedef struct {
+          int  count;
+          long limit;
+      } xqc_config_t;
+    C
+    with_c_style_checkout(old) do |root|
+      path = File.join(root, "sample.c")
+      formatter = ENV.fetch("CLANG_FORMAT", "clang-format")
+      File.write(path, old.sub("    long limit;\n", "    long limit;\n    unsigned long threshold;\n"))
+      output, status = run_c_style(root, formatter: formatter)
+      refute status.success?, output
+      assert_match(/sample\.c:[23]:\d+:.*clang-format/, output)
+
+      File.write(path, old.sub("int  count;", "int  count, index;"))
+      output, status = run_c_style(root, formatter: formatter)
+      refute status.success?, output
+      assert_match(/sample\.c:2:\d+:.*one member per line/, output)
+
+      File.write(path, old.sub("int  count;", "int  count; /* one */"))
+      output, status = run_c_style(root, formatter: formatter)
+      assert status.success?, output
+
+      File.write(path, old.sub("int  count;", "int                   count;")
+                          .sub("long limit;", "long                  limit;"))
+      output, status = run_c_style(root, formatter: formatter)
+      assert status.success?, output
+    end
+  end
+
+  def test_c_style_checks_new_cunit_callback_names_and_signatures
+    registry = "tests/unittest/main.c"
+    legacy = "    CU_add_test(pSuite, \"legacy\", legacy_callback);\n"
+    with_c_style_checkout("int value;\n", files: {registry => legacy}) do |root|
+      File.write(File.join(root, "tests/unittest/cases.c"), <<~C)
+        void xqc_test_settings_happy(void) {}
+        void xqc_test_settings_bad() {}
+        void sample_callback(void) {}
+      C
+      assert system("git", "-C", root, "add", "-N", "--", "tests/unittest/cases.c")
+      good = legacy + "    CU_add_test(pSuite, \"settings_\" \"happy\", xqc_test_settings_happy);\n"
+      File.write(File.join(root, registry), good)
+      output, status = run_c_style(root)
+      assert status.success?, output
+
+      File.write(File.join(root, registry), good + <<~C)
+        CU_add_test(pSuite, "bad name", sample_callback);
+        CU_add_test(pSuite, "bad signature", xqc_test_settings_bad);
+      C
+      output, status = run_c_style(root)
+      refute status.success?, output
+      assert_match(/sample_callback.*xqc_test_<module>_<scenario>/, output)
+      assert_match(/xqc_test_settings_bad.*\(void\)/, output)
+      refute_match(/legacy_callback/, output)
+
+      File.write(File.join(root, registry), good + <<~C)
+        CU_add_test(pSuite, "indirect",
+                    WRAPPED_CALLBACK(xqc_test_settings_happy));
+      C
+      output, status = run_c_style(root)
+      refute status.success?, output
+      assert_match(/cannot check CUnit naming/, output)
     end
   end
 
@@ -213,12 +343,17 @@ class HarnessTest < Minitest::Test
 
   private
 
-  def with_c_style_checkout(source)
+  def with_c_style_checkout(source, files: {})
     Dir.mktmpdir("xquic-style") do |root|
       assert system("git", "-C", root, "init", "-q", "--template=")
       File.write(File.join(root, "sample.c"), source)
+      files.each do |path, content|
+        path = File.join(root, path)
+        FileUtils.mkdir_p(File.dirname(path))
+        File.write(path, content)
+      end
       FileUtils.cp(File.join(ROOT, ".clang-format"), root)
-      assert system("git", "-C", root, "add", "--", "sample.c")
+      assert system("git", "-C", root, "add", "--", "sample.c", *files.keys)
       assert system("git", "-C", root, "-c", "user.name=Harness Test", "-c",
                     "user.email=harness@example.test", "-c", "commit.gpgsign=false", "commit", "-qm", "Base")
       yield root

@@ -644,7 +644,12 @@ modules:
       command: bash harness/scripts/xqc_harness_check.sh
     submodules:
       c_style:
-        paths: [.clang-format, harness/scripts/check_c_style.rb]
+        paths:
+          - .clang-format
+          - harness/scripts/check_c_style.rb
+          - harness/scripts/c_source.rb
+          - harness/scripts/c_record_layout.rb
+          - harness/scripts/c_unit_registrations.rb
         read: [harness/development/coding.md]
         update_when:
           style_check_changed: [harness/development/coding.md]

@@ -86,7 +86,9 @@ begin
     harness/development/delivery.md harness/spec/architecture.md
     harness/decisions/records.md harness/scripts/context.rb
     harness/scripts/xqc_harness_check.sh harness/scripts/harness_manifest_check.rb
-    .clang-format harness/scripts/check_c_style.rb scripts/validate.sh tests/harness/harness_test.rb
+    .clang-format harness/scripts/check_c_style.rb harness/scripts/c_source.rb
+    harness/scripts/c_record_layout.rb harness/scripts/c_unit_registrations.rb
+    scripts/validate.sh tests/harness/harness_test.rb
   ]
   required.each { |file| errors << "missing #{file}" unless File.file?(File.join(root, file)) }
   entry = File.read(File.join(root, "AGENTS.md"), encoding: "UTF-8")

@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "open3"
+require_relative "c_unit_registrations"
 require_relative "routing"
 
 def require_hash(value, path, errors)
@@ -303,9 +304,9 @@ def validate_feature_profiles(root, modules, errors)
   return unless modules.is_a?(Hash)
 
   cmake = File.read(File.join(root, "CMakeLists.txt"), encoding: "UTF-8")
-  units = File.read(File.join(root, "tests/unittest/main.c"), encoding: "UTF-8")
+  units = File.read(File.join(root, CUnitRegistrations::PATH), encoding: "UTF-8")
   options = cmake.scan(/^\s*option\s*\(\s*([A-Za-z0-9_]+)/).flatten
-  tests = units.scan(/CU_add_test\s*\(\s*pSuite,\s*"([^"]+)"/).flatten
+  tests = CUnitRegistrations.read(units).map(&:label).compact
   owners = {}
   modules.each do |module_name, route|
     next unless route.is_a?(Hash) && route["features"].is_a?(Hash)

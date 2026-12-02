@@ -1082,8 +1082,9 @@ unchanged. See the [Relay contract](../spec/moqt/moqt-relay.md).
 
 With both features enabled, the default
 `xqc_moqt_session_create_webtransport()` and nonempty-protocol
-`xqc_wt_client_open_session_with_protocols()` APIs require WT draft-16.
-Their `_compat` variants explicitly permit draft-07 peers using the same
+`xqc_wt_client_open_session_with_headers()` APIs require WT draft-16.
+`xqc_moqt_session_create_webtransport_compat()` and
+`xqc_wt_client_open_session_with_protocols_compat()` permit draft-02 and draft-07 peers using the same
 WT-Available-Protocols/WT-Protocol header extension. A missing or unoffered
 selection remains an error. No existing public structure or default changes.
 Draft-07 retains its ordinary reset and best-effort association semantics.

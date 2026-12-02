@@ -135,7 +135,7 @@ requires draft-16 and forbids AUTHORITY/PATH SETUP Options (draft-22 §6.2.1,
 §9.1.1/§9.1.2). Start its Session there and destroy the peer in WT session
 close before H3 destruction. Peers on sibling WT Sessions remain independent.
 The explicit `xqc_moqt_relay_peer_create_webtransport_compat` entry point also
-admits draft-07 under the endpoint's opt-in compatibility contract, including
+admits draft-02 and draft-07 under the endpoint's opt-in compatibility contract, including
 exact `moqt-22` selection and best-effort reset association. The original
 constructor remains draft-16-only. Both share the same peer/configuration
 admission, scope, routing, queues, accounting and destruction path; no

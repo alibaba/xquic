@@ -58,24 +58,6 @@ try {
     browser = await chromium.launch({ channel: 'chrome', headless: false, args });
     result.chrome = browser.version();
     const context = await browser.newContext({ viewport: { width: 1280, height: 1120 } });
-    if (process.env.MOQT_CERT_SHA256) {
-        const relay = new URL(process.env.RELAY_URL);
-        assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(relay.hostname));
-        const hash = process.env.MOQT_CERT_SHA256;
-        assert.match(hash, /^[0-9a-f]{64}$/i);
-        await context.addInitScript(({ origin, hash }) => {
-            const value = Uint8Array.from(hash.match(/../g), byte => parseInt(byte, 16));
-            window.WebTransport = new Proxy(window.WebTransport, {
-                construct(target, [url, options]) {
-                    if (new URL(url).origin === origin) {
-                        options = { ...options, serverCertificateHashes: [
-                            { algorithm: 'sha-256', value }] };
-                    }
-                    return new target(url, options);
-                }
-            });
-        }, { origin: relay.origin, hash });
-    }
     page = await context.newPage();
     page.on('console', message => logs.push(message.type() + ': ' + message.text()));
     page.on('pageerror', error => logs.push('PAGEERROR: ' + error.stack));

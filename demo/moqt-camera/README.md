@@ -74,9 +74,6 @@ capture. It checks echoed payload hashes, actual decoded frames, pause/resume
 without local playback fallback, repeated start/stop, rejected CONNECT and
 injected camera denial. Results, NetLog and screenshots stay outside Git.
 
-For a loopback relay with a short-lived test certificate, set
-`MOQT_CERT_SHA256` to its 64-digit hexadecimal SHA-256 certificate digest.
-The fixture pins that certificate only for the supplied loopback relay origin.
 Run the relay with `XQC_DEMO_DEBUG=1` to see the negotiated draft for each
 publisher and subscriber connection.
 

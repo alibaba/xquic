@@ -38,6 +38,10 @@ message codecs, and stream-state-machine comments SHALL identify draft-22 as
 the current wire contract. Version-independent names do not imply wire
 compatibility across drafts.
 
+采用独立端点 API 的原因是旧版按值公开结构及媒体/FEC 字段已经构成 ABI，
+draft-22 的流模型和对象语义无法通过只替换版本常量兼容演进。两套状态机通过
+ALPN 隔离，复用同一 QUIC 传输和公共工具。
+
 <a id="rebuild-review"></a>
 
 ## Implementation Outline and Architecture
@@ -61,7 +65,7 @@ Publisher / Subscriber applications    Relay service (separate implementation)
 | Layer / path | Responsibilities and boundaries |
 | --- | --- |
 | `include/moq/xqc_moqt.h` | Separate public API, borrowed message/object views, and callback contracts |
-| `moq/moqt/xqc_moqt_codec.*` | Encode and decode vi64, frames, message and object headers, names, and KVPs |
+| `moq/moqt/xqc_moqt_codec.*` | MoQT vi64, framing, message and object headers, names, and KVP codecs |
 | `xqc_moqt_session.*` / `xqc_moqt_quic.c` | Session/Stream, SETUP, RX/TX, budgets, timers, and Native QUIC callback adaptation |
 | `xqc_moqt_transport.c` / `xqc_moqt_webtransport.c` | Shared transport operations and optional WT session binding; no second protocol state machine |
 | `xqc_moqt_request.c` | Request IDs, response/update FIFO, authorization, type-specific state, and cancellation |
@@ -136,12 +140,12 @@ session errors. Receive-budget exhaustion on an identified data stream resets
 only that stream. Basic partial writes, backpressure, cancellation, and error
 isolation accompany each feature; unbounded buffering must not bypass limits.
 
-Local and peer streams share the context limit. Session initialization reserves
-space for both control streams. At the limit, an ordinary local open returns
-NULL and a new ordinary peer stream receives EXCESSIVE_LOAD. If an accepted
-Fill needs a stream for cancellation, it sends FETCH_HEADER and resets the
-stream when a slot becomes available. QUIC maintains separate bidirectional
-and unidirectional stream credit. [§6.3][s6.3], [§3.4.1][s3.4.1], [§15.5][s15.5]
+Local and peer streams share a context budget. On Native QUIC, opening an
+ordinary local stream at the limit returns NULL. Excess peer streams receive
+EXCESSIVE_LOAD. Reserve slots for both control streams during setup. A pending
+Fill cancellation sends FETCH_HEADER and resets when a slot becomes available.
+QUIC bidirectional and unidirectional stream credits are independent.
+[§6.3][s6.3], [§3.4.1][s3.4.1], [§15.5][s15.5]
 
 <a id="entity-structure-design"></a>
 
@@ -578,7 +582,7 @@ every struct.
 | Legacy `xqc_moq_stream_t` | Retain draft-05 parsing, old Track/Group headers, and media/FEC use; replacing its Session pointer cannot implement new semantics |
 | Legacy `xqc_moq_track_t` / `xqc_moq_subscribe_t` | Old Track mixes media packaging and one alias/subscribe_id; old Subscribe owns old messages. New state holds full names, shared alias associations, and updates without changing old layouts |
 | Legacy `xqc_moq_object_t` | Old subscribe_id/send_order, media/FEC and timing metadata retain their meaning; the new Object is a borrowed view reusing iovec/integer utilities |
-| Byte strings, parameters, buffers, queues, integers | Reuse iovec, existing parameters, and var_buf/list_buf. MoQT fields share the module's vi64 codec. |
+| Byte strings, parameters, buffers, queues, integers | Reuse iovec, existing parameters, and var_buf/list_buf. MoQT fields share the module's vi64 codec |
 
 See the legacy [Stream][legacy-stream-types], [Track][legacy-track-types],
 [Subscribe][legacy-subscribe-types], and [Object][legacy-message-types]
@@ -1107,18 +1111,18 @@ including the shipped demo's normal and rejected CONNECT paths.
 
 The implementation SHALL use §8.1's 1–9-byte full-uint64 vi64 and accept
 valid non-minimum encodings. The MoQT module SHALL implement vi64. QUIC
-fields use the 1/2/4/8-byte varint defined in RFC 9000 §16.
-Control framing is vi64 Type plus
+fields use the 1/2/4/8-byte varint defined in RFC 9000 §16. Control framing is vi64 Type plus
 fixed 16-bit Length; body mismatch is PROTOCOL_VIOLATION.
 [§8.1][s8.1], [§9][s9] Unknown messages, uni stream/Datagram types, and
 unnegotiated Parameters follow their Session-error rules, not unknown-SETUP
 ignore behavior.
 
-`include/moq/xqc_moqt.h` declares `xqc_moqt_vi64_len/write/read`.
-`moq/moqt/xqc_moqt_codec.c` implements them. Write minimum width;
+Declare `xqc_moqt_vi64_len/write/read` in `include/moq/xqc_moqt.h` and
+implement them in `moq/moqt/xqc_moqt_codec.c`. Write minimum width;
 successful I/O returns byte count. Insufficient input/capacity returns -1
 without changing outputs. Callers retain incomplete prefixes and retry.
-The codec uses no allocations or parser state and builds with `XQC_ENABLE_MOQ`.
+These helpers allocate no memory, own no parser state, and compile when
+`XQC_ENABLE_MOQ` is enabled.
 
 `xqc_moqt_frame_encode/decode` validates defined types and framing bounds,
 returning one frame's consumed length with borrowed read-only body.
@@ -1971,6 +1975,8 @@ short-prefix amplification, authenticated but unauthorized publication,
 unauthorized cache-hit subscription, and log injection. Congestion/security
 acceptance is separate from ordinary interop success.
 
+<a id="implementation-evidence"></a>
+
 ## Implementation Acceptance and Evidence
 
 Normal/abnormal paths above SHALL have unit tests. Also execute these direct
@@ -1999,7 +2005,10 @@ runs.
 The protocol change SHALL record complete core/MoQ-enabled unit counts, targeted endpoint results,
 sanitizers, and at least one independent draft-22 peer. Mark unexecuted
 scenarios as gaps. Old-draft tests and codec round trips are not interop.
-Allocate/register endpoint IDs under repository validation rules.
+Allocate IDs under the [case registry](../../harness/spec/validation.md#client-to-server-case-id-namespace) and use
+[MoQ validation](../../harness/spec/validation.md#required-coverage-contract). Cover MoQ
+ON/OFF, legacy regression, the candidate's MoQ matrix, and unit and regression
+tests on both TLS backends. Incremental production coverage must reach 90%.
 
 <a id="interop-acceptance"></a>
 
@@ -2242,6 +2251,28 @@ Documentation changes do not upgrade implementation status. Update counts
 and transport subsets with F rows. Added/split capabilities or runner upgrades
 require denominator/case-map review; deferral does not remove rows. Do not copy
 percentages or append historical snapshots elsewhere.
+
+<a id="remaining-implementation"></a>
+
+### 后续实施顺序
+
+能力状态以完备度表为准。以下顺序保留下一阶段的依赖和专项验收入口。
+
+| 原顺序 | 待落实能力 | 依赖与关键验收入口 |
+| --- | --- | --- |
+| 13 | Native QUIC 流水线与 0-RTT | [恢复设计](#moqt-0rtt-negotiation)，覆盖接受/拒绝/无缓存、重送唯一责任、授权时序与取消 |
+| 14 | 非零 Range Filters | [过滤设计](#range-filter-design)，覆盖 SetID AND/OR、替换/删除/额度、Fill 快照、FETCH 缺口 |
+| 15 | Token Alias | [缓存设计](#token-alias-design)，覆盖双向计费、同流/跨流响应、过期/删除与重新授权 |
+| 16 | 前缀 Track 订阅的剩余组合 | [前缀订阅](#subscribe-tracks-design)，独立对端确认 Location/Fill 继承，非零过滤随第 14 项接入 |
+| 17 | 协议规则补验 | Scope/query/重启、属性替换和 Mandatory 阶段、原 Subgroup 首对象、Prior Gap 与历史边界、参数白名单及条文冲突 |
+| 18 | 动态 Group 与 EXPIRES 续期 | [动态 Group](#dynamic-group-design)与[参数续期](#parameter-context-and-renewal)，覆盖边界、延迟和独立时钟 |
+| 19 | Padding、过载与部署安全 | [部署约束](#deployment-and-security)，独立取消、短 prefix/慢端点预算、逐跳授权和日志安全 |
+| 20 | 固定版本独立 interop | [验收目录](#interop-acceptance)，runner/镜像、完整对象断言、媒体 fixture 与独立对端 |
+
+Relay 按[其独立契约](moqt-relay.md)补三节点验证，包括前缀发现、取消、授权、
+跳过及跨跳隔离。WebTransport 单独验证 CONNECT、SETUP、DATAGRAM 和同一 H3
+连接内的 session 隔离。FETCH/Fill、0-RTT 和媒体的专项证据与固定 interop
+目录分开记录。
 
 [draft]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22
 [s2]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-transport-22#section-2

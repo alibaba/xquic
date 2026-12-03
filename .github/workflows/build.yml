@@ -61,7 +61,6 @@ jobs:
             libevent-dev \
             python3-lxml \
             python3-pip \
-            ruby-minitest \
             gcovr
 
     - name: Check harness regressions

@@ -2,15 +2,30 @@
 
 require "fileutils"
 require "json"
-require "minitest/autorun"
 require "open3"
 require "rbconfig"
 require "tmpdir"
 require "yaml"
 
-class HarnessTest < Minitest::Test
+class HarnessTest
   ROOT = File.expand_path("../..", __dir__)
   ASCII = {"LC_ALL" => "C", "LANG" => "C", "RUBYOPT" => "-EUS-ASCII"}.freeze
+
+  def run
+    scenarios = public_methods(false).grep(/\Atest_/).sort
+    abort "No Harness regression scenarios found" if scenarios.empty?
+
+    failures = 0
+    scenarios.each do |scenario|
+      public_send(scenario)
+    rescue StandardError => error
+      failures += 1
+      warn "#{scenario}: #{error.class}: #{error.message}"
+      warn error.backtrace.first(5).join("\n")
+    end
+    puts "#{scenarios.length} scenarios, #{failures} failures"
+    failures.zero?
+  end
 
   def test_path_discovery_composes_tasks_and_prefers_required_context
     with_fixture do |root|
@@ -343,6 +358,38 @@ class HarnessTest < Minitest::Test
 
   private
 
+  def assert(condition, message = "Expected condition to be true")
+    raise message unless condition
+  end
+
+  def refute(condition, message = "Expected condition to be false")
+    assert(!condition, message)
+  end
+
+  def assert_equal(expected, actual)
+    assert(expected == actual, "Expected #{expected.inspect}, got #{actual.inspect}")
+  end
+
+  def assert_empty(actual, message = nil)
+    assert(actual.empty?, message || "Expected an empty collection, got #{actual.inspect}")
+  end
+
+  def assert_includes(actual, item)
+    assert(actual.include?(item), "Expected #{actual.inspect} to include #{item.inspect}")
+  end
+
+  def refute_includes(actual, item)
+    refute(actual.include?(item), "Expected #{actual.inspect} to exclude #{item.inspect}")
+  end
+
+  def assert_match(pattern, actual)
+    assert(pattern.match(actual), "Expected #{actual.inspect} to match #{pattern.inspect}")
+  end
+
+  def refute_match(pattern, actual)
+    refute(pattern.match(actual), "Expected #{actual.inspect} to exclude #{pattern.inspect}")
+  end
+
   def with_c_style_checkout(source, files: {})
     Dir.mktmpdir("xquic-style") do |root|
       assert system("git", "-C", root, "init", "-q", "--template=")
@@ -427,3 +474,5 @@ class HarnessTest < Minitest::Test
     assert_match pattern, output
   end
 end
+
+exit(HarnessTest.new.run)

@@ -45,6 +45,7 @@ while [[ "$#" -gt 0 ]]; do
             ;;
         -h|--help)
             usage
+            echo "Final code review: ruby harness/scripts/context.rb --task pr-review" >&2
             exit 0
             ;;
         *)

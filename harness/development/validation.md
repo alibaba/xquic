@@ -156,11 +156,10 @@ Retain exact commands, paired unit and endpoint case names, case IDs and
 namespaces, endpoint results or gaps, CUnit counts, and reservation snapshots
 with the [local evidence](../config/run-state.md#task-runs).
 
-A focused unit test is iteration evidence only. A missing unit test, failed
-test, or environment blocker does not satisfy the gate; keep the pull request
-in draft until the accepted gate passes. Repeat the gate after every
-subsequent code change so the recorded evidence matches the pull request's
-current head.
+A focused unit test supplies iteration evidence only. Missing or failed required
+tests and environment blockers leave this gate unmet. Repeat it after each code change.
+Supply its results to the [final code review](../skills/xquic-pr-pre-review/SKILL.md)
+before moving the PR out of draft.
 
 ## GitHub Actions evidence
 

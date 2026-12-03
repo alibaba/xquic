@@ -54,9 +54,8 @@ keep their native output paths.
 
 Use `.ai-context/harness/reviews/pr-<number>/`. Keep
 `pr-review-<number>.md` with reviewer fixtures, abnormal-case source
-snapshots, and their evidence. Follow the
-[delivery gate](../development/delivery.md#aggregate-gate) to bind the
-report to the published head and rerun retained cases after the head changes.
+snapshots, and their evidence. The [pre-review skill](../skills/xquic-pr-pre-review/SKILL.md)
+defines the report and when to refresh it.
 Run any resulting compilation and endpoint execution in the normal build
 and test directories.
 

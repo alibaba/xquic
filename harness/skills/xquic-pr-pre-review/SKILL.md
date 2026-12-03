@@ -1,6 +1,6 @@
 ---
 name: xquic-pr-pre-review
-description: Fail closed on published draft XQUIC code pull requests before ready-for-review state. Use when asked to pre-review a code PR or move it out of draft; verify current base-to-head code, protocol conformance, validation coverage, adversarial bad cases, hot-path performance, and memory safety in a five-part local report.
+description: Decide whether a published draft XQUIC code PR is ready for review. Use when asked for final code review or to move a code PR out of draft.
 ---
 
 # XQUIC PR Pre-Review
@@ -8,11 +8,12 @@ description: Fail closed on published draft XQUIC code pull requests before read
 Review the published pull request's exact base-to-head diff. Require its
 GitHub PR number and URL. Use the
 [local review directory](../../config/run-state.md#pr-pre-review) for the
-report and reusable review inputs.
+report and reusable review inputs. Verify the [contribution gates](../../development/delivery.md#contribution-gates)
+before changing the PR's review state.
 
 ## Local Review Workspace
-1. Use `pr-review-<number>.md` as the single current retrospective. Before
-   rerunning a changed PR head, read the existing retrospective and local
+1. Use the uncommitted report in the linked review directory. Before
+   rerunning a review, read the existing retrospective and local
    artifacts as hypotheses and reproduction inputs, then rewrite the current
    retrospective for the new head.
 2. Keep reusable reviewer-created source, patches, scripts, and inputs with
@@ -25,7 +26,8 @@ report and reusable review inputs.
 ## Inputs and Gate
 1. Fetch the pull request from GitHub. Record its number, URL, base commit,
    published head commit, changed files, draft state, and review time.
-2. Confirm the fetched head matches the PR's published head, then read the
+2. Use a clean checkout of the published head. Review the diff from its merge
+   base with the recorded PR base (`git diff <base>...<head>`). Read the
    changed implementation, callers, tests, architecture map, and
    adjacent module documentation. Treat the PR and issue descriptions as
    context, not evidence.
@@ -36,9 +38,11 @@ report and reusable review inputs.
    copied into the PR or issue.
 4. Use `pass`, `fail`, `inconclusive`, or `not-applicable` for each section.
    Use `not-applicable` only with a concrete scope reason.
-5. Set `pre_review_result: true` only when every section is `pass` or justified
-   `not-applicable`. A `fail` or `inconclusive` result is a closed gate.
-6. Invalidate and rerun the report whenever the published PR head changes.
+5. Set `pre_review_result: true` only when `format_result` is `pass` and
+   every numbered section is `pass` or justified `not-applicable`. Otherwise
+   record `pre_review_result: false`.
+6. Recheck both published SHAs before using the report. Rerun the review if
+   either changed.
 
 If the official specification, reviewed source, or current-head validation
 evidence cannot be inspected, return `inconclusive`; never infer a pass.
@@ -57,10 +61,26 @@ evidence cannot be inspected, return `inconclusive`; never infer a pass.
   choice and the report explains that allowance.
 
 ## 2. Validation Coverage
-- Apply the [local pre-PR gate](../../development/validation.md#mandatory-local-pre-pr-gate)
-  to committed tests and exact-head results. Compare each relevant assertion
-  to the changed behavior and check the executable selectors for added cases.
-  Fail when required coverage or exact-head evidence is missing.
+- For product changes, collect exact-head results from [scripts/validate.sh](../../../scripts/validate.sh)
+  using the [local pre-PR gate](../../development/validation.md#mandatory-local-pre-pr-gate).
+  For other changes apply the [coverage contract](../../development/validation.md#required-coverage-contract).
+  Compare assertions to changed behavior and verify selectors for added cases.
+  Mark a verified coverage gap as `fail` and an unverified result as `inconclusive`.
+
+### Format evidence
+
+Run the [incremental C and vendor check](../../development/coding.md#static-check)
+on the clean reviewed head with the merge-base SHA. Record the command, exit
+status and log path in section 2. Use the coverage table at that link to identify
+the remaining manual checks. Account explicitly for **structure member alignment,
+CUnit callback naming and signatures, and `if` layout**. For each, cite the
+reviewed file and line with the finding, or give a diff-specific reason it does
+not apply. When all three are outside scope, one reason covering them suffices.
+
+Record `format_result: fail` for a verified violation, `inconclusive` for
+missing, stale or uninspectable evidence, and `pass` only when the command
+succeeded and every applicable manual check has evidence. Product test results
+belong in the coverage evidence field.
 
 ## 3. Adversarial Bad Case
 - Construct the smallest peer-controlled input or event sequence that could
@@ -119,6 +139,7 @@ review_target: <PR URL>
 review_time_utc: <timestamp>
 review_artifact_dir: <expanded absolute review directory>
 review_artifacts: <relative paths and reviewed heads, or none>
+format_result: <pass|fail|inconclusive>
 pre_review_result: <true|false>
 ---
 
@@ -132,6 +153,7 @@ Conclusion: <reasoned conclusion>
 ## 2. Validation Coverage
 Status: <...>
 Evidence: <positive/negative unit and end-to-end case IDs/results>
+Format evidence: <command, exit status, log, manual findings with file:line or scope reasons>
 Findings: <...>
 Conclusion: <...>
 ## 3. Adversarial Bad Case

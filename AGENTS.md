@@ -56,5 +56,5 @@ Read applicable entries in `read` and resolve unmatched paths to their owners. S
 Record acceptance results, validation commands and outcomes, and any coverage
 or environment gaps in the [task evidence](harness/config/run-state.md#task-runs).
 Before committing, follow the [commit format](harness/development/README.md#commit-messages).
-For PRs, follow the [publication rules](harness/development/delivery.md#publication-workflow). Keep any required passing
-[pre-review report](harness/development/delivery.md#aggregate-gate) uncommitted and tied to the exact published head.
+For PRs, follow the [publication rules](harness/development/delivery.md#publication-workflow).
+Before moving a code PR out of draft, select `pr-review` for the [final code review](harness/skills/xquic-pr-pre-review/SKILL.md).

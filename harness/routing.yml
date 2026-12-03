@@ -51,7 +51,6 @@ tasks:
     skills: [xquic-pr-formatting]
   pr-review:
     when: Pre-review the published head before moving a draft to review
-    read: [harness/development/delivery.md, harness/development/validation.md]
     skills: [xquic-pr-pre-review]
   pr-comments:
     when: Address actionable review comments

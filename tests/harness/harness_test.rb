@@ -67,10 +67,11 @@ class HarnessTest
     refute_includes guide, "CONTRIBUTING.md"
     %w[README.md README.md#commit-messages coding.md#c-style coding.md#what-to-write
        coding.md#static-check validation.md#harness-checks case-ids.md#client-to-server-case-id-namespace
-       delivery.md#publication-workflow delivery.md#aggregate-gate].each do |target|
+       delivery.md#publication-workflow].each do |target|
       assert_includes guide, "](harness/development/#{target})"
     end
     assert_includes guide, "](harness/skills/issue-check/SKILL.md)"
+    assert_includes guide, "](harness/skills/xquic-pr-pre-review/SKILL.md)"
   end
 
   def test_project_tasks_disclose_their_development_constraints
@@ -86,12 +87,16 @@ class HarnessTest
       "issue-check" => ["harness/skills/issue-check/SKILL.md"],
       "git" => ["harness/skills/xquic-safe-push/SKILL.md"],
       "pr" => [delivery, validation, "harness/skills/xquic-pr-formatting/SKILL.md"],
-      "pr-review" => [delivery, validation, "harness/skills/xquic-pr-pre-review/SKILL.md"],
     }.each do |task, required|
       read = select_context(ROOT, "--task", task).fetch("read")
       assert_empty required - read, "#{task} is missing required development context"
       refute_includes read, "CONTRIBUTING.md"
     end
+    review = select_context(ROOT, "--task", "pr-review")
+    assert_equal ["harness/skills/xquic-pr-pre-review/SKILL.md"], review.fetch("read")
+    help, status = Open3.capture2e("bash", "scripts/validate.sh", "--help", chdir: ROOT)
+    assert status.success?, help
+    assert_includes help, "ruby harness/scripts/context.rb --task pr-review"
   end
 
   def test_c_style_reports_formatting_only_on_changed_lines

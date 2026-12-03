@@ -83,9 +83,8 @@ Use one aggregate `CONTRIBUTING.md` section:
 - `CI: Complete` when required checks pass. Otherwise name only pending or
   failed checks.
 
-Before moving a code PR out of draft, select `pr-review` and require
-`pre_review_result: true` for the exact published base and head. A changed
-published head invalidates its previous report.
+Move a code PR out of draft only after the [final code review](../skills/xquic-pr-pre-review/SKILL.md)
+passes. Select it with `--task pr-review`.
 
 ## Scope Rules
 

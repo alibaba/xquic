@@ -1,6 +1,6 @@
 ---
 name: xquic-pr-formatting
-description: Prepare, create, or update the XQUIC pull request title and body for a published branch. Use when producing a draft or refreshing the summary after a push, or when applying the review-state gates to a published head.
+description: Prepare, create, or update the XQUIC pull request title and body for a published branch. Use when producing a draft or refreshing its summary after a push.
 ---
 
 # XQUIC PR Formatting
@@ -12,7 +12,7 @@ description: Prepare, create, or update the XQUIC pull request title and body fo
    body to a Markdown file and submit that file through the GitHub client to
    preserve actual line breaks. Keep agent names and process notes out of
    the published content.
-3. Apply the delivery publication or review gate for the requested action.
+3. Apply the delivery publication rules. For a ready-for-review decision, select `pr-review`.
    Fetch the result from GitHub and check it against the delivery evidence.
 4. When the published head changes, repeat the summary against that head
    and its own evidence.

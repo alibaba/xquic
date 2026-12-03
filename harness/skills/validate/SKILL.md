@@ -18,7 +18,8 @@ description: Apply the XQUIC validation gate. Use when choosing or running verif
    `include/xquic/xqc_configure.h` are absent from the source diff.
 4. Report changed scope and observed results, including unrun checks and
    blockers. Keep exact commands and raw outputs with validation evidence.
-   When preparing the PR body, select `pr` for its required summary.
+   When preparing the PR body, select `pr`. For a final code review, pass the
+   results to `pr-review`.
 
 Keep production code unchanged when asked only to validate. If compilation is
 blocked by environment setup, select `build` for diagnosis. Report missing tools

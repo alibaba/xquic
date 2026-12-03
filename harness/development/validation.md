@@ -73,7 +73,8 @@ LC_ALL=C LANG=C RUBYOPT=-EUS-ASCII bash harness/scripts/xqc_harness_check.sh
 LC_ALL=C LANG=C RUBYOPT=-EUS-ASCII ruby tests/harness/harness_test.rb
 ```
 
-The static gate checks links and Markdown anchors, Bash examples marked
+The static gate checks links and Markdown anchors in the Harness and API guide,
+contract paths cited by public headers, Bash examples marked
 `bash check`, skill metadata, paths, CMake and CUnit registrations, and endpoint
 case ownership in discovery mode. The regression suite exercises the real
 formatter as well as routing and encoding fixtures.

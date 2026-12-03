@@ -1082,7 +1082,7 @@ selection remains an error. No existing public structure or default changes.
 Draft-07 retains its ordinary reset and best-effort association semantics.
 
 See the [MoQT binding contract](../harness/spec/moq/moqt-protocol.md#scope-and-webtransport),
-[WT contract](../harness/spec/webtransport/spec.md) and
+[WT contract](../harness/spec/webtransport/protocol.md) and
 [parser demo](../demo/moqt.md) for ownership, policy and execution details.
 
 ## LOC and MSF Application Formats

@@ -24,7 +24,12 @@ merge_base = git("merge-base", base, head).strip
 commits = git("rev-list", "--no-merges", "#{base}..#{head}", "--").lines.map(&:strip)
 errors = []
 commits.each do |commit|
-  subject, separator = git("show", "-s", "--format=%B", commit).lines.first(2).map(&:chomp)
+  message = git("show", "-s", "--encoding=UTF-8", "--format=%B", commit).force_encoding("UTF-8")
+  unless message.valid_encoding?
+    errors << "#{commit}: commit message must be valid UTF-8"
+    next
+  end
+  subject, separator = message.lines.first(2).map(&:chomp)
   if !subject || !/\A\[[+=~-]\]: \S.*\z/.match(subject)
     errors << "#{commit}: invalid commit subject: #{subject} (use [<type>]: <subject>)"
   elsif separator && !separator.empty?

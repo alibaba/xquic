@@ -664,6 +664,7 @@ modules:
       - cmake/*
       - xqc_configure.h.in
       - scripts/validate.sh
+      - scripts/check_cunit_summary.sh
     read:
       - harness/development/validation.md
     update_when:

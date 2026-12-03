@@ -6,7 +6,12 @@ require "uri"
 
 class HarnessMarkdown
   FENCE = /\A {0,3}(`{3,}|~{3,})[ \t]*(.*?)\s*\z/
-  LINK = /\]\((<[^>\n]+>|[^)\s]+)\)|^\[[^\]\n]+\]:[ \t]+(<[^>\n]+>|[^\s]+)/
+  # A matched code span consumes its contents before link targets are scanned.
+  CODE_SPAN = /(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)/m
+  DESTINATION = /<[^>\n]*>|(?:\\.|[^()\s\\]|\((?:\\.|[^()\s\\])*\))+/
+  TITLE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^)\\])*\)/
+  LINK = /\]\(\s*(#{DESTINATION})(?:\s+(?:#{TITLE}))?\s*\)|^ {0,3}\[[^\]\n]+\]:[ \t]+(#{DESTINATION})/
+  INLINE_TOKEN = /\\[\\`]|#{CODE_SPAN}|#{LINK}/
   HEADING = /\A {0,3}\#{1,6}[ \t]+(.+?)\s*\z/
   HTML_ANCHOR = /<a\b[^>]*\b(?:id|name)=["']([^"']+)["'][^>]*>/i
   UNDERSCORE_EMPHASIS = /(?<![\p{Alnum}_])(_{1,2})(?=\S)(.+?)(?<=\S)\1(?![\p{Alnum}_])/
@@ -21,10 +26,16 @@ class HarnessMarkdown
   def check(relative)
     file = File.join(@root, relative)
     document = document_at(file)
-    errors = document.prose.scan(LINK).flatten.compact.map do |target|
-      error = link_error(file, target)
-      "#{relative}: #{error}" if error
-    end.compact
+    errors = []
+    document.prose.split(/\n[ \t]*\n/).each do |paragraph|
+      paragraph.scan(INLINE_TOKEN) do |_ticks, inline, reference|
+        target = inline || reference
+        next unless target
+
+        error = link_error(file, target)
+        errors << "#{relative}: #{error}" if error
+      end
+    end
     document.examples.each do |line, source|
       output, status = Open3.capture2e({"BASH_ENV" => nil}, "bash", "-n", stdin_data: source)
       next if status.success?
@@ -69,7 +80,8 @@ class HarnessMarkdown
   end
 
   def link_error(file, target)
-    href = target.sub(/\A<([^>]+)>\z/, '\\1')
+    href = target.sub(/\A<([^>]*)>\z/, '\\1')
+    href = href.gsub(/\\([[:punct:]])/, '\\1')
     return if /\A(?:[a-z][a-z0-9+.-]*:|\/\/)/i.match(href)
 
     relative, fragment = href.split("#", 2)

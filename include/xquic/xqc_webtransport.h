@@ -221,7 +221,7 @@ xqc_wt_session_t *xqc_wt_client_open_session(xqc_h3_conn_t *h3_conn,
  * Preserve order, duplicate custom fields and empty values. Reject managed
  * CONNECT fields, connection-specific fields and malformed HTTP/3 values.
  * Normalize TE trailers to lowercase; preserve other field values.
- * Limits exclude NULs; see harness/spec/webtransport/spec.md for the contract.
+ * Limits exclude NULs. See harness/spec/webtransport/protocol.md.
  * Return XQC_OK, -XQC_EPARAM, -XQC_ESTATE or -XQC_EMALLOC. Reject additions
  * after sending starts or the session/connection closes; failure is atomic.
  */

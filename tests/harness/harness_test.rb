@@ -382,7 +382,11 @@ class HarnessTest
       guide = File.join(root, "guide.md")
       File.write(guide, <<~MARKDOWN)
         ## Local
-        [Same file](#local)
+        [Same file](#local "inline title")
+        [`Code label`](#local 'title')
+        [Parenthetical](#local (title))
+        `[code](missing.md)` and ``[example](#absent) with `tick` inside``
+        Unmatched ` before a real link [still checked](#local)
         [Heading](target.md#caf%C3%A9--setup)
         [Duplicate heading](target.md#repeat-1)
         [Formatted heading](<target.md#caf%C3%A9-and-code_read>)
@@ -411,9 +415,18 @@ class HarnessTest
 
       File.open(guide, "a") do |file|
         file.write("\n[Hidden heading](target.md#not-a-heading)\n[Missing](#missing)\n\n```bash check\nif true\n```\n")
+        file.puts %q{`[sample](missing.md)` [titled](#absent "details")}
+        file.puts %q{[`code label`](#absent-single 'details')}
+        file.puts %q{[titled](#absent-parens (details))}
+        file.puts %q{\` [visible](#escaped-ticks) \`}
+        file.puts %q{Unmatched ` before [visible](#unclosed-tick)}
       end
       output, status = Open3.capture2e(env, *args)
       refute status.success?, output
+      %w[#absent #absent-single #absent-parens #escaped-ticks #unclosed-tick].each do |anchor|
+        assert_includes output.lines.map(&:strip), "guide.md: missing Markdown anchor #{anchor}"
+      end
+      refute_includes output, "missing.md"
       assert_match(/missing Markdown anchor target\.md#not-a-heading/, output)
       assert_match(/missing Markdown anchor #missing/, output)
       assert_match(/guide\.md:\d+: invalid Bash example/, output)
@@ -458,14 +471,14 @@ class HarnessTest
 
       git = ["git", "-C", root, "-c", "user.name=Harness Test", "-c", "user.email=harness@example.test",
              "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm"]
-      assert system(*git, "[=]: Verify candidate")
+      assert system(*git, "[=]: 验证 candidate")
       head, status = Open3.capture2e("git", "rev-parse", "HEAD", chdir: root)
       assert status.success?, head
       output, status = Open3.capture2e(ASCII, RbConfig.ruby, checker, base, head.strip, "dev/sample", chdir: root)
       assert status.success?, output
       assert_includes output, "1 commit"
 
-      assert system(*git, "Malformed subject")
+      assert system(*git, "Malformed subject 缺少前缀")
       head, status = Open3.capture2e("git", "rev-parse", "HEAD", chdir: root)
       assert status.success?, head
       output, status = Open3.capture2e(ASCII, RbConfig.ruby, checker, base, head.strip, "main", chdir: root)
@@ -473,7 +486,7 @@ class HarnessTest
       assert_match(/invalid development branch/, output)
       output, status = Open3.capture2e(ASCII, RbConfig.ruby, checker, base, head.strip, "dev/sample", chdir: root)
       refute status.success?, output
-      assert_match(/invalid commit subject: Malformed subject/, output)
+      assert_includes output.force_encoding("UTF-8"), "invalid commit subject: Malformed subject 缺少前缀"
     end
   end
 

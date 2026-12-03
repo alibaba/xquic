@@ -109,7 +109,7 @@ begin
   end
 
   raw = %w[task.md plan.md progress.md failures.md handoff.md evidence.md issue-check.md]
-  docs = %w[AGENTS.md README.md]
+  docs = %w[AGENTS.md README.md docs/API.md]
   sources = docs.dup
   Dir.glob(File.join(root, "harness/**/*")).each do |file|
     next unless File.file?(file)
@@ -126,6 +126,15 @@ begin
   end
   Dir.glob(File.join(root, ".github/workflows/*.{yml,yaml}")).each do |file|
     sources << file[(root.length + 1)..-1] if File.file?(file)
+  end
+  Dir.glob(File.join(root, "include/**/*.h")).each do |header|
+    File.foreach(header, encoding: "UTF-8").with_index(1) do |line, number|
+      line.scan(%r{\bharness/spec/[\w./-]+\.md\b}).each do |contract|
+        next if File.file?(File.join(root, contract))
+
+        errors << "#{header[(root.length + 1)..-1]}:#{number}: missing contract #{contract}"
+      end
+    end
   end
   markdown = HarnessMarkdown.new(root)
   docs.each { |file| errors.concat(markdown.check(file)) }

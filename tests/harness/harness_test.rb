@@ -388,6 +388,12 @@ class HarnessTest
         [Empty destination](<> "current document")
         A multiline `example [literal](missing.md)
         ends here` before [a real link](#local).
+
+        Ordinary `line one
+        2. [example](missing.md)` and [visible](#local).
+
+        > Quoted `line one
+        [example](missing.md)` and [visible](#local).
         `[code](missing.md)` and ``[example](#absent) with `tick` inside``
         Unmatched ` before a real link [still checked](#local)
         [Heading](target.md#caf%C3%A9--setup)
@@ -431,6 +437,9 @@ class HarnessTest
           - First item ` [visible](#first-item)
           - Second item `
 
+          1. First item ` [visible](#ordered-item)
+          2. Second item `
+
           > A quotation ends with a lone `
           ## [Visible heading](<#quoted-heading>) and another `
         MARKDOWN
@@ -438,7 +447,7 @@ class HarnessTest
       output, status = Open3.capture2e(env, *args)
       refute status.success?, output
       %w[#absent #absent-single #absent-parens #escaped-ticks #unclosed-tick
-         #after-heading #first-item <#quoted-heading>].each do |anchor|
+         #after-heading #first-item #ordered-item <#quoted-heading>].each do |anchor|
         assert_includes output.lines.map(&:strip), "guide.md: missing Markdown anchor #{anchor}"
       end
       refute_includes output, "missing.md"

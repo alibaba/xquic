@@ -51,25 +51,41 @@ class HarnessMarkdown
   # items and quote containers before looking for matching backticks.
   def each_inline_block(prose)
     paragraph = +""
-    previous_depth = 0
+    quote_depth = 0
+    list_marker = nil
     prose.each_line do |line|
       prefix = line[/\A(?: {0,3}>[ \t]?)+/].to_s
       depth = prefix.count(">")
       content = line[prefix.length..-1]
       standalone = HEADING.match(content) || /\A {0,3}(?:=+|-+|\*{3,}|_{3,})\s*\z/.match(content)
-      item = /\A[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/.match(content)
-      if depth != previous_depth || item || standalone || content.strip.empty?
+      blank = content.strip.empty?
+      item = list_item_marker(content, paragraph.empty?, list_marker)
+      if depth > quote_depth || item || standalone || blank
         yield paragraph unless paragraph.empty?
         paragraph.clear
+        quote_depth = depth
+        list_marker = item
       end
       if standalone
         yield content
-      else
+      elsif !blank
+        # An unmarked continuation line may still belong to the open quote.
+        quote_depth = depth if paragraph.empty?
         paragraph << content
       end
-      previous_depth = depth
     end
     yield paragraph unless paragraph.empty?
+  end
+
+  def list_item_marker(line, new_paragraph, current_marker)
+    item = /\A {0,3}(?:(\d{1,9})([.)])|([-+*]))(?:[ \t]+|$)(.*)/.match(line)
+    return unless item
+
+    number, delimiter, bullet, body = item.captures
+    marker = delimiter || bullet
+    return marker if new_paragraph || marker == current_marker
+    # Only a nonempty bullet or an ordered item starting at 1 interrupts prose.
+    marker if !body.strip.empty? && (!number || number.to_i == 1)
   end
 
   def document_at(file)

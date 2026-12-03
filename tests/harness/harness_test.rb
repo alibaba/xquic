@@ -66,7 +66,7 @@ class HarnessTest
     assert headings.index("## Project Structure") < headings.index("## Sources of Truth")
     refute_includes guide, "CONTRIBUTING.md"
     %w[README.md README.md#commit-messages coding.md#c-style coding.md#what-to-write
-       coding.md#static-check validation.md#harness-checks case-ids.md#client-to-server-case-id-namespace
+       validation.md#static-checks validation.md#harness-checks case-ids.md#client-to-server-case-id-namespace
        delivery.md#publication-workflow].each do |target|
       assert_includes guide, "](harness/development/#{target})"
     end
@@ -94,6 +94,10 @@ class HarnessTest
     end
     review = select_context(ROOT, "--task", "pr-review")
     assert_equal ["harness/skills/xquic-pr-pre-review/SKILL.md"], review.fetch("read")
+    static = select_context(ROOT, "--task", "validate", "--task", "validate", "--path", "scripts/validate.sh")
+    assert_empty static.fetch("skills")
+    assert_equal ["validate", "build"], static.fetch("validation").map { |hint| hint.fetch("scope") }
+    assert_equal 'bash scripts/validate.sh static "$base_sha"', static.fetch("validation").first.fetch("command")
     help, status = Open3.capture2e("bash", "scripts/validate.sh", "--help", chdir: ROOT)
     assert status.success?, help
     assert_includes help, "ruby harness/scripts/context.rb --task pr-review"
@@ -323,6 +327,7 @@ class HarnessTest
       path = File.join(root, "harness/routing.yml")
       manifest = YAML.load_file(path)
       manifest["tasks"]["test"]["skills"] << "missing"
+      manifest["tasks"]["test"]["validation"] = {"command" => []}
       manifest["modules"]["transport"]["require"] = ["docs/contract.md"]
       manifest["test_routing"] = {}
       File.write(path, YAML.dump(manifest))
@@ -330,6 +335,7 @@ class HarnessTest
                                       File.join(ROOT, "harness/scripts/harness_manifest_check.rb"), root)
       refute status.success?, output
       assert_match(/unknown skill missing/, output)
+      assert_match(/tasks\.test\.validation\.command must be a non-empty string/, output)
       assert_match(/unknown field.*require/, output)
       assert_match(/test_routing\.case_manifest: repository path must be a string/, output)
     end
@@ -338,6 +344,64 @@ class HarnessTest
   def test_static_gate_reads_utf8_under_ascii_locale
     output, status = Open3.capture2e(ASCII, "bash", "harness/scripts/xqc_harness_check.sh", chdir: ROOT)
     assert status.success?, output
+  end
+
+  def test_static_command_propagates_each_check_result
+    Dir.mktmpdir do |root|
+      scripts = File.join(root, "harness/scripts")
+      FileUtils.mkdir_p(scripts)
+      FileUtils.mkdir_p(File.join(root, "scripts"))
+      entry = File.join(root, "scripts/validate.sh")
+      FileUtils.cp(File.join(ROOT, "scripts/validate.sh"), entry)
+      File.write(File.join(scripts, "xqc_harness_check.sh"), "echo layout\nexit \"$LAYOUT_RC\"\n")
+      File.write(File.join(scripts, "check_c_style.rb"), 'puts ARGV.fetch(0); exit Integer(ENV.fetch("STYLE_RC"))')
+      [[0, 0, "layout\nbase\n", 0], [3, 0, "layout\n", 3], [0, 4, "layout\nbase\n", 4]].each do |layout, style, expected, rc|
+        env = {"LAYOUT_RC" => layout.to_s, "STYLE_RC" => style.to_s}
+        output, status = Open3.capture2e(env, "bash", entry, "static", "base")
+        assert_equal expected, output
+        assert_equal rc, status.exitstatus
+      end
+      _, status = Open3.capture2e("bash", entry, "static")
+      assert_equal 2, status.exitstatus
+    end
+  end
+
+  def test_review_report_checks_published_identity_and_recorded_decisions
+    skill = File.join(ROOT, "harness/skills/xquic-pr-pre-review")
+    template = File.read(File.join(skill, "SKILL.md"), encoding: "UTF-8")[/^```markdown\n(.*?)^```$/m, 1]
+    url = "https://example.org/xquic/pull/7"
+    base = "a" * 40
+    head = "b" * 40
+    report = template.sub("reviewed_base: <commit>", "reviewed_base: #{base}")
+                     .sub("reviewed_head: <commit>", "reviewed_head: #{head}").sub("<PR URL>", url)
+                     .sub("format_result: <pass|fail|inconclusive>", "format_result: pass")
+                     .sub("pre_review_result: <true|false>", "pre_review_result: true")
+                     .gsub(/^Status: .*$/, "Status: pass")
+                     .sub(/^Format evidence: .*$/, "Format evidence: static.log, exit 0; checked sample.c:10")
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "report.md")
+      check = lambda do |body|
+        File.write(path, body)
+        Open3.capture2e(ASCII, RbConfig.ruby, File.join(skill, "check_report.rb"), path, url, base, head)
+      end
+      output, status = check.call(report)
+      assert status.success?, output
+      quoted = report.sub(/^Format evidence: .*$/, "Format evidence:\n```text\nStatus: fail\nsee static.log and sample.c:10\n```")
+      output, status = check.call(quoted)
+      assert status.success?, output
+      output, status = check.call(report.sub("format_result: pass", "format_result: inconclusive\nformat_result: pass"))
+      refute status.success?, output
+      assert_includes output, "Ambiguous review metadata"
+      {
+        base => head, head => base, url => "another PR", "format_result: pass" => "format_result: fail",
+        "pre_review_result: true" => "pre_review_result: false", "Status: pass" => "Status: inconclusive",
+        "## 2. Validation Coverage" => "## 3. Other", "Format evidence:" => "Missing field:",
+        "Status: pass\nSources:" => "Status: not-applicable\nSources:",
+      }.each do |before, after|
+        output, status = check.call(report.sub(before, after))
+        refute status.success?, "#{before}: #{output}"
+      end
+    end
   end
 
   def test_public_route_rejects_a_link_into_private_state

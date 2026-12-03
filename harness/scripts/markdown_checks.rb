@@ -89,10 +89,10 @@ class HarnessMarkdown
   end
 
   def document_at(file)
-    @documents[file] ||= parse(File.read(file, encoding: "UTF-8"))
+    @documents[file] ||= HarnessMarkdown.parse(File.read(file, encoding: "UTF-8"))
   end
 
-  def parse(source)
+  def self.parse(source, indent_code: false)
     prose = []
     examples = []
     fence = nil
@@ -103,8 +103,9 @@ class HarnessMarkdown
         if marker && marker[2].empty? && marker[1].start_with?(fence)
           fence = nil
           example = nil
-        elsif example
-          example[1] << line
+        else
+          example[1] << line if example
+          prose << "    #{line}" if indent_code
         end
       elsif marker
         prose << "\n"

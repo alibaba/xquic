@@ -15,10 +15,14 @@ tasks:
   analysis:
     when: Explain behavior, investigate a symptom, or locate evidence
     references: [harness/spec/architecture.md]
+  validate:
+    when: Run static Harness and incremental C and vendor checks against a base revision
+    validation:
+      command: bash scripts/validate.sh static "$base_sha"
+    references: [harness/development/validation.md]
   test:
-    when: Choose, run, or verify tests and regressions
+    when: Choose or run product tests and regression suites
     read: [harness/development/validation.md]
-    skills: [validate]
   build:
     when: Configure or compile XQUIC and diagnose local build setup
     read: [harness/development/validation.md]

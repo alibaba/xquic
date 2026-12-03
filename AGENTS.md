@@ -48,8 +48,8 @@ Read applicable entries in `read` and resolve unmatched paths to their owners. S
 - Cite the exact RFC or draft section in a test or nearby implementation comment when it materially explains the protocol invariant.
 - For code or test changes, check the path route's `update_when` and update affected contracts, routing, guidance, and validation in the same change.
   For a new module, register its contract and paths in routing.
-- Before delivering code, test, or Harness changes, run the [incremental C and vendor check](harness/development/coding.md#static-check)
-  and the [Harness static and regression checks](harness/development/validation.md#harness-checks).
+- Before delivering code, test, or Harness changes, select `validate` for [static checks](harness/development/validation.md#static-checks)
+  and run the [required Harness checks](harness/development/validation.md#harness-checks).
 
 ## Done Evidence
 

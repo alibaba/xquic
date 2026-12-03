@@ -60,14 +60,26 @@ runtime coverage does not apply.
 For Reliable Reset TLS ticket policy changes, apply the
 [ticket validation contract](../spec/transport/reliable-stream-reset.md#validation-contract).
 
+## Static checks
+
+Select `--task validate` for the static command. Set `base_sha` to the recorded
+comparison commit (the merge base for a PR). From the repository root run:
+
+```bash check
+bash scripts/validate.sh static "$base_sha"
+```
+
+This runs the Harness layout, link, routing and registration checks, then the
+[incremental C and vendor check](coding.md#static-check). The first failing
+check exits nonzero. Run product and regression tests separately with `--task test`.
+
 ## Harness Checks
 
-Run the static gate and regression suite from the repository root in both the
-default locale and C/US-ASCII before delivering code, test, or Harness changes.
+Run the [static checks](#static-checks) first, then the following commands
+to cover the default locale and C/US-ASCII before delivering code, test, or Harness changes.
 Use the [formatter configured for the C style check](coding.md#static-check).
 
 ```bash check
-bash harness/scripts/xqc_harness_check.sh
 ruby tests/harness/harness_test.rb
 LC_ALL=C LANG=C RUBYOPT=-EUS-ASCII bash harness/scripts/xqc_harness_check.sh
 LC_ALL=C LANG=C RUBYOPT=-EUS-ASCII ruby tests/harness/harness_test.rb
@@ -221,10 +233,13 @@ Supported feature-profile options:
 
 The script does not install packages, clone dependencies, or modify external
 services. Dependency provisioning remains an explicit environment setup step.
+When asked only to validate, preserve product code, verify generated files
+were restored, and record blockers. Select `build` for environment diagnosis
+and obtain authorization before provisioning missing dependencies or services.
 
 ## Artifacts
 
-Each invocation writes ignored artifacts below
+Build and product test runs write ignored artifacts below
 `build/validation/artifacts/` by default. Explicit full case-suite runs may
 write them below `build/artifacts/` when `XQC_BUILD_DIR=build` is selected.
 For command history, hypotheses, and retained evidence, use the

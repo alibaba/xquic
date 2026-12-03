@@ -37,12 +37,19 @@ before changing the PR's review state.
    and a source excerpt of no more than 25 words. Do not rely on a quotation
    copied into the PR or issue.
 4. Use `pass`, `fail`, `inconclusive`, or `not-applicable` for each section.
-   Use `not-applicable` only with a concrete scope reason.
+   For `not-applicable`, give the concrete scope reason in that section's Conclusion.
 5. Set `pre_review_result: true` only when `format_result` is `pass` and
    every numbered section is `pass` or justified `not-applicable`. Otherwise
    record `pre_review_result: false`.
-6. Recheck both published SHAs before using the report. Rerun the review if
-   either changed.
+6. Before moving the PR out of draft, fetch its current URL and SHAs again and
+   run the [report check](check_report.rb) with those values. It checks the
+   report identity, section statuses and recorded decisions. Rerun the review
+   if either SHA changed. Inspect the cited evidence and each scope reason
+   before accepting a passing report.
+
+```bash check
+ruby harness/skills/xquic-pr-pre-review/check_report.rb "$report" "$pr_url" "$base_sha" "$head_sha"
+```
 
 If the official specification, reviewed source, or current-head validation
 evidence cannot be inspected, return `inconclusive`; never infer a pass.
@@ -69,9 +76,11 @@ evidence cannot be inspected, return `inconclusive`; never infer a pass.
 
 ### Format evidence
 
-Run the [incremental C and vendor check](../../development/coding.md#static-check)
-on the clean reviewed head with the merge-base SHA. Record the command, exit
-status and log path in section 2. Use the coverage table at that link to identify
+Run the [static checks](../../development/validation.md#static-checks) on the
+clean reviewed head with the merge-base SHA. Apply the [branch and commit check](../../development/README.md#commit-messages)
+with the published base, head and branch as part of the contribution gates.
+Record the static command, exit status and log path in section 2. Use the
+[C check coverage table](../../development/coding.md#static-check) to identify
 the remaining manual checks. Account explicitly for **structure member alignment,
 CUnit callback naming and signatures, and `if` layout**. For each, cite the
 reviewed file and line with the finding, or give a diff-specific reason it does

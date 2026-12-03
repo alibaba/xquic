@@ -215,7 +215,7 @@ def validate_task(root, name, task, errors, disclosed)
   require_hash(task, path, errors)
   return [] unless task.is_a?(Hash)
 
-  reject_unknown_fields(task, %w[when module_context read references skills], path, errors)
+  reject_unknown_fields(task, %w[when module_context read references skills validation], path, errors)
   unless task["when"].is_a?(String) && !task["when"].strip.empty?
     errors << "#{path}.when must describe the task trigger"
   end
@@ -223,6 +223,7 @@ def validate_task(root, name, task, errors, disclosed)
     errors << "#{path}.module_context must be read or references"
   end
   check_context_lists(root, task, path, errors, disclosed)
+  validate_validation(task["validation"], "#{path}.validation", errors) if task.key?("validation")
   string_list(task, "skills", path, errors)
 end
 

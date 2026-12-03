@@ -42,10 +42,11 @@ begin
   end
   abort "select tasks separately from discovery" unless result.empty?
 
-  selected = options[:tasks].uniq.map do |name|
+  task_routes = options[:tasks].uniq.map do |name|
     abort "unknown task: #{name}; use --list" unless tasks.key?(name)
-    tasks.fetch(name)
+    [name, tasks.fetch(name)]
   end
+  selected = task_routes.map(&:last)
   paths = options[:paths].map { |path| HarnessRouting.normalize_path(root, path) }.uniq
   modules = data.fetch("modules")
   routes_by_path = paths.map { |path| HarnessRouting.matching_routes(modules, [path]) }
@@ -64,7 +65,8 @@ begin
     HarnessRouting.skill(root, name)
   end
   reads += skills.map { |skill| skill.fetch("path") }
-  validation = (references_only ? [] : routes).each_with_object([]) do |(scope, route), hints|
+  validation_routes = task_routes + (references_only ? [] : routes)
+  validation = validation_routes.each_with_object([]) do |(scope, route), hints|
     hints << {"scope" => scope}.merge(route["validation"]) if route.key?("validation")
   end
   updates = routes.each_with_object({}) do |(scope, route), owners|

@@ -14,7 +14,18 @@ LIST_FEATURES=0
 usage()
 {
     echo "usage: $0 [build|test|full] [--feature <name>] [--dry-run] [--list-features]" >&2
+    echo "       $0 static <base-revision>" >&2
 }
+
+if [[ "${1:-}" == static ]]; then
+    if [[ $# -ne 2 || -z "${2:-}" || "$2" == -* ]]; then
+        usage
+        exit 2
+    fi
+    cd "${ROOT_DIR}"
+    bash harness/scripts/xqc_harness_check.sh
+    exec ruby harness/scripts/check_c_style.rb "$2"
+fi
 
 while [[ "$#" -gt 0 ]]; do
     case "$1" in

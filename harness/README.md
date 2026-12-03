@@ -22,7 +22,7 @@ and discloses:
 - `references`: candidate sources to consult when relevant or when a
   [change rule](../AGENTS.md#change-rules) requires one, such as the nearest
   contract for a comment edit.
-- `validation`: scope hints and registered tests. Choose the level and
+- `validation`: commands from selected tasks, followed by path-specific hints and registered tests. Choose the level and
   required checks under the [validation rules](development/validation.md).
 - `update_when`: documents or configuration to update when the named condition occurs.
 
@@ -51,6 +51,8 @@ Select `harness` when changing this structure. Fix recurring friction in
 the owning rule, route, skill, or check. Real workflow walkthroughs guide
 route design. Keep deterministic regressions focused on reusable behavior.
 
+Select `validate` for scripted static checks, `test` for runtime evidence and
+`pr-review` for the final review of a published code PR.
 Use the [Harness check commands](development/validation.md#harness-checks),
 the [product validation entry point](development/validation.md#entry-point),
 and the [local run-state contract](config/run-state.md) for evidence.

@@ -14,7 +14,7 @@ description: Address actionable GitHub pull request review comments for xquic. U
    source, tests, or tooling. Inspect the surrounding source and caller path.
 4. Apply the smallest edits needed to satisfy the comment. Keep unrelated files and user-owned changes untouched.
 5. Re-read the modified path and verify the reviewer concern is actually handled.
-6. Follow `harness/skills/validate/SKILL.md` when the edit affects code, build, or tests.
+6. Select `validate` for static checks and `test` for applicable regression coverage.
 7. Summarize each comment with status: fixed, already addressed, needs user decision, or cannot verify.
 
 ## Guardrails

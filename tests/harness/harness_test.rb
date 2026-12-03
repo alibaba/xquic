@@ -411,13 +411,14 @@ class HarnessTest < Minitest::Test
   end
 
   def run_context(root, *args)
-    Open3.capture2e(ASCII, RbConfig.ruby, File.join(root, "harness/scripts/context.rb"), *args)
+    Open3.capture2e(ASCII, RbConfig.ruby, File.join(root, "harness/scripts/context.rb"), *args,
+                    binmode: true)
   end
 
   def select_context(root, *args)
     output, status = run_context(root, *args)
     assert status.success?, output
-    JSON.parse(output)
+    JSON.parse(output.force_encoding(Encoding::UTF_8))
   end
 
   def assert_cli_error(root, pattern, *args)

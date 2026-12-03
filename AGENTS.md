@@ -10,31 +10,20 @@ and working-branch gates before editing.
 
 ## Sources of Truth
 
-- For features and dependency setup, see [README.md](README.md).
-- Use [routing.yml](harness/routing.yml) for task, path, and skill routing.
+- [README.md](README.md) covers project features and dependency setup.
+- [harness/README.md](harness/README.md) indexes repository agent guidance.
+- [harness/routing.yml](harness/routing.yml) defines task, path, and skill routing.
   Discover with `ruby harness/scripts/context.rb --list` or `--skills`.
   Query with `ruby harness/scripts/context.rb --task <task> --path <path>`.
   Repeat options to combine contexts. Read applicable `read` sections and
   selected skills in full. Consult `references` as needed. Inspect unmatched paths.
-- Before editing C, durable comments, or docs, read the
-  [coding rules](harness/development/coding.md). Use `docs` for comment-only work
-  and read the nearest contract for the text being edited.
-- For builds, tests, and acceptance gates, use `scripts/validate.sh` and read
-  [validation](harness/development/validation.md). For new endpoint IDs, read
-  [case ID allocation](harness/development/case-ids.md) before implementation.
-- For module boundary changes, read the [architecture map](harness/spec/architecture.md).
-  For wire changes, read the closest module contract and applicable RFC or
-  implemented draft section before editing.
-- For changes to instructions, routing, skills, or checks, select `harness`
-  and read the [harness rules](harness/README.md).
-- For long tasks, reviewable plans, or handoff, select `long-task` and read
-  [planning and run state](harness/config/run-state.md).
-- Use `analysis` for symptoms, `issue-check` for alleged defects, and `issue`
-  to draft or submit an issue. Use `ci` for hosted-check failures and
-  `pr-comments` for review feedback.
-- For PR work, read [delivery](harness/development/delivery.md). Select `git`
-  for commits or pushes, `pr` for the PR body or draft, and `pr-review` for
-  the published base and head before moving a code PR out of draft.
+- [harness/development/](harness/development/) owns [coding rules](harness/development/coding.md),
+  [validation](harness/development/validation.md) via `scripts/validate.sh`,
+  [case ID allocation](harness/development/case-ids.md), and [delivery](harness/development/delivery.md).
+- [harness/spec/](harness/spec/) owns module contracts and the [architecture map](harness/spec/architecture.md).
+- [harness/skills/](harness/skills/) owns the task procedures registered in routing.
+- [harness/config/](harness/config/) owns configuration and [planning and run state](harness/config/run-state.md).
+- [harness/decisions/](harness/decisions/) records accepted design rationale.
 
 ## Change Rules
 
@@ -43,14 +32,24 @@ and working-branch gates before editing.
 - Stop and ask before destructive operations, protected-branch pushes, use of
   required private context, or public protocol changes without a source of truth.
   Never push directly to remote `main` or `master`.
+- Read the coding rules before editing C or documentation. For comment-only work,
+  use `docs` and read the nearest contract. Follow case ID allocation before
+  adding endpoint IDs.
+- Read the owning contract before changing module boundaries or wire behavior.
+  Read the architecture map for boundary changes and the exact RFC or implemented
+  draft section for wire changes.
 - Add or update happy-path and abnormal-path unit tests for every production
   behavior change. For endpoint-visible behavior, identify matching
   client-to-server coverage and record missing or unrun case evidence as a gap.
 - Cite the exact RFC or draft section in a test or nearby implementation
   comment when it materially explains the protocol invariant.
+- For code or test changes, inspect the owning Harness content through the path
+  routes and applicable `update_when` entries. Update affected contracts, routing,
+  guidance, and validation in the same change.
 - Run `ruby harness/scripts/check_c_style.rb <base-sha>` for incremental C
   style and vendor validation.
-- For harness changes, run the [static and regression checks](harness/README.md#maintain-and-verify).
+- Run the [static and regression checks](harness/README.md#maintain-and-verify)
+  before delivering code, test, or Harness changes.
 
 ## Done Evidence
 

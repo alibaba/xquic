@@ -1,0 +1,131 @@
+# frozen_string_literal: true
+
+require "cgi"
+require "open3"
+require "uri"
+
+class HarnessMarkdown
+  FENCE = /\A {0,3}(`{3,}|~{3,})[ \t]*(.*?)\s*\z/
+  LINK = /\]\((<[^>\n]+>|[^)\s]+)\)|^\[[^\]\n]+\]:[ \t]+(<[^>\n]+>|[^\s]+)/
+  HEADING = /\A {0,3}\#{1,6}[ \t]+(.+?)\s*\z/
+  HTML_ANCHOR = /<a\b[^>]*\b(?:id|name)=["']([^"']+)["'][^>]*>/i
+  UNDERSCORE_EMPHASIS = /(?<![\p{Alnum}_])(_{1,2})(?=\S)(.+?)(?<=\S)\1(?![\p{Alnum}_])/
+  Document = Struct.new(:prose, :examples)
+
+  def initialize(root)
+    @root = root
+    @documents = {}
+    @anchors = {}
+  end
+
+  def check(relative)
+    file = File.join(@root, relative)
+    document = document_at(file)
+    errors = document.prose.scan(LINK).flatten.compact.map do |target|
+      error = link_error(file, target)
+      "#{relative}: #{error}" if error
+    end.compact
+    document.examples.each do |line, source|
+      output, status = Open3.capture2e({"BASH_ENV" => nil}, "bash", "-n", stdin_data: source)
+      next if status.success?
+
+      errors << "#{relative}:#{line}: invalid Bash example: #{output.lines.first.to_s.strip}"
+    end
+    errors
+  end
+
+  private
+
+  def document_at(file)
+    @documents[file] ||= parse(File.read(file, encoding: "UTF-8"))
+  end
+
+  def parse(source)
+    prose = []
+    examples = []
+    fence = nil
+    example = nil
+    source.each_line.with_index(1) do |line, number|
+      marker = FENCE.match(line)
+      if fence
+        if marker && marker[2].empty? && marker[1].start_with?(fence)
+          fence = nil
+          example = nil
+        elsif example
+          example[1] << line
+        end
+      elsif marker
+        prose << "\n"
+        fence = marker[1]
+        if marker[2] == "bash check"
+          example = [number, String.new(encoding: "UTF-8")]
+          examples << example
+        end
+      else
+        prose << line
+      end
+    end
+    Document.new(prose.join.gsub(/<!--.*?-->/m, ""), examples)
+  end
+
+  def link_error(file, target)
+    href = target.sub(/\A<([^>]+)>\z/, '\\1')
+    return if /\A(?:[a-z][a-z0-9+.-]*:|\/\/)/i.match(href)
+
+    relative, fragment = href.split("#", 2)
+    relative = URI::DEFAULT_PARSER.unescape(relative)
+    destination = if relative.empty?
+                    file
+                  elsif relative.start_with?("/")
+                    File.expand_path(".#{relative}", @root)
+                  else
+                    File.expand_path(relative, File.dirname(file))
+                  end
+    unless (destination == @root || destination.start_with?(@root + "/")) && File.exist?(destination)
+      return "missing or external local link #{target}"
+    end
+    return if fragment.to_s.empty? || !File.file?(destination) || File.extname(destination).downcase != ".md"
+
+    anchor = URI::DEFAULT_PARSER.unescape(fragment)
+    "missing Markdown anchor #{target}" unless anchors(destination).include?(anchor)
+  end
+
+  def anchors(file)
+    @anchors[file] ||= begin
+      prose = document_at(file).prose
+      used = {}
+      headings(prose).each do |heading|
+        slug = heading_slug(heading)
+        anchor = slug
+        suffix = 0
+        while used.key?(anchor)
+          suffix += 1
+          anchor = "#{slug}-#{suffix}"
+        end
+        used[anchor] = true
+      end
+      used.keys + prose.scan(HTML_ANCHOR).flatten
+    end
+  end
+
+  def headings(prose)
+    previous = ""
+    prose.lines.each_with_object([]) do |line, result|
+      heading = HEADING.match(line)
+      if heading
+        result << heading[1].sub(/[ \t]+#+\z/, "")
+      elsif /\A {0,3}(?:=+|-+)[ \t]*\r?\n?\z/.match(line) && /\A\p{Alnum}/.match(previous)
+        result << previous
+      end
+      previous = line
+    end
+  end
+
+  def heading_slug(heading)
+    text = heading.gsub(/!?\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])/, '\\1').gsub(/<[^>]*>/, "")
+    text = text.split(/(`+[^`]*`+)/).map do |span|
+      span.start_with?("`") ? span : span.gsub(UNDERSCORE_EMPHASIS, '\\2')
+    end.join
+    CGI.unescapeHTML(text).strip.downcase.gsub(/[^\p{Alnum}\p{M}_ -]/, "").tr(" ", "-")
+  end
+end

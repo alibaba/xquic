@@ -201,68 +201,12 @@ run_command()
     "$@" 2>&1 | tee -a "${LOG_FILE}"
 }
 
-extract_cunit_summary()
-{
-    awk '
-    {
-        line = $0
-        sub(/^[0-9]+:[[:space:]]*/, "", line)
-        sub(/^[[:space:]]+/, "", line)
-        field_count = split(line, fields, /[[:space:]]+/)
-        is_summary = field_count == 6
-        is_summary = is_summary && fields[1] == "tests"
-        is_summary = is_summary && fields[2] ~ /^[0-9]+$/
-        is_summary = is_summary && fields[3] ~ /^[0-9]+$/
-        is_summary = is_summary && fields[4] ~ /^[0-9]+$/
-        is_summary = is_summary && fields[5] ~ /^[0-9]+$/
-
-        if (is_summary) {
-            summary = fields[2] " " fields[3] " " fields[4] " " fields[5]
-        }
-    }
-    END {
-        if (summary != "") {
-            print summary
-        }
-    }
-    ' "${LOG_FILE}"
-}
-
 verify_cunit_summary()
 {
-    local summary
-    local total
-    local ran
-    local passed
-    local failed
-
-    summary="$(extract_cunit_summary)"
-    if [[ -z "${summary}" ]]; then
-        log_line "CUnit gate failed: test summary was not found"
-        return 1
-    fi
-
-    read -r total ran passed failed <<< "${summary}"
-    log_line "CUnit summary: Total=${total} Ran=${ran}" \
-        "Passed=${passed} Failed=${failed}"
-
-    if (( failed != 0 )); then
-        log_line "CUnit gate failed: Failed=${failed}, expected 0"
-        return 1
-    fi
-
     if [[ -z "${TEST_NAME}" ]]; then
-        if (( ran != total )); then
-            log_line \
-                "CUnit gate failed: Ran=${ran} does not match Total=${total}"
-            return 1
-        fi
-
-        log_line "CUnit result: ${ran}/${total} CUnit tests, Failed=${failed}"
-
+        bash "${ROOT_DIR}/scripts/check_cunit_summary.sh" "${LOG_FILE}" 2>&1 | tee -a "${LOG_FILE}"
     else
-        log_line "CUnit focused result: ${ran}/${total} CUnit tests selected," \
-            "Failed=${failed}"
+        bash "${ROOT_DIR}/scripts/check_cunit_summary.sh" "${LOG_FILE}" --focused 2>&1 | tee -a "${LOG_FILE}"
     fi
 }
 

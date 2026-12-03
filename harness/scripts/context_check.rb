@@ -1,21 +1,8 @@
 # frozen_string_literal: true
 
 require "open3"
+require_relative "markdown_checks"
 require_relative "routing"
-
-def check_markdown(root, relative, errors)
-  file = File.join(root, relative)
-  content = File.read(file, encoding: "UTF-8")
-  local_links = content.scan(/\]\(([^)\s]+)\)|^\[[^\]\n]+\]:[ \t]+([^\s]+)/).flatten.compact
-  local_links.each do |target|
-    next if /\A(?:[a-z]+:|#)/i.match(target) || target.include?("<")
-
-    path = File.expand_path(target.split("#", 2).first, File.dirname(file))
-    unless (path == root || path.start_with?(root + "/")) && File.exist?(path)
-      errors << "#{relative}: missing or external local link #{target}"
-    end
-  end
-end
 
 def check_public_source(root, relative, errors)
   return if relative == "harness/scripts/context_check.rb"
@@ -88,9 +75,10 @@ begin
     harness/development/delivery.md harness/spec/architecture.md
     harness/decisions/records.md harness/scripts/context.rb
     harness/scripts/xqc_harness_check.sh harness/scripts/harness_manifest_check.rb
+    harness/scripts/markdown_checks.rb harness/scripts/check_change_range.rb
     .clang-format harness/scripts/check_c_style.rb harness/scripts/c_source.rb
     harness/scripts/c_record_layout.rb harness/scripts/c_unit_registrations.rb
-    scripts/validate.sh tests/harness/harness_test.rb
+    scripts/validate.sh scripts/check_cunit_summary.sh tests/harness/harness_test.rb
   ]
   required.each { |file| errors << "missing #{file}" unless File.file?(File.join(root, file)) }
   entry = File.read(File.join(root, "AGENTS.md"), encoding: "UTF-8")
@@ -139,7 +127,8 @@ begin
   Dir.glob(File.join(root, ".github/workflows/*.{yml,yaml}")).each do |file|
     sources << file[(root.length + 1)..-1] if File.file?(file)
   end
-  docs.each { |file| check_markdown(root, file, errors) }
+  markdown = HarnessMarkdown.new(root)
+  docs.each { |file| errors.concat(markdown.check(file)) }
   sources.each { |file| check_public_source(root, file, errors) }
   check_pr_body(root, ENV["XQC_PR_BODY_PATH"], errors)
   abort errors.uniq.join("\n") unless errors.empty?

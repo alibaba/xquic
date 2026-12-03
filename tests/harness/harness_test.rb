@@ -108,6 +108,10 @@ class HarnessTest
       assert_match(/sample\.c:2:\d+:.*clang-format/, result)
       refute_match(/sample\.c:1:/, result)
       assert_equal source, File.read(File.join(root, "sample.c"))
+
+      result, status = run_c_style(root, version: "17.0.6")
+      refute status.success?, result
+      assert_match(/clang-format 18 is required.*17\.0\.6/, result)
     end
   end
 
@@ -362,6 +366,117 @@ class HarnessTest
     end
   end
 
+  def test_markdown_checks_headings_and_marked_bash_examples
+    Dir.mktmpdir do |root|
+      File.write(File.join(root, "target.md"), <<~MARKDOWN)
+        # Café / Setup
+        ## Repeat
+        ## Repeat
+        ## _Café_ and `code_read`
+        <a id="manual-anchor"></a>
+
+        ```text
+        # Not a heading
+        ```
+      MARKDOWN
+      guide = File.join(root, "guide.md")
+      File.write(guide, <<~MARKDOWN)
+        ## Local
+        [Same file](#local)
+        [Heading](target.md#caf%C3%A9--setup)
+        [Duplicate heading](target.md#repeat-1)
+        [Formatted heading](<target.md#caf%C3%A9-and-code_read>)
+        [Explicit anchor][manual]
+        [manual]: target.md#manual-anchor
+
+        ```bash
+        example <placeholder>
+        ```
+
+        ```bash check
+        touch "$XQC_BASH_CHECK_SENTINEL"
+        ```
+      MARKDOWN
+      check = <<~'RUBY'
+        require "markdown_checks"
+        errors = HarnessMarkdown.new(ARGV.fetch(0)).check("guide.md")
+        abort errors.join("\n") unless errors.empty?
+      RUBY
+      args = [RbConfig.ruby, "-I", File.join(ROOT, "harness/scripts"), "-e", check, root]
+      sentinel = File.join(root, "executed")
+      env = ASCII.merge("XQC_BASH_CHECK_SENTINEL" => sentinel)
+      output, status = Open3.capture2e(env, *args)
+      assert status.success?, output
+      refute File.exist?(sentinel), "The syntax check executed a Bash example"
+
+      File.open(guide, "a") do |file|
+        file.write("\n[Hidden heading](target.md#not-a-heading)\n[Missing](#missing)\n\n```bash check\nif true\n```\n")
+      end
+      output, status = Open3.capture2e(env, *args)
+      refute status.success?, output
+      assert_match(/missing Markdown anchor target\.md#not-a-heading/, output)
+      assert_match(/missing Markdown anchor #missing/, output)
+      assert_match(/guide\.md:\d+: invalid Bash example/, output)
+    end
+  end
+
+  def test_shared_cunit_gate_requires_a_complete_run
+    Dir.mktmpdir do |root|
+      log = File.join(root, "cunit.log")
+      checker = File.join(ROOT, "scripts/check_cunit_summary.sh")
+      File.write(log, "1:                tests      4      4      4      0        0\n")
+      output, status = Open3.capture2e(ASCII, "bash", checker, log)
+      assert status.success?, output
+      assert_includes output, "4/4 CUnit tests"
+
+      File.write(log, "               tests      4      1      1      0        0\n")
+      output, status = Open3.capture2e(ASCII, "bash", checker, log)
+      refute status.success?, output
+      assert_match(/Ran=1 does not match Total=4/, output)
+      output, status = Open3.capture2e(ASCII, "bash", checker, log, "--focused")
+      assert status.success?, output
+      assert_includes output, "1/4 CUnit tests selected"
+
+      ["tests      0      0      0      0        0\n", "tests      4      4      3      1        0\n",
+       "tests      4      4      3      0        0\n", "100% tests passed\n"].each do |summary|
+        File.write(log, summary)
+        output, status = Open3.capture2e(ASCII, "bash", checker, log)
+        refute status.success?, output
+        assert_includes output, "CUnit gate failed:"
+      end
+    end
+  end
+
+  def test_pr_range_checks_only_candidate_commit_subjects
+    with_c_style_checkout("int value;\n") do |root|
+      base, status = Open3.capture2e("git", "rev-parse", "HEAD", chdir: root)
+      assert status.success?, base
+      base = base.strip
+      checker = File.join(ROOT, "harness/scripts/check_change_range.rb")
+      output, status = Open3.capture2e(ASCII, RbConfig.ruby, checker, base, base, "dev/sample", chdir: root)
+      assert status.success?, output
+
+      git = ["git", "-C", root, "-c", "user.name=Harness Test", "-c", "user.email=harness@example.test",
+             "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm"]
+      assert system(*git, "[=]: Verify candidate")
+      head, status = Open3.capture2e("git", "rev-parse", "HEAD", chdir: root)
+      assert status.success?, head
+      output, status = Open3.capture2e(ASCII, RbConfig.ruby, checker, base, head.strip, "dev/sample", chdir: root)
+      assert status.success?, output
+      assert_includes output, "1 commit"
+
+      assert system(*git, "Malformed subject")
+      head, status = Open3.capture2e("git", "rev-parse", "HEAD", chdir: root)
+      assert status.success?, head
+      output, status = Open3.capture2e(ASCII, RbConfig.ruby, checker, base, head.strip, "main", chdir: root)
+      refute status.success?, output
+      assert_match(/invalid development branch/, output)
+      output, status = Open3.capture2e(ASCII, RbConfig.ruby, checker, base, head.strip, "dev/sample", chdir: root)
+      refute status.success?, output
+      assert_match(/invalid commit subject: Malformed subject/, output)
+    end
+  end
+
   private
 
   def assert(condition, message = "Expected condition to be true")
@@ -413,9 +528,17 @@ class HarnessTest
     end
   end
 
-  def run_c_style(root, replacements = "", formatter: File.join(root, "formatter"))
+  def run_c_style(root, replacements = "", formatter: File.join(root, "formatter"), version: "18.1.8")
     if formatter == File.join(root, "formatter")
-      File.write(formatter, "#!/bin/sh\ncat >/dev/null\nprintf '%s' \"$FORMAT_OUTPUT\"\n")
+      File.write(formatter, <<~SHELL)
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then
+          printf '%s\\n' 'clang-format version #{version}'
+          exit 0
+        fi
+        cat >/dev/null
+        printf '%s' "$FORMAT_OUTPUT"
+      SHELL
       File.chmod(0o755, formatter)
     end
     env = ASCII.merge("CLANG_FORMAT" => formatter, "FORMAT_OUTPUT" => "<replacements>#{replacements}</replacements>")

@@ -53,3 +53,11 @@ For publication, apply the [PR gates](delivery.md#contribution-gates) and
 Use the header `[<type>]: <subject>`. Use `+` for new functionality, `-` for
 removal, `=` for behavior-preserving changes, and `~` for changed behavior.
 Separate the header, body, and footer with blank lines when present.
+
+Run the same check as PR CI with the PR's base SHA, head SHA, and head branch.
+The check validates the branch name and the non-merge commits introduced by
+this PR.
+
+```bash check
+ruby harness/scripts/check_change_range.rb "$base_sha" "$head_sha" "$head_branch"
+```

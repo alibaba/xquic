@@ -151,16 +151,16 @@ def check_changed_lines(path, lines, ranges, errors)
   end
 end
 
-def check_source(base, path, previous, formatter, errors)
-  if File.symlink?(path)
-    errors << "#{path}: C source must be a regular file"
-    return
-  end
-  return unless File.file?(path)
+def check_formatter_version(formatter)
+  output, status = Open3.capture2e(formatter, "--version", binmode: true)
+  return if status.success? && /\bclang-format version 18(?:[.\s]|\z)/.match(output)
 
-  ranges = changed_lines(base, path, previous)
-  return if ranges.empty?
+  abort "clang-format 18 is required (#{formatter} reported: #{output.lines.first.to_s.strip})"
+rescue Errno::ENOENT
+  abort "clang-format not found (#{formatter}); install clang-format 18 or set CLANG_FORMAT"
+end
 
+def check_source(path, ranges, formatter, errors)
   source = File.read(path, encoding: "UTF-8")
   raise ArgumentError, "#{path}: C source must be UTF-8" unless source.valid_encoding?
 
@@ -231,14 +231,22 @@ begin
   errors = []
   formatter = ENV.fetch("CLANG_FORMAT", "clang-format")
   paths = changed_paths(base)
+  source_changes = []
   paths.each do |path, previous|
     vendor_paths = [path, previous].compact.select { |name| name == "third_party" || name.start_with?("third_party/") }
     if !vendor_paths.empty?
       vendor_paths.each { |name| errors << "#{name}: vendored content must remain unchanged" }
     elsif path.end_with?(".c", ".h")
-      check_source(base, path, previous, formatter, errors)
+      if File.symlink?(path)
+        errors << "#{path}: C source must be a regular file"
+      elsif File.file?(path)
+        ranges = changed_lines(base, path, previous)
+        source_changes << [path, ranges] unless ranges.empty?
+      end
     end
   end
+  check_formatter_version(formatter) unless source_changes.empty?
+  source_changes.each { |path, ranges| check_source(path, ranges, formatter, errors) }
   if paths.any? { |path, _| path == CUnitRegistrations::PATH }
     check_cunit_registrations(base, errors)
   end

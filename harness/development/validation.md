@@ -7,7 +7,7 @@ pull requests can provide broader evidence.
 
 Use the repository-wide script from the repository root:
 
-```bash
+```bash check
 ./scripts/validate.sh build
 ./scripts/validate.sh test
 ```
@@ -66,16 +66,17 @@ Run the static gate and regression suite from the repository root in both the
 default locale and C/US-ASCII before delivering code, test, or Harness changes.
 Use the [formatter configured for the C style check](coding.md#static-check).
 
-```bash
+```bash check
 bash harness/scripts/xqc_harness_check.sh
 ruby tests/harness/harness_test.rb
 LC_ALL=C LANG=C RUBYOPT=-EUS-ASCII bash harness/scripts/xqc_harness_check.sh
 LC_ALL=C LANG=C RUBYOPT=-EUS-ASCII ruby tests/harness/harness_test.rb
 ```
 
-The static gate checks references, skill metadata, paths, CMake and CUnit
-registrations, and endpoint case ownership in discovery mode. The regression
-suite exercises the real formatter as well as routing and encoding fixtures.
+The static gate checks links and Markdown anchors, Bash examples marked
+`bash check`, skill metadata, paths, CMake and CUnit registrations, and endpoint
+case ownership in discovery mode. The regression suite exercises the real
+formatter as well as routing and encoding fixtures.
 
 ## Levels
 
@@ -103,12 +104,10 @@ pre-PR evidence for a production behavior change.
 
 `./scripts/validate.sh test`
 
-Runs the Build level and then the verbose CTest unit suite. The validator
-extracts and records CUnit's `Total`, `Ran`, `Passed`, and `Failed` counts.
-Resolve a failed build before continuing with tests.
-With `XQC_TEST_NAME` unset, the complete-suite gate requires `Ran == Total`
-and `Failed == 0`. A top-level `CTest 1/1` result alone does not satisfy this
-gate.
+Runs the Build level and then the verbose CTest unit suite. The shared
+[CUnit gate](../../scripts/check_cunit_summary.sh) records `Total`, `Ran`,
+`Passed`, and `Failed`. With `XQC_TEST_NAME` unset, it requires a nonempty suite
+with `Ran == Passed == Total` and `Failed == 0`.
 
 With `--feature <feature>`, the script applies only that feature's manifest
 flags, runs the complete unit suite, then reruns the feature unit tests listed
@@ -136,14 +135,13 @@ Before creating or moving a production code pull request to review:
    [case ID rules](case-ids.md#client-to-server-case-id-namespace).
 2. Run the complete local unit suite with no focused-test selector:
 
-   ```bash
+   ```bash check
    unset XQC_TEST_NAME
    ./scripts/validate.sh test
    ```
 
-3. Confirm the emitted CUnit summary reports `Ran == Total` and `Failed == 0`.
-   Record the real result as `<Ran>/<Total> CUnit tests`; do not use
-   `CTest 1/1` as the unit-suite evidence or substitute a fixed example count.
+3. Record the shared gate's actual `<Ran>/<Total> CUnit tests` result in the
+   validation evidence.
 4. Run targeted client-to-server commands only when the relevant blocks can be
    executed directly and recorded without the legacy full `case_test.sh` suite.
    Use `XQC_BUILD_DIR=build ./scripts/validate.sh full` only when explicitly
@@ -167,6 +165,7 @@ current head.
 
 The [Build workflow](../../.github/workflows/build.yml) runs Ubuntu
 BoringSSL and BabaSSL jobs with CUnit and selected parallel endpoints.
+Both jobs use the shared CUnit count gate.
 The macOS job builds. QUIC and WebTransport interoperability have their own
 [workflows](../../.github/workflows/).
 The BoringSSL job runs the static harness check before dependency setup,

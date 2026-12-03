@@ -6,7 +6,7 @@ these sources from ignored locations.
 
 ## Select context
 
-```bash
+```bash check
 ruby harness/scripts/context.rb --list
 ruby harness/scripts/context.rb --skills
 ruby harness/scripts/context.rb --task analysis --task test --path tests/case_test/tls/handshake.sh

@@ -60,7 +60,7 @@ in the Git diff with `git add -N` or staging.
 
 Use `clang-format` 18, as in CI, or set `CLANG_FORMAT` to its executable. A
 diff with changed C lines and the [Harness regression suite](validation.md#harness-checks)
-require the formatter.
+require the formatter. The C check verifies its major version before formatting.
 
 | Rule | Check |
 | --- | --- |
@@ -84,6 +84,8 @@ or summaries that can be regenerated from nearby code.
   decisions that future agents or maintainers must know.
 - Keep one authority per rule. Link to the owning document from the action or
   decision that needs it. Give examples and historical material a specific purpose.
+- Use fenced `bash check` for Bash examples the static gate should check with
+  `bash -n`. Use plain `bash` for illustrative snippets with shell placeholders.
 - For module behavior, record ownership, lifetime, invariants, and relevant
   tests from source, public headers, and the governing protocol. Cite the exact
   RFC or implemented draft revision and applicable section for protocol rules.
@@ -132,4 +134,5 @@ procedures.
 - Its path matches its normative, informative, or decision role.
 - It does not duplicate manifest routing or validation tables.
 - It does not encode a one-off task, issue, branch, or local environment.
-- Relative links and referenced commands still resolve.
+- Relative links resolve to their files and Markdown anchors. Marked Bash
+  examples pass syntax checks. Verify that referenced commands are available.

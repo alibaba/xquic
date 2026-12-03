@@ -69,6 +69,15 @@ module HarnessRouting
     raise ArgumentError, "invalid skill name: #{name}" unless NAME.match(name.to_s)
 
     path = context_file(root, "harness/skills/#{name}/SKILL.md")
+    metadata = skill_frontmatter(root, path)
+    description = metadata["description"] if metadata.is_a?(Hash)
+    unless description.is_a?(String) && description.include?("Use when") && metadata["name"] == name
+      raise ArgumentError, "invalid skill frontmatter: #{path}"
+    end
+    {"name" => name, "description" => description, "path" => path}
+  end
+
+  def skill_frontmatter(root, path)
     lines = []
     File.foreach(File.join(root, path), encoding: "UTF-8") do |line|
       lines << line
@@ -78,12 +87,7 @@ module HarnessRouting
       raise ArgumentError, "missing skill frontmatter: #{path}"
     end
 
-    metadata = yaml(lines[1...-1].join)
-    description = metadata["description"] if metadata.is_a?(Hash)
-    unless description.is_a?(String) && description.include?("Use when") && metadata["name"] == name
-      raise ArgumentError, "invalid skill frontmatter: #{path}"
-    end
-    {"name" => name, "description" => description, "path" => path}
+    yaml(lines[1...-1].join)
   end
 
   def path_matches?(pattern, path)

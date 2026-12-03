@@ -34,7 +34,7 @@ def changed_lines(base, path, previous)
   end
 end
 
-def report_comments(path, lines, changed, errors)
+def spliced_comment_source(lines)
   # C removes backslash-newline before tokenizing comments and literals.
   starts = []
   source = String.new(encoding: Encoding::BINARY)
@@ -42,21 +42,31 @@ def report_comments(path, lines, changed, errors)
     starts << source.bytesize
     source << line.b.sub(/\\\r?\n\z/, "")
   end
+  [source, starts]
+end
+
+def report_comments(path, lines, changed, errors)
+  source, starts = spliced_comment_source(lines)
   tokens = %r{^[ \t]*\#[ \t]*(?:include(?:_next)?|import)[ \t]*<[^>\n]*> |
              (#{CSource::BLOCK_COMMENT}) | #{CSource::STRING} | #{CSource::CHARACTER} | (#{CSource::LINE_COMMENT})}x
   source.scan(tokens) do |block, line_comment|
-    next unless block || line_comment
+    comment = block || line_comment
+    next unless comment
 
     offset = Regexp.last_match.begin(0)
     first = CSource.line_number(starts, offset)
-    last = CSource.line_number(starts, offset + (block || line_comment).bytesize - 1)
+    last = CSource.line_number(starts, offset + comment.bytesize - 1)
     if line_comment
-      line = (first..last).find { |number| changed[number] }
-      errors << "#{path}:#{line}:1: use a block comment instead of a C line comment" if line
+      report_line_comment(path, first..last, changed, errors)
     elsif block.include?("\n") && block.end_with?("*/")
       report_block_comment(path, lines, first..last, changed, errors)
     end
   end
+end
+
+def report_line_comment(path, range, changed, errors)
+  line = range.find { |number| changed[number] }
+  errors << "#{path}:#{line}:1: use a block comment instead of a C line comment" if line
 end
 
 def report_block_comment(path, lines, range, changed, errors)
@@ -64,30 +74,50 @@ def report_block_comment(path, lines, range, changed, errors)
   return if comment_lines.any? { |line| /\\\r?\n\z/.match(line) }
 
   indent = Regexp.escape(comment_lines.first[/\A[ \t]*/])
+  boundary = {
+    range.begin => /\A#{indent}\/\*[*!]?\z/,
+    range.end => /\A#{indent} \*\/\z/
+  }
+  body = /\A#{indent} \*(?: .*|)\z/
   range.each do |number|
     next unless changed[number]
 
-    pattern = if number == range.begin
-                /\A#{indent}\/\*[*!]?\z/
-              elsif number == range.end
-                /\A#{indent} \*\/\z/
-              else
-                /\A#{indent} \*(?: .*|)\z/
-              end
+    pattern = boundary.fetch(number, body)
     unless pattern.match(lines[number - 1].chomp)
       errors << "#{path}:#{number}:1: use the XQUIC multiline block comment layout"
     end
   end
 end
 
-def report_formatting(formatter, path, source, starts, changed, groups, errors)
+def formatter_args(formatter, path, scope)
   args = [formatter, "--style=file:#{File.expand_path('.clang-format')}", "--assume-filename=#{path}",
           "--output-replacements-xml"]
-  scope = changed.keys | groups.flatten
   scope.sort.slice_when { |before, after| after != before + 1 }.each do |group|
     args << "--lines=#{group.first}:#{group.last}"
   end
-  output, stderr, status = Open3.capture3(*args, stdin_data: source, binmode: true)
+  args
+end
+
+def formatting_edits(result, starts)
+  result.elements.to_a("replacement").map do |replacement|
+    offset = Integer(replacement.attributes["offset"])
+    length = Integer(replacement.attributes["length"])
+    first = CSource.line_number(starts, offset)
+    last = CSource.line_number(starts, offset + [length - 1, 0].max)
+    FormattingEdit.new(offset, length, replacement.text.to_s, first, last)
+  end
+end
+
+def affected_formatting_lines(edits, scope)
+  selected = scope.each_with_object({}) { |line, lookup| lookup[line] = true }
+  edits.map do |edit|
+    (edit.first_line..edit.last_line).find { |line| selected[line] }
+  end.compact.uniq
+end
+
+def report_formatting(formatter, path, source, starts, changed, groups, errors)
+  scope = changed.keys | groups.flatten
+  output, stderr, status = Open3.capture3(*formatter_args(formatter, path, scope), stdin_data: source, binmode: true)
   unless status.success?
     errors << "#{path}: clang-format failed (#{status.exitstatus}): #{stderr.strip}"
     return
@@ -100,23 +130,25 @@ def report_formatting(formatter, path, source, starts, changed, groups, errors)
     return
   end
 
-  edits = result.elements.to_a("replacement").map do |replacement|
-    offset = Integer(replacement.attributes["offset"])
-    length = Integer(replacement.attributes["length"])
-    first = CSource.line_number(starts, offset)
-    last = CSource.line_number(starts, offset + [length - 1, 0].max)
-    FormattingEdit.new(offset, length, replacement.text.to_s, first, last)
-  end
+  edits = formatting_edits(result, starts)
   remaining = edits - CRecordLayout.preserved_padding(groups, edits, source, starts)
-  selected = scope.each_with_object({}) { |line, lookup| lookup[line] = true }
-  affected = remaining.map do |edit|
-    (edit.first_line..edit.last_line).find { |line| selected[line] }
-  end.compact
-  affected.uniq.each do |line|
+  affected_formatting_lines(remaining, scope).each do |line|
     errors << "#{path}:#{line}:1: format this change with clang-format"
   end
 rescue Errno::ENOENT
   errors << "#{path}: clang-format not found (#{formatter}); install it or set CLANG_FORMAT"
+end
+
+def check_changed_lines(path, lines, ranges, errors)
+  ranges.each_with_object({}) do |range, changed|
+    range.each do |number|
+      changed[number] = true
+      line = lines.fetch(number - 1).chomp
+      errors << "#{path}:#{number}:81: line exceeds 80 columns" if line.length > 80
+      errors << "#{path}:#{number}:1: use spaces instead of tabs" if line.include?("\t")
+      errors << "#{path}:#{number}:1: remove trailing whitespace" if /[ \t]\z/.match(line)
+    end
+  end
 end
 
 def check_source(base, path, previous, formatter, errors)
@@ -133,53 +165,43 @@ def check_source(base, path, previous, formatter, errors)
   raise ArgumentError, "#{path}: C source must be UTF-8" unless source.valid_encoding?
 
   lines = source.lines
-  changed = {}
-  ranges.each do |range|
-    range.each do |number|
-      changed[number] = true
-      line = lines.fetch(number - 1).chomp
-      errors << "#{path}:#{number}:81: line exceeds 80 columns" if line.length > 80
-      errors << "#{path}:#{number}:1: use spaces instead of tabs" if line.include?("\t")
-      errors << "#{path}:#{number}:1: remove trailing whitespace" if /[ \t]\z/.match(line)
-    end
-  end
+  changed = check_changed_lines(path, lines, ranges, errors)
   report_comments(path, lines, changed, errors)
   starts = CSource.line_starts(lines)
   groups = CRecordLayout.touched_groups(path, source, starts, changed, errors)
   report_formatting(formatter, path, source, starts, changed, groups, errors)
 end
 
-def check_cunit_registrations(base, errors)
-  path = CUnitRegistrations::PATH
-  return unless File.file?(path)
+def previous_cunit_registrations(base, path)
+  return [] if git("ls-tree", base, "--", path).empty?
 
-  previous = if git("ls-tree", base, "--", path).empty?
-               ""
-             else
-               git("show", "#{base}:#{path}").force_encoding("UTF-8")
-             end
-  existing = CUnitRegistrations.read(previous).map { |entry| [entry.label, entry.callback] }
-  registrations = CUnitRegistrations.read(File.read(path, encoding: "UTF-8"))
+  previous = git("show", "#{base}:#{path}").force_encoding("UTF-8")
+  CUnitRegistrations.read(previous).map { |entry| [entry.label, entry.callback] }
+end
+
+def report_unknown_cunit_registrations(base, path, registrations, errors)
   unknown = registrations.select { |entry| entry.callback.nil? }
-  unless unknown.empty?
-    touched = changed_lines(base, path, nil)
-    unknown.each do |entry|
-      if touched.any? { |range| range.begin <= entry.last_line && range.end >= entry.line }
-        errors << "#{path}:#{entry.line}:1: cannot check CUnit naming for this registration expression"
-      end
-    end
-  end
-  added = registrations.select { |entry| entry.callback && !existing.include?([entry.label, entry.callback]) }
-  return if added.empty?
+  return if unknown.empty?
 
-  unit_sources = git("ls-files", "-z", "--", "tests/unittest/").force_encoding("UTF-8").split("\0")
-  definitions = unit_sources.flat_map do |file|
-    if file.end_with?(".c") && File.file?(file) && !File.symlink?(file)
-      CUnitRegistrations.definitions(File.read(file, encoding: "UTF-8"))
-    else
-      []
-    end
+  touched = changed_lines(base, path, nil)
+  unknown.each do |entry|
+    next unless touched.any? { |range| range.begin <= entry.last_line && range.end >= entry.line }
+
+    errors << "#{path}:#{entry.line}:1: cannot check CUnit naming for this registration expression"
   end
+end
+
+def cunit_definitions
+  unit_sources = git("ls-files", "-z", "--", "tests/unittest/").force_encoding("UTF-8").split("\0")
+  unit_sources.flat_map do |file|
+    next [] unless file.end_with?(".c") && File.file?(file) && !File.symlink?(file)
+
+    CUnitRegistrations.definitions(File.read(file, encoding: "UTF-8"))
+  end
+end
+
+def report_cunit_definitions(path, added, errors)
+  definitions = cunit_definitions
   added.each do |entry|
     location = "#{path}:#{entry.line}:1"
     if !CUnitRegistrations::NAME.match(entry.callback)
@@ -188,6 +210,17 @@ def check_cunit_registrations(base, errors)
       errors << "#{location}: define void #{entry.callback}(void) in a CUnit source file"
     end
   end
+end
+
+def check_cunit_registrations(base, errors)
+  path = CUnitRegistrations::PATH
+  return unless File.file?(path)
+
+  existing = previous_cunit_registrations(base, path)
+  registrations = CUnitRegistrations.read(File.read(path, encoding: "UTF-8"))
+  report_unknown_cunit_registrations(base, path, registrations, errors)
+  added = registrations.select { |entry| entry.callback && !existing.include?([entry.label, entry.callback]) }
+  report_cunit_definitions(path, added, errors) unless added.empty?
 end
 
 begin

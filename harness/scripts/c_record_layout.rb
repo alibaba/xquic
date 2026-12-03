@@ -17,20 +17,25 @@ module CRecordLayout
     groups = []
     code.to_enum(:scan, TOKENS).each do |token|
       marker = Regexp.last_match
-      if token.end_with?("{")
-        stack << (token == "{" ? nil : Record.new(marker.end(0), 0, false, nil, []))
-      elsif token == "}"
+      case token
+      when "{"
+        stack << nil
+      when "}"
         record = stack.pop
-        if record
-          record.members.uniq.slice_when { |before, after| after != before + 1 }.each do |group|
-            groups << group if group.any? { |line| changed[line] }
-          end
-        end
-      elsif (record = stack.last)
-        inspect_member(path, code, starts, changed, errors, record, token, marker)
+        groups.concat(changed_member_groups(record.members, changed)) if record
+      when RECORD_OPEN
+        stack << Record.new(marker.end(0), 0, false, nil, [])
+      else
+        record = stack.last
+        inspect_member(path, code, starts, changed, errors, record, token, marker) if record
       end
     end
     groups
+  end
+
+  def changed_member_groups(members, changed)
+    members.uniq.slice_when { |before, after| after != before + 1 }
+           .select { |group| group.any? { |line| changed[line] } }
   end
 
   def inspect_member(path, code, starts, changed, errors, record, token, marker)
@@ -39,34 +44,39 @@ module CRecordLayout
     when ")", "]" then record.depth -= 1
     when "," then record.multiple = true if record.depth.zero?
     when ";"
-      return unless record.depth.zero?
-
-      first = CSource.line_number(starts, code.index(/\S/, record.start))
-      last = CSource.line_number(starts, marker.begin(0))
-      if record.multiple || first == record.last_line
-        line = (first..last).find { |number| changed[number] }
-        errors << "#{path}:#{line}:1: declare one member per line" if line
-      end
-      record.members << first if first == last
-      record.last_line = last
-      record.start = marker.end(0)
-      record.multiple = false
+      finish_member(path, code, starts, changed, errors, record, marker) if record.depth.zero?
     end
+  end
+
+  def finish_member(path, code, starts, changed, errors, record, marker)
+    first = CSource.line_number(starts, code.index(/\S/, record.start))
+    last = CSource.line_number(starts, marker.begin(0))
+    if record.multiple || first == record.last_line
+      line = (first..last).find { |number| changed[number] }
+      errors << "#{path}:#{line}:1: declare one member per line" if line
+    end
+    record.members << first if first == last
+    record.last_line = last
+    record.start = marker.end(0)
+    record.multiple = false
   end
 
   def preserved_padding(groups, edits, source, starts)
     candidates = edits.select { |edit| shrinks_member_padding?(edit, source, starts) }
                       .group_by(&:first_line)
-    groups.each_with_object([]) do |group, preserved|
-      edits = group.map { |line| candidates.fetch(line, []) }
-      next unless edits.all? { |entries| entries.length == 1 }
+    groups.flat_map { |group| uniform_padding_edits(group, candidates) }
+  end
 
-      edits = edits.flatten
-      # A uniform reduction preserves the relative columns of every declaration.
-      if edits.map { |edit| edit.length - edit.text.bytesize }.uniq.length == 1
-        preserved.concat(edits)
-      end
-    end
+  def uniform_padding_edits(group, candidates)
+    per_line = group.map { |line| candidates.fetch(line, []) }
+    return [] unless per_line.all? { |entries| entries.length == 1 }
+
+    edits = per_line.flatten
+    # A uniform reduction preserves the relative columns of every declaration.
+    reductions = edits.map { |edit| edit.length - edit.text.bytesize }.uniq
+    return [] unless reductions.length == 1
+
+    edits
   end
 
   def shrinks_member_padding?(edit, source, starts)

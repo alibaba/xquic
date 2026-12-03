@@ -54,22 +54,24 @@ def check_adapters(root, errors)
   check_public_source(root, "CLAUDE.md", errors)
 end
 
+def pr_body_paths(body)
+  words = body.scan(/`([^`]*)`/).flatten.flat_map { |span| span.delete("\n").split }
+  paths = words.map do |word|
+    word.sub(/\A[A-Za-z_][A-Za-z0-9_]*=/, "").sub(%r{\A\./}, "")
+        .gsub(/\A['"]|['",.;:)]\z/, "")
+  end
+  paths.reject { |path| path.start_with?("-", "$", "/", "http://", "https://") || /[<>]/.match(path) }
+       .select { |path| path.include?("/") || path.end_with?(".md", ".rb", ".sh", ".yml", ".yaml") }
+end
+
 def check_pr_body(root, body_path, errors)
   return if body_path.to_s.empty?
 
-  spans = File.read(body_path, encoding: "UTF-8").scan(/`([^`]*)`/).flatten
-  spans.each do |span|
-    span.delete("\n").split.each do |word|
-      path = word.sub(/\A[A-Za-z_][A-Za-z0-9_]*=/, "").sub(%r{\A\./}, "")
-      path = path.gsub(/\A['"]|['",.;:)]\z/, "")
-      next if path.start_with?("-", "$", "/", "http://", "https://")
-      next if path.include?("<") || path.include?(">")
-      next unless path.include?("/") || path.end_with?(".md", ".rb", ".sh", ".yml", ".yaml")
-
-      absolute = File.expand_path(path, root)
-      unless absolute.start_with?(root + "/") && File.exist?(absolute)
-        errors << "PR body references missing path #{path}"
-      end
+  body = File.read(body_path, encoding: "UTF-8")
+  pr_body_paths(body).each do |path|
+    absolute = File.expand_path(path, root)
+    unless absolute.start_with?(root + "/") && File.exist?(absolute)
+      errors << "PR body references missing path #{path}"
     end
   end
 rescue SystemCallError => error

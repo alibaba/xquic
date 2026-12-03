@@ -205,24 +205,28 @@ def validate_tasks(root, tasks, errors, disclosed)
   return unless tasks.is_a?(Hash)
   errors << "tasks must contain a task" if tasks.empty?
 
-  registered = []
-  tasks.each do |name, task|
-    path = "tasks.#{name}"
-    errors << "#{path}: invalid task name" unless HarnessRouting::NAME.match(name.to_s)
-    require_hash(task, path, errors)
-    next unless task.is_a?(Hash)
+  registered = tasks.flat_map { |name, task| validate_task(root, name, task, errors, disclosed) }
+  validate_registered_skills(root, registered, errors)
+end
 
-    reject_unknown_fields(task, %w[when module_context read references skills], path, errors)
-    unless task["when"].is_a?(String) && !task["when"].strip.empty?
-      errors << "#{path}.when must describe the task trigger"
-    end
-    unless %w[read references].include?(task.fetch("module_context", "read"))
-      errors << "#{path}.module_context must be read or references"
-    end
-    check_context_lists(root, task, path, errors, disclosed)
-    registered.concat(string_list(task, "skills", path, errors))
+def validate_task(root, name, task, errors, disclosed)
+  path = "tasks.#{name}"
+  errors << "#{path}: invalid task name" unless HarnessRouting::NAME.match(name.to_s)
+  require_hash(task, path, errors)
+  return [] unless task.is_a?(Hash)
+
+  reject_unknown_fields(task, %w[when module_context read references skills], path, errors)
+  unless task["when"].is_a?(String) && !task["when"].strip.empty?
+    errors << "#{path}.when must describe the task trigger"
   end
+  unless %w[read references].include?(task.fetch("module_context", "read"))
+    errors << "#{path}.module_context must be read or references"
+  end
+  check_context_lists(root, task, path, errors, disclosed)
+  string_list(task, "skills", path, errors)
+end
 
+def validate_registered_skills(root, registered, errors)
   skills = Dir.glob(File.join(root, "harness/skills/*/SKILL.md")).map do |file|
     File.basename(File.dirname(file))
   end
@@ -261,52 +265,62 @@ def validate_routes(root, collection, root_path, errors, disclosed)
   errors << "modules must contain a module" if root_path == "modules" && collection.empty?
 
   collection.each do |name, route|
-    path = "#{root_path}.#{name}"
-    errors << "#{path}: invalid route name" unless HarnessRouting::NAME.match(name.to_s)
-    require_hash(route, path, errors)
-    next unless route.is_a?(Hash)
+    validate_route(root, name, route, root_path, errors, disclosed)
+  end
+end
 
-    allowed = %w[paths optional_paths read references update_when validation submodules features feature_flags]
-    reject_unknown_fields(route, allowed, path, errors)
-    patterns = string_list(route, "paths", path, errors)
-    optional = string_list(route, "optional_paths", path, errors)
-    errors << "#{path} must define paths or optional_paths" if patterns.empty? && optional.empty?
-    patterns.each { |entry| check_path_or_glob_exists(root, entry, "#{path}.paths", errors) }
-    optional.each { |entry| check_path_or_glob_exists(root, entry, "#{path}.optional_paths", errors, optional: true) }
-    check_context_lists(root, route, path, errors, disclosed)
-    validate_validation(route["validation"], "#{path}.validation", errors) if route.key?("validation")
-    if route.key?("update_when")
-      updates = route["update_when"]
-      require_hash(updates, "#{path}.update_when", errors)
-      if updates.is_a?(Hash)
-        updates.each_key do |trigger|
-          string_list(updates, trigger, "#{path}.update_when", errors).each do |file|
-            check_file_exists(root, file, "#{path}.update_when.#{trigger}", errors)
-          end
-        end
-      end
+def validate_route(root, name, route, root_path, errors, disclosed)
+  path = "#{root_path}.#{name}"
+  errors << "#{path}: invalid route name" unless HarnessRouting::NAME.match(name.to_s)
+  require_hash(route, path, errors)
+  return unless route.is_a?(Hash)
+
+  allowed = %w[paths optional_paths read references update_when validation submodules features feature_flags]
+  reject_unknown_fields(route, allowed, path, errors)
+  validate_route_paths(root, route, path, errors)
+  check_context_lists(root, route, path, errors, disclosed)
+  validate_validation(route["validation"], "#{path}.validation", errors) if route.key?("validation")
+  validate_route_updates(root, route["update_when"], "#{path}.update_when", errors) if route.key?("update_when")
+  validate_feature_scope(route, root_path, path, errors)
+  HarnessRouting::NESTED_ROUTES.each do |key|
+    validate_routes(root, route[key], "#{path}.#{key}", errors, disclosed) if route.key?(key)
+  end
+end
+
+def validate_route_paths(root, route, path, errors)
+  patterns = string_list(route, "paths", path, errors)
+  optional = string_list(route, "optional_paths", path, errors)
+  errors << "#{path} must define paths or optional_paths" if patterns.empty? && optional.empty?
+  patterns.each { |entry| check_path_or_glob_exists(root, entry, "#{path}.paths", errors) }
+  optional.each { |entry| check_path_or_glob_exists(root, entry, "#{path}.optional_paths", errors, optional: true) }
+end
+
+def validate_route_updates(root, updates, path, errors)
+  require_hash(updates, path, errors)
+  return unless updates.is_a?(Hash)
+
+  updates.each_key do |trigger|
+    string_list(updates, trigger, path, errors).each do |file|
+      check_file_exists(root, file, "#{path}.#{trigger}", errors)
     end
-    feature = /\Amodules\.[^.]+\.features\z/.match(root_path)
-    if !feature && (route.key?("feature_flags") ||
-        (route["validation"].is_a?(Hash) && route["validation"].key?("unit")))
-      errors << "#{path} must be a module feature to declare CMake flags or registered units"
-    end
-    if route.key?("features") && root_path != "modules"
-      errors << "#{path}.features must be declared directly under a module"
-    end
-    HarnessRouting::NESTED_ROUTES.each do |key|
-      validate_routes(root, route[key], "#{path}.#{key}", errors, disclosed) if route.key?(key)
-    end
+  end
+end
+
+def validate_feature_scope(route, root_path, path, errors)
+  feature = /\Amodules\.[^.]+\.features\z/.match(root_path)
+  validation = route["validation"]
+  if !feature && (route.key?("feature_flags") || (validation.is_a?(Hash) && validation.key?("unit")))
+    errors << "#{path} must be a module feature to declare CMake flags or registered units"
+  end
+  if route.key?("features") && root_path != "modules"
+    errors << "#{path}.features must be declared directly under a module"
   end
 end
 
 def validate_feature_profiles(root, modules, errors)
   return unless modules.is_a?(Hash)
 
-  cmake = File.read(File.join(root, "CMakeLists.txt"), encoding: "UTF-8")
-  units = File.read(File.join(root, CUnitRegistrations::PATH), encoding: "UTF-8")
-  options = cmake.scan(/^\s*option\s*\(\s*([A-Za-z0-9_]+)/).flatten
-  tests = CUnitRegistrations.read(units).map(&:label).compact
+  options, tests = feature_profile_catalogs(root)
   owners = {}
   modules.each do |module_name, route|
     next unless route.is_a?(Hash) && route["features"].is_a?(Hash)
@@ -315,20 +329,36 @@ def validate_feature_profiles(root, modules, errors)
       path = "modules.#{module_name}.features.#{name}"
       errors << "#{path}: duplicate feature already owned by #{owners[name]}" if owners.key?(name)
       owners[name] = module_name
-      next unless feature.is_a?(Hash)
+      validate_feature_profile(feature, path, options, tests, errors)
+    end
+  end
+end
 
-      string_list(feature, "feature_flags", path, errors).each do |flag|
-        option, value = flag.split("=", 2)
-        if value.to_s.empty? || !options.include?(option)
-          errors << "#{path}.feature_flags lists unknown or invalid CMake option #{flag}"
-        end
-      end
-      validation = feature["validation"]
-      next unless validation.is_a?(Hash)
+def feature_profile_catalogs(root)
+  cmake = File.read(File.join(root, "CMakeLists.txt"), encoding: "UTF-8")
+  units = File.read(File.join(root, CUnitRegistrations::PATH), encoding: "UTF-8")
+  options = cmake.scan(/^\s*option\s*\(\s*([A-Za-z0-9_]+)/).flatten
+  tests = CUnitRegistrations.read(units).map(&:label).compact
+  [options, tests]
+end
 
-      string_list(validation, "unit", "#{path}.validation", errors).each do |name|
-        errors << "#{path}.validation.unit lists unknown CUnit test #{name}" unless tests.include?(name)
-      end
+def validate_feature_profile(feature, path, options, tests, errors)
+  return unless feature.is_a?(Hash)
+
+  validate_feature_flags(feature, path, options, errors)
+  validation = feature["validation"]
+  return unless validation.is_a?(Hash)
+
+  string_list(validation, "unit", "#{path}.validation", errors).each do |test_name|
+    errors << "#{path}.validation.unit lists unknown CUnit test #{test_name}" unless tests.include?(test_name)
+  end
+end
+
+def validate_feature_flags(feature, path, options, errors)
+  string_list(feature, "feature_flags", path, errors).each do |flag|
+    option, value = flag.split("=", 2)
+    if value.to_s.empty? || !options.include?(option)
+      errors << "#{path}.feature_flags lists unknown or invalid CMake option #{flag}"
     end
   end
 end

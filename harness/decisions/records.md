@@ -4,7 +4,7 @@
 
 Repository instructions are shared across contributors and tools. Keep the
 public harness portable and put optional environment material in ignored
-`harness/private/`. The [ownership guide](../README.md#ownership) defines
+`harness/private/`. The [context rules](../development/coding.md#public-and-private-context) define
 the current boundaries.
 
 ## ADR-H002: Select context by task and path
@@ -32,7 +32,7 @@ separate. The [delivery gate](../development/delivery.md) owns PR requirements.
 Audience and load order can change independently of authority. A module
 contract needs one owner even when referenced by several tasks. Keep
 accepted rationale here and link the applicable rule in the
-[ownership guide](../README.md#ownership).
+[documentation authority guide](../development/coding.md#authority).
 
 ## ADR-H006: Derive contributor configuration from Git
 

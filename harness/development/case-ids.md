@@ -117,9 +117,11 @@ Apply these allocation rules before running a new case:
    pre-publication scans. If no duplicate exists, retain the result locally and
    apply the [remaining review gates](delivery.md#aggregate-gate). If duplicate
    IDs exist, the lowest pull-request number keeps each reservation. Every later
-   pull request using that ID must
-   remain or return to draft, mark local regression incomplete, allocate a new
+   pull request using that ID must remain or return to draft, allocate a new
    ID, update all selectors and this registry, rerun the complete validation
    gate, and refresh its evidence. A reservation is released when its pull
    request closes without merge or publishes a head that no longer contains
    the ID.
+
+If an allocation conflicts, mark local regression incomplete in the PR
+summary and identify the conflicting ID and pull request.

@@ -16,50 +16,34 @@ ruby harness/scripts/context.rb --task analysis --task test --path tests/case_te
 and descriptions from frontmatter. A query selects matching modules by path
 and discloses:
 
-- `read`: required documents and selected skills for the chosen task or path.
-  Read their applicable sections and follow links under the stated condition.
-- `references`: supporting contracts, sources, or tests to choose by behavior.
-- `validation`: scope hints and registered tests for the selected paths.
-- `update_when`: owners to update when the named condition occurs.
+- `read`: required context from the selected tasks, matching paths, and skills.
+  A code query includes shared development rules and any required module
+  contract. Read the applicable sections of each file once.
+- `references`: candidate sources to consult when relevant or when a
+  [change rule](../AGENTS.md#change-rules) requires one, such as the nearest
+  contract for a comment edit.
+- `validation`: scope hints and registered tests. Choose the level and
+  required checks under the [validation rules](development/validation.md).
+- `update_when`: documents or configuration to update when the named condition occurs.
 
 Query an initial symptom by task, then query the resulting paths. Unknown
 task names and missing context files fail. Unmatched paths are explicit.
-A task with `module_context: references` exposes module documents as optional
-and suppresses module validation hints. A combined task that requires
-module context takes precedence.
-Apply the [validation rules](development/validation.md) before executing a
-hint, especially the explicit full-suite gate.
+When every selected task sets `module_context: references`, path-required
+documents are returned under `references` and path validation hints are
+omitted. Combining with another task restores path-required reads and hints.
 
 ## Ownership
 
-| Location | Owns |
-| --- | --- |
-| [routing.yml](routing.yml) | Task, path, skill, and validation routing |
-| [development/](development/) | Workflow and shared coding, validation, case ID, and delivery requirements |
-| [spec/](spec/) | Architecture and module or protocol contracts |
-| [skills/](skills/) | Task-specific procedures and triggers |
-| [config/](config/) | Engineering configuration and the local run lifecycle |
-| [decisions/](decisions/) | Accepted rationale |
-| [scripts/](scripts/) | Deterministic selection and consistency checks |
+The [root source index](../AGENTS.md#sources-of-truth) lists directory ownership.
+Use the [documentation rules](development/coding.md#authority) when assigning
+authority and the [context rules](development/coding.md#public-and-private-context)
+when deciding what to publish.
 
-Keep one authority per rule. Link to it from downstream procedures. For module
-behavior, record ownership, lifetime, invariants, and relevant tests using
-source, public headers, and the governing protocol. Shared paths should expose
-potentially relevant contracts as references. Dedicated paths should disclose
-their owning contract directly. Use a submodule for context-only grouping and
-a feature for public validation profiles. Register specifications in a
-`read` or `references` list. Required glob patterns must match the tree.
-
-Use prose links to identify the action or decision that requires the target.
-For protocol rules, link to the exact RFC or implemented draft revision and
-the applicable section. Give examples and historical material a named purpose.
-
-Public harness content should work without private state. Keep private
-context in ignored `harness/private/`. Local adapters may point to this harness
-but cannot supply required public steps. Resolve contributor-owned remotes and
-workspace locations from Git or the user request. Keep personal forks and
-absolute home paths out of public procedures. The
-[run-state contract](config/run-state.md) governs local evidence.
+Shared paths should expose potentially relevant contracts as references.
+Dedicated paths should disclose their owning contract directly. Use a submodule
+for context-only grouping and a feature for public validation profiles.
+Register specifications in a `read` or `references` list. Required glob
+patterns must match the tree.
 
 ## Maintain and verify
 
@@ -67,15 +51,6 @@ Select `harness` when changing this structure. Fix recurring friction in
 the owning rule, route, skill, or check. Real workflow walkthroughs guide
 route design. Keep deterministic regressions focused on reusable behavior.
 
-```bash
-bash harness/scripts/xqc_harness_check.sh
-ruby tests/harness/harness_test.rb
-```
-
-Run the same checks under `LC_ALL=C LANG=C RUBYOPT=-EUS-ASCII`. The regression
-suite runs the real C formatter. Use `clang-format` 18 on `PATH` or set
-`CLANG_FORMAT` to its executable. The static
-gate checks references, skill metadata, paths, CMake and CUnit registrations,
-and endpoint case ownership in discovery mode. Product validation uses
-`scripts/validate.sh`. Endpoint operations are documented with the
-[runner](../tests/case_test/README.md).
+Use the [Harness check commands](development/validation.md#harness-checks),
+the [product validation entry point](development/validation.md#entry-point),
+and the [local run-state contract](config/run-state.md) for evidence.

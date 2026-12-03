@@ -60,27 +60,33 @@ class HarnessTest
   def test_root_entry_links_to_development_constraints
     guide = File.read(File.join(ROOT, "AGENTS.md"), encoding: "UTF-8")
     headings = guide.lines.map(&:strip)
-    ["Mandatory Preflight", "Sources of Truth", "Change Rules", "Done Evidence"].each do |section|
+    ["Mandatory Preflight", "Project Structure", "Sources of Truth", "Change Rules", "Done Evidence"].each do |section|
       assert_includes headings, "## #{section}"
     end
+    assert headings.index("## Project Structure") < headings.index("## Sources of Truth")
     refute_includes guide, "CONTRIBUTING.md"
-    %w[README.md coding.md validation.md case-ids.md delivery.md].each do |name|
-      assert_match(%r{\]\(harness/development/#{Regexp.escape(name)}(?:#[^)]+)?\)}, guide)
+    %w[README.md README.md#commit-messages coding.md#c-style coding.md#what-to-write
+       coding.md#static-check validation.md#harness-checks case-ids.md#client-to-server-case-id-namespace
+       delivery.md#publication-workflow delivery.md#aggregate-gate].each do |target|
+      assert_includes guide, "](harness/development/#{target})"
     end
+    assert_includes guide, "](harness/skills/issue-check/SKILL.md)"
   end
 
   def test_project_tasks_disclose_their_development_constraints
-    workflow = "harness/development/README.md"
+    development = "harness/development/README.md"
     coding = "harness/development/coding.md"
     validation = "harness/development/validation.md"
     delivery = "harness/development/delivery.md"
     {
-      "code" => [workflow, coding, validation],
+      "code" => [development, coding, validation],
       "docs" => [coding],
       "build" => [validation],
       "test" => [validation],
-      "pr" => [delivery, validation],
-      "pr-review" => [delivery, validation],
+      "issue-check" => ["harness/skills/issue-check/SKILL.md"],
+      "git" => ["harness/skills/xquic-safe-push/SKILL.md"],
+      "pr" => [delivery, validation, "harness/skills/xquic-pr-formatting/SKILL.md"],
+      "pr-review" => [delivery, validation, "harness/skills/xquic-pr-pre-review/SKILL.md"],
     }.each do |task, required|
       read = select_context(ROOT, "--task", task).fetch("read")
       assert_empty required - read, "#{task} is missing required development context"
@@ -440,6 +446,7 @@ class HarnessTest
               read: [docs/style.md]
             test:
               when: Verify behavior
+              read: [docs/style.md]
               skills: [check]
           modules:
             transport:

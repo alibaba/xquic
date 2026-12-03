@@ -59,7 +59,7 @@ diagnostics without rewriting files. Include newly created C and header files
 in the Git diff with `git add -N` or staging.
 
 Use `clang-format` 18, as in CI, or set `CLANG_FORMAT` to its executable. A
-diff with changed C lines and the [Harness regression suite](../README.md#maintain-and-verify)
+diff with changed C lines and the [Harness regression suite](validation.md#harness-checks)
 require the formatter.
 
 | Rule | Check |
@@ -82,7 +82,11 @@ or summaries that can be regenerated from nearby code.
 
 - Record behavior contracts, boundaries, commands, validation obligations, and
   decisions that future agents or maintainers must know.
-- Prefer links to canonical sources over copied tables or duplicated maps.
+- Keep one authority per rule. Link to the owning document from the action or
+  decision that needs it. Give examples and historical material a specific purpose.
+- For module behavior, record ownership, lifetime, invariants, and relevant
+  tests from source, public headers, and the governing protocol. Cite the exact
+  RFC or implemented draft revision and applicable section for protocol rules.
 - Keep path, module, docs, tests, and feature-gate routing in
   `harness/routing.yml`.
 - Put behavior contracts in `harness/spec/` and shared development
@@ -116,7 +120,11 @@ For comment-only changes, use the [documentation validation rules](validation.md
 
 Committed docs are public/open unless explicitly marked as templates. Private
 or environment-specific context belongs under ignored `harness/private/` and
-must not be required for ordinary public tasks.
+must not be required for ordinary public tasks. Local adapters may link to the
+public Harness. Keep all required public steps in the repository's public
+guidance. Resolve contributor-owned remotes and workspace locations from Git
+or the user request. Keep personal forks and absolute home paths out of public
+procedures.
 
 ## Review Checklist
 

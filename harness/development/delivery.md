@@ -55,13 +55,6 @@ short suite-level description when there is no endpoint case ID. Keep commands,
 test function names, `case_print_result` names, logs, namespace ranges, tested
 SHAs, and successful reservation scans with the underlying evidence.
 
-## Case-ID Coordination
-
-For new or changed case IDs, apply the
-[case ID registry](case-ids.md#client-to-server-case-id-namespace) through
-publication. Report a conflict as incomplete local regression and name the
-blocker.
-
 ## Publication Workflow
 
 When the local gate passes, select `git` to push the scoped branch and `pr`
@@ -69,11 +62,14 @@ to create a draft or update the existing PR. Keep follow-up updates in draft
 until the active task is to move a validated head toward review. An explicit
 local-only stop ends work before publication.
 
+Follow the [case ID registry](case-ids.md#client-to-server-case-id-namespace)
+through publication for new or changed case IDs.
+
 Verify the published number, URL, base and head SHAs, title, body and line
 breaks, applicable issue and RFC linkage, aggregate gate, and review state
 after each submission or update. Refresh the mechanism, validation cases, and
 aggregate results for the current base-to-head diff after a published head
-changes. Apply the case-ID and pre-review gates before moving a code PR to review.
+changes.
 
 ## Aggregate Gate
 

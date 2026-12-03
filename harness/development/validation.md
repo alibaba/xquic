@@ -60,11 +60,22 @@ runtime coverage does not apply.
 For Reliable Reset TLS ticket policy changes, apply the
 [ticket validation contract](../spec/transport/reliable-stream-reset.md#validation-contract).
 
-Harness-only changes must also run:
+## Harness Checks
+
+Run the static gate and regression suite from the repository root in both the
+default locale and C/US-ASCII before delivering code, test, or Harness changes.
+Use the [formatter configured for the C style check](coding.md#static-check).
 
 ```bash
 bash harness/scripts/xqc_harness_check.sh
+ruby tests/harness/harness_test.rb
+LC_ALL=C LANG=C RUBYOPT=-EUS-ASCII bash harness/scripts/xqc_harness_check.sh
+LC_ALL=C LANG=C RUBYOPT=-EUS-ASCII ruby tests/harness/harness_test.rb
 ```
+
+The static gate checks references, skill metadata, paths, CMake and CUnit
+registrations, and endpoint case ownership in discovery mode. The regression
+suite exercises the real formatter as well as routing and encoding fixtures.
 
 ## Levels
 
@@ -122,8 +133,7 @@ Before creating or moving a production code pull request to review:
 
 1. Confirm the [required coverage](#required-coverage-contract). When
    adding or changing a case ID, apply the
-   [case ID rules](case-ids.md#client-to-server-case-id-namespace), including
-   the pre- and post-publication scans when publishing a change.
+   [case ID rules](case-ids.md#client-to-server-case-id-namespace).
 2. Run the complete local unit suite with no focused-test selector:
 
    ```bash
@@ -185,8 +195,7 @@ During test development, run one registered CUnit test by name:
 XQC_TEST_NAME=xqc_test_h3_stream ./scripts/validate.sh test
 ```
 
-A focused test is fast feedback, not a replacement for the complete local unit
-gate.
+For delivery, apply the [complete local unit gate](#mandatory-local-pre-pr-gate).
 
 Supported environment variables:
 

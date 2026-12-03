@@ -3,13 +3,13 @@ version: 4
 
 tasks:
   code:
-    when: Implement or change code, tests, or tooling
+    when: Change implementation, product tests, build definitions, or product validation and automation
     read:
       - harness/development/README.md
       - harness/development/coding.md
       - harness/development/validation.md
   docs:
-    when: Edit documentation or comments without changing behavior
+    when: Edit project documentation or comments without changing behavior or agent instructions
     module_context: references
     read: [harness/development/coding.md]
   analysis:

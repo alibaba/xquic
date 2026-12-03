@@ -4,8 +4,8 @@ This document is a navigation aid and boundary description. Detailed behavior
 belongs in module documentation, public headers, tests, and the protocol
 specifications that XQUIC implements.
 
-See the [development workflow](../development/README.md) for change gates and
-the order in which to apply them.
+See the [development gates](../development/README.md) for requirements that
+apply to repository changes.
 
 ## Repository Map
 

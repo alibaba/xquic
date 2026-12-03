@@ -385,6 +385,9 @@ class HarnessTest
         [Same file](#local "inline title")
         [`Code label`](#local 'title')
         [Parenthetical](#local (title))
+        [Empty destination](<> "current document")
+        A multiline `example [literal](missing.md)
+        ends here` before [a real link](#local).
         `[code](missing.md)` and ``[example](#absent) with `tick` inside``
         Unmatched ` before a real link [still checked](#local)
         [Heading](target.md#caf%C3%A9--setup)
@@ -420,10 +423,22 @@ class HarnessTest
         file.puts %q{[titled](#absent-parens (details))}
         file.puts %q{\` [visible](#escaped-ticks) \`}
         file.puts %q{Unmatched ` before [visible](#unclosed-tick)}
+        file.puts <<~MARKDOWN
+
+          # Heading with a lone `
+          [visible](#after-heading) ends in a lone `
+
+          - First item ` [visible](#first-item)
+          - Second item `
+
+          > A quotation ends with a lone `
+          ## [Visible heading](<#quoted-heading>) and another `
+        MARKDOWN
       end
       output, status = Open3.capture2e(env, *args)
       refute status.success?, output
-      %w[#absent #absent-single #absent-parens #escaped-ticks #unclosed-tick].each do |anchor|
+      %w[#absent #absent-single #absent-parens #escaped-ticks #unclosed-tick
+         #after-heading #first-item <#quoted-heading>].each do |anchor|
         assert_includes output.lines.map(&:strip), "guide.md: missing Markdown anchor #{anchor}"
       end
       refute_includes output, "missing.md"

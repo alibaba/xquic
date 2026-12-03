@@ -27,7 +27,7 @@ class HarnessMarkdown
     file = File.join(@root, relative)
     document = document_at(file)
     errors = []
-    document.prose.split(/\n[ \t]*\n/).each do |paragraph|
+    each_inline_block(document.prose) do |paragraph|
       paragraph.scan(INLINE_TOKEN) do |_ticks, inline, reference|
         target = inline || reference
         next unless target
@@ -46,6 +46,31 @@ class HarnessMarkdown
   end
 
   private
+
+  # Code spans can cross lines inside one block. Isolate headings, list
+  # items and quote containers before looking for matching backticks.
+  def each_inline_block(prose)
+    paragraph = +""
+    previous_depth = 0
+    prose.each_line do |line|
+      prefix = line[/\A(?: {0,3}>[ \t]?)+/].to_s
+      depth = prefix.count(">")
+      content = line[prefix.length..-1]
+      standalone = HEADING.match(content) || /\A {0,3}(?:=+|-+|\*{3,}|_{3,})\s*\z/.match(content)
+      item = /\A[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/.match(content)
+      if depth != previous_depth || item || standalone || content.strip.empty?
+        yield paragraph unless paragraph.empty?
+        paragraph.clear
+      end
+      if standalone
+        yield content
+      else
+        paragraph << content
+      end
+      previous_depth = depth
+    end
+    yield paragraph unless paragraph.empty?
+  end
 
   def document_at(file)
     @documents[file] ||= parse(File.read(file, encoding: "UTF-8"))
@@ -84,7 +109,7 @@ class HarnessMarkdown
     href = href.gsub(/\\([[:punct:]])/, '\\1')
     return if /\A(?:[a-z][a-z0-9+.-]*:|\/\/)/i.match(href)
 
-    relative, fragment = href.split("#", 2)
+    relative, _, fragment = href.partition("#")
     relative = URI::DEFAULT_PARSER.unescape(relative)
     destination = if relative.empty?
                     file

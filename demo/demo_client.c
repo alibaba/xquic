@@ -18,6 +18,7 @@
 #include <string.h>
 #include <event2/event.h>
 #include "common.h"
+#include "xqc_demo_event.h"
 #include "xqc_hq.h"
 #ifdef XQC_ENABLE_WEBTRANSPORT
 #include "xqc_wt_echo_client.h"
@@ -661,13 +662,7 @@ void
 xqc_demo_cli_set_event_timer(xqc_usec_t wake_after, void *eng_user_data)
 {
     xqc_demo_cli_ctx_t *ctx = (xqc_demo_cli_ctx_t *) eng_user_data;
-    //printf("xqc_engine_wakeup_after %llu us, now %llu\n", wake_after, xqc_now());
-
-    struct timeval tv;
-    tv.tv_sec = wake_after / 1000000;
-    tv.tv_usec = wake_after % 1000000;
-    event_add(ctx->ev_engine, &tv);
-
+    xqc_demo_arm_timer(ctx->ev_engine, wake_after);
 }
 
 

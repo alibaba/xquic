@@ -81,9 +81,15 @@ xqc_moqt_connect(xqc_engine_t *engine, const xqc_moqt_config_t *config,
                        alpn, user_data);
 }
 
-static xqc_moqt_stream_t *
-xqc_moqt_stream_attach(xqc_moqt_session_t *s, xqc_stream_t *transport)
+xqc_moqt_stream_t *
+xqc_moqt_stream_allocate(xqc_moqt_session_t *s, xqc_stream_t *transport)
 {
+    if (s == NULL || s->closed) {
+        return NULL;
+    }
+    if (s->stream_count >= s->config.max_streams) {
+        return NULL;
+    }
     xqc_moqt_stream_t *st = xqc_calloc(1, sizeof(*st));
     if (st == NULL) {
         xqc_moqt_session_close(s, XQC_MOQT_INTERNAL_ERROR);
@@ -95,7 +101,6 @@ xqc_moqt_stream_attach(xqc_moqt_session_t *s, xqc_stream_t *transport)
     s->streams = st;
     s->stream_count++;
     xqc_init_list_head(&st->tx);
-    xqc_stream_set_user_data(transport, st);
     if (xqc_stream_is_recv_only(s->conn->conn_type, xqc_stream_id(transport))) {
         st->deadline = xqc_monotonic_timestamp() + s->config.timeout;
         xqc_moqt_timer_update(s);
@@ -125,15 +130,11 @@ xqc_moqt_stream_created(xqc_stream_t *transport, void *data)
         xqc_stream_close_with_error(transport, XQC_MOQT_RESET_EXCESSIVE_LOAD);
         return -XQC_ELIMIT;
     }
-    xqc_moqt_stream_t *st = xqc_moqt_stream_attach(s, transport);
+    xqc_moqt_stream_t *st = xqc_moqt_stream_allocate(s, transport);
     if (st == NULL) {
         return -XQC_EMALLOC;
     }
-    if (xqc_stream_get_direction(transport) == XQC_STREAM_BIDI && !s->ready) {
-        /* Section 6.3 permits refusing streams received before SETUP. */
-        st->discarded = 1;
-        xqc_stream_close(transport);
-    }
+    xqc_stream_set_user_data(transport, st);
     return XQC_OK;
 }
 
@@ -198,10 +199,11 @@ xqc_moqt_stream_read(xqc_stream_t *transport, void *data)
             return xqc_stream_close_with_error(transport,
                                                XQC_MOQT_RESET_EXCESSIVE_LOAD);
         }
-        st = xqc_moqt_stream_attach(s, transport);
+        st = xqc_moqt_stream_allocate(s, transport);
         if (st == NULL) {
             return -XQC_EMALLOC;
         }
+        xqc_stream_set_user_data(transport, st);
     }
     if (st->reading) {
         return XQC_OK;
@@ -306,7 +308,14 @@ xqc_moqt_stream_closed(xqc_stream_t *transport, void *data)
         return XQC_OK;
     }
     xqc_moqt_session_t *s = st->session;
-    if (st->kind == XQC_MOQT_STREAM_CONTROL
+    if (st->session_cleanup && !s->closed) {
+        /*
+         * WT draft-16 section 6: RESET can precede CONNECT close metadata.
+         * Keep the detached control until session closure supplies its error.
+         */
+        return XQC_OK;
+    }
+    if (!s->closed && st->kind == XQC_MOQT_STREAM_CONTROL
         && s->conn->conn_state < XQC_CONN_STATE_CLOSING)
     {
         /* Section 6.3: a control stream cannot FIN/reset during the session. */

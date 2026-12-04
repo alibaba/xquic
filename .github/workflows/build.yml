@@ -123,6 +123,10 @@ jobs:
       timeout-minutes: 30
       run: |
         set -o pipefail
+        # The test endpoints ask for 1 MB socket buffers, which the kernel
+        # caps at net.core.rmem_max and wmem_max, 208 KB by default: the
+        # loopback then drops datagrams of the larger bursts.
+        sudo sysctl -w net.core.rmem_max=4194304 net.core.wmem_max=4194304
         cd build
         keyfile=server.key
         certfile=server.crt
@@ -287,6 +291,10 @@ jobs:
       timeout-minutes: 30
       run: |
         set -o pipefail
+        # The test endpoints ask for 1 MB socket buffers, which the kernel
+        # caps at net.core.rmem_max and wmem_max, 208 KB by default: the
+        # loopback then drops datagrams of the larger bursts.
+        sudo sysctl -w net.core.rmem_max=4194304 net.core.wmem_max=4194304
         cd build
         keyfile=server.key
         certfile=server.crt

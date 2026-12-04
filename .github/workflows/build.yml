@@ -41,6 +41,17 @@ jobs:
           bash harness/scripts/xqc_harness_check.sh
         fi
 
+    - name: Check pull request branch and commits
+      if: github.event_name == 'pull_request'
+      env:
+        XQC_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        XQC_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+      run: |
+        if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+          git fetch --no-tags --unshallow origin "$GITHUB_SHA"
+        fi
+        ruby harness/scripts/check_change_range.rb "$XQC_PR_BASE" "$XQC_PR_HEAD" "$GITHUB_HEAD_REF"
+
     - name: Linux Setup
       timeout-minutes: 5
       run: |
@@ -54,6 +65,7 @@ jobs:
         sudo env DEBIAN_FRONTEND=noninteractive \
           apt-get "${apt_options[@]}" install -y \
             build-essential \
+            clang-format-18 \
             libcunit1 \
             libcunit1-dev \
             libcunit1-doc \
@@ -61,6 +73,19 @@ jobs:
             python3-lxml \
             python3-pip \
             gcovr
+
+    - name: Check harness regressions
+      env:
+        CLANG_FORMAT: clang-format-18
+      run: |
+        /usr/bin/ruby tests/harness/harness_test.rb
+        LC_ALL=C LANG=C RUBYOPT=-EUS-ASCII /usr/bin/ruby tests/harness/harness_test.rb
+
+    - name: Check pull request C style
+      if: github.event_name == 'pull_request'
+      env:
+        CLANG_FORMAT: clang-format-18
+      run: /usr/bin/ruby harness/scripts/check_c_style.rb 'HEAD^1'
 
     - name: Update Submodule
       run: |
@@ -141,10 +166,9 @@ jobs:
     - name: Check Test Result
       run: |
         echo "unit test:"
-        cat xquic_test.log | grep "Test:"
-        unit_passed=`cat xquic_test.log | grep "Test:" | grep "passed" | wc -l`
-        unit_failed=`cat xquic_test.log | grep "Test:" | grep "FAILED" | wc -l`
-        echo -e "\033[32m unit test passed:$unit_passed failed:$unit_failed \033[0m\n"
+        grep "Test:" xquic_test.log || true
+        unit_result=0
+        bash scripts/check_cunit_summary.sh xquic_test.log || unit_result=$?
 
         echo "case test:"
         if [ -f xquic_case_test.log ]; then
@@ -155,7 +179,7 @@ jobs:
           case_result=`cat xquic_case_status`
         fi
 
-        if [ $unit_failed -eq 0 ] && [ "$case_result" -eq 0 ] ; then
+        if [ "$unit_result" -eq 0 ] && [ "$case_result" -eq 0 ]; then
           echo "===== All test case passed! ======"
         else
           echo "====== Find test case failed! ======"
@@ -306,33 +330,19 @@ jobs:
 
     - name: Check Test Result
       run: |
-        log_file=xquic_test_ubuntu_24_babassl.log
-        unit_summary=$(awk '
-          $1 == "tests" && NF == 6 && $2 ~ /^[0-9]+$/ \
-            && $3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ && $5 ~ /^[0-9]+$/ {
-            summary = $2 " " $3 " " $4 " " $5
-          }
-          END {print summary}
-        ' "$log_file")
-        read -r unit_total unit_ran unit_passed unit_failed \
-          <<< "${unit_summary:-0 0 0 1}"
+        unit_result=0
+        bash scripts/check_cunit_summary.sh xquic_test_ubuntu_24_babassl.log || unit_result=$?
         case_result=1
         if [ -f xquic_case_status_ubuntu_24_babassl ]; then
           case_result=`cat xquic_case_status_ubuntu_24_babassl`
         fi
 
-        echo "unit test total:$unit_total ran:$unit_ran" \
-          "passed:$unit_passed failed:$unit_failed"
         echo "case test result:$case_result"
         if [ -f xquic_case_test_ubuntu_24_babassl.log ]; then
           cat xquic_case_test_ubuntu_24_babassl.log | grep -E '^\[case-test:[^]]+\] .+ >>>>>>>> pass:' || true
         fi
 
-        if [ "$unit_total" -gt 0 ] \
-          && [ "$unit_ran" -eq "$unit_total" ] \
-          && [ "$unit_passed" -eq "$unit_total" ] \
-          && [ "$unit_failed" -eq 0 ] \
-          && [ "$case_result" -eq 0 ]; then
+        if [ "$unit_result" -eq 0 ] && [ "$case_result" -eq 0 ]; then
           echo "===== All unit and case tests passed! ====="
         else
           echo "===== Unit or case test failed! ====="

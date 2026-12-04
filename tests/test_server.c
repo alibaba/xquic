@@ -3247,9 +3247,11 @@ int main(int argc, char *argv[]) {
         conn_settings.receive_timestamps_exponent = 0;
     }
 
-    /* Shrink the per-connection send queue budget so a PATH_CHALLENGE flood
+    /*
+     * Shrink the per-connection send queue budget so a PATH_CHALLENGE flood
      * exhausts it within one burst, which is what makes the drop path in
-     * xqc_write_path_response_frame_to_packet observable. */
+     * xqc_write_path_response_frame_to_packet observable.
+     */
     if (g_test_case == XQC_TEST_CASE_PATH_RESPONSE_BUDGET_DROP) {
         conn_settings.sndq_packets_used_max = 64;
     }
@@ -3362,10 +3364,12 @@ int main(int argc, char *argv[]) {
         return -1;
     }
 
-    /* XQ-02 case 727: budget below the cumulative 3x2000 sparse frames but
+    /*
+     * XQ-02 case 727: budget below the cumulative 3x2000 sparse frames but
      * above two fully in-flight rounds, delivered via
      * xqc_server_set_conn_settings; the connection survives only if
-     * RESET_STREAM returns the per-stream budget */
+     * RESET_STREAM returns the per-stream budget
+     */
     if (g_test_case == 727) {
         conn_settings.max_buffered_stream_frames = 5000;
     }

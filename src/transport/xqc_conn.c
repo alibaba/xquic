@@ -400,9 +400,11 @@ xqc_server_set_conn_settings(xqc_engine_t *engine, const xqc_conn_settings_t *se
     }
 
     if (settings->max_buffered_stream_frames > 0) {
-        engine->default_conn_settings.max_buffered_stream_frames = settings->max_buffered_stream_frames;
+        engine->default_conn_settings.max_buffered_stream_frames
+            = settings->max_buffered_stream_frames;
     } else {
-        engine->default_conn_settings.max_buffered_stream_frames = XQC_DEFAULT_CONN_STREAM_FRAME_BUFFERED_COUNT;
+        engine->default_conn_settings.max_buffered_stream_frames
+            = XQC_DEFAULT_CONN_STREAM_FRAME_BUFFERED_COUNT;
     }
 }
 
@@ -701,9 +703,9 @@ xqc_conn_set_ack_ext_local_settings(xqc_trans_settings_t *local_settings, const 
          * also what the local transport parameters advertise, so the
          * advertised limit always matches the enforced limit.
          */
-        local_settings->max_receive_timestamps_per_ack =
-            xqc_min(settings->max_receive_timestamps_per_ack,
-                    XQC_MAX_RECEIVE_TIMESTAMPS_PER_ACK);
+        local_settings->max_receive_timestamps_per_ack
+            = xqc_min(settings->max_receive_timestamps_per_ack,
+                      XQC_MAX_RECEIVE_TIMESTAMPS_PER_ACK);
         local_settings->receive_timestamps_exponent = settings->receive_timestamps_exponent;
     }
 }
@@ -782,7 +784,8 @@ xqc_conn_create(xqc_engine_t *engine, xqc_cid_t *dcid, xqc_cid_t *scid,
     xc->conn_settings.max_ack_delay = xqc_min(xc->conn_settings.max_ack_delay, XQC_DEFAULT_MAX_ACK_DELAY);
 
     if (xc->conn_settings.max_buffered_stream_frames == 0) {
-        xc->conn_settings.max_buffered_stream_frames = engine->default_conn_settings.max_buffered_stream_frames;
+        xc->conn_settings.max_buffered_stream_frames
+            = engine->default_conn_settings.max_buffered_stream_frames;
     }
 
     if (xc->conn_settings.datagram_redundant_probe) {

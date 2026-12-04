@@ -53,9 +53,11 @@
  */
 #define XQC_MAX_STREAM_FRAME_BUFFERED_COUNT     8192    /* max buffered frame nodes per stream */
 
-/* default aggregate cap of buffered STREAM frame nodes per connection (8x per-stream cap) */
-#define XQC_DEFAULT_CONN_STREAM_FRAME_BUFFERED_COUNT    65536
-
+/*
+ * default aggregate cap of buffered STREAM frame nodes per connection
+ * (8x per-stream cap)
+ */
+#define XQC_DEFAULT_CONN_STREAM_FRAME_BUFFERED_COUNT 65536
 
 /* xquic will not send stateless reset to packets which are smaller than
    XQC_STATELESS_RESET_PKT_MIN_LEN */

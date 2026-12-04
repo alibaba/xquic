@@ -19,12 +19,14 @@
 char XQC_TEST_ILL_FRAME_1[] = {0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
 char XQC_TEST_ZERO_LEN_NEW_TOKEN_FRAME[] = {0x07, 0x00};
 char XQC_TEST_STREAM_FRAME[] = {0x0a, 0x00, 0x01, 0x00};
-/* xqc_need_padding() is internal to xqc_conn.c and has no header declaration,
+/*
+ * xqc_need_padding() is internal to xqc_conn.c and has no header declaration,
  * but the path response padding assertions below have to go through the same
  * production decision as the send path rather than calling the generator
- * unconditionally. */
-xqc_int_t xqc_need_padding(xqc_connection_t *conn, xqc_packet_out_t *packet_out);
-
+ * unconditionally.
+ */
+xqc_int_t xqc_need_padding(xqc_connection_t *conn,
+                           xqc_packet_out_t *packet_out);
 
 static void xqc_test_conn_close_error_type(unsigned char *frame,
     size_t frame_len, xqc_conn_err_type_t expected_type);
@@ -87,7 +89,6 @@ xqc_test_process_frame()
     xqc_engine_destroy(conn->engine);
 }
 
-
 /*
  * PATH_CHALLENGE flood coverage. RFC 9000 Section 19.17 requires one
  * PATH_RESPONSE per received challenge, while Section 8.2.2 constrains the
@@ -96,27 +97,29 @@ xqc_test_process_frame()
  * 1200-byte datagram each.
  */
 
-/* Challenge data stays in [0xC0, 0xDF] so it never contains the 0x1b response
+/*
+ * Challenge data stays in [0xC0, 0xDF] so it never contains the 0x1b response
  * frame type, which lets an echoed response be located in the packet buffer
  * without assuming any frame alignment. The 32-bit (seed, idx) value is spread
  * over the 8 bytes in 5-bit chunks, which covers all 32 bits and therefore
- * keeps every (seed, idx) pair distinct. */
+ * keeps every (seed, idx) pair distinct.
+ */
 static void
 xqc_test_path_challenge_data(unsigned char *data, unsigned char seed, int idx)
 {
-    uint64_t v = ((uint64_t) seed << 24) | (uint64_t) idx;
-    int j;
+    uint64_t v = ((uint64_t)seed << 24) | (uint64_t)idx;
+    int      j;
 
     for (j = 0; j < XQC_PATH_CHALLENGE_DATA_LEN; j++) {
-        data[j] = (unsigned char) (0xC0 + ((v >> (j * 5)) & 0x1F));
+        data[j] = (unsigned char)(0xC0 + ((v >> (j * 5)) & 0x1F));
     }
 }
 
 static size_t
 xqc_test_build_path_challenges(unsigned char *buf, int cnt, unsigned char seed)
 {
-    size_t off = 0;
-    int i, j;
+    size_t        off = 0;
+    int           i, j;
     unsigned char data[XQC_PATH_CHALLENGE_DATA_LEN];
 
     for (i = 0; i < cnt; i++) {
@@ -132,7 +135,8 @@ xqc_test_build_path_challenges(unsigned char *buf, int cnt, unsigned char seed)
 
 static void
 xqc_test_run_path_challenges_on_path(xqc_connection_t *conn, unsigned char *buf,
-    size_t len, uint64_t path_id, xqc_packet_in_t *pi, xqc_int_t *ret)
+                                     size_t len, uint64_t path_id,
+                                     xqc_packet_in_t *pi, xqc_int_t *ret)
 {
     memset(pi, 0, sizeof(xqc_packet_in_t));
     pi->pi_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
@@ -145,19 +149,21 @@ xqc_test_run_path_challenges_on_path(xqc_connection_t *conn, unsigned char *buf,
 }
 
 static void
-xqc_test_run_path_challenges(xqc_connection_t *conn, unsigned char *buf, size_t len,
-    xqc_packet_in_t *pi, xqc_int_t *ret)
+xqc_test_run_path_challenges(xqc_connection_t *conn, unsigned char *buf,
+                             size_t len, xqc_packet_in_t *pi, xqc_int_t *ret)
 {
-    xqc_test_run_path_challenges_on_path(conn, buf, len, XQC_INITIAL_PATH_ID, pi, ret);
+    xqc_test_run_path_challenges_on_path(conn, buf, len, XQC_INITIAL_PATH_ID,
+                                         pi, ret);
 }
 
 static int
 xqc_test_count_path_response_packets(xqc_connection_t *conn)
 {
-    int n = 0;
+    int              n = 0;
     xqc_list_head_t *pos;
 
-    xqc_list_for_each(pos, &conn->conn_send_queue->sndq_send_packets_high_pri) {
+    xqc_list_for_each(pos, &conn->conn_send_queue->sndq_send_packets_high_pri)
+    {
         xqc_packet_out_t *po = xqc_list_entry(pos, xqc_packet_out_t, po_list);
         if (po->po_frame_types & XQC_FRAME_BIT_PATH_RESPONSE) {
             n++;
@@ -170,10 +176,11 @@ xqc_test_count_path_response_packets(xqc_connection_t *conn)
 static size_t
 xqc_test_max_path_response_used_size(xqc_connection_t *conn)
 {
-    size_t max_used = 0;
+    size_t           max_used = 0;
     xqc_list_head_t *pos;
 
-    xqc_list_for_each(pos, &conn->conn_send_queue->sndq_send_packets_high_pri) {
+    xqc_list_for_each(pos, &conn->conn_send_queue->sndq_send_packets_high_pri)
+    {
         xqc_packet_out_t *po = xqc_list_entry(pos, xqc_packet_out_t, po_list);
         if ((po->po_frame_types & XQC_FRAME_BIT_PATH_RESPONSE)
             && po->po_used_size > max_used)
@@ -185,7 +192,8 @@ xqc_test_max_path_response_used_size(xqc_connection_t *conn)
     return max_used;
 }
 
-/* How many PATH_RESPONSE frames echo data anywhere in the high priority queue.
+/*
+ * How many PATH_RESPONSE frames echo data anywhere in the high priority queue.
  * Section 8.2.2 forbids answering one challenge with more than one response.
  *
  * The scan starts at offset 0 and so also covers the short header, which keeps
@@ -193,24 +201,31 @@ xqc_test_max_path_response_used_size(xqc_connection_t *conn)
  * a 0x1b byte in the header followed by the exact eight data bytes; the data
  * generated by xqc_test_path_challenge_data() is confined to [0xC0, 0xDF] and
  * can therefore never appear inside a header whose bytes are a CID and a small
- * packet number. */
+ * packet number.
+ */
 static int
-xqc_test_count_echoed_response(xqc_connection_t *conn, const unsigned char *data)
+xqc_test_count_echoed_response(xqc_connection_t    *conn,
+                               const unsigned char *data)
 {
-    int hits = 0;
-    size_t off;
+    int              hits = 0;
+    size_t           off;
     xqc_list_head_t *pos;
 
-    xqc_list_for_each(pos, &conn->conn_send_queue->sndq_send_packets_high_pri) {
+    xqc_list_for_each(pos, &conn->conn_send_queue->sndq_send_packets_high_pri)
+    {
         xqc_packet_out_t *po = xqc_list_entry(pos, xqc_packet_out_t, po_list);
 
         if (!(po->po_frame_types & XQC_FRAME_BIT_PATH_RESPONSE)) {
             continue;
         }
 
-        for (off = 0; off + 1 + XQC_PATH_CHALLENGE_DATA_LEN <= po->po_used_size; off++) {
+        for (off = 0; off + 1 + XQC_PATH_CHALLENGE_DATA_LEN <= po->po_used_size;
+             off++)
+        {
             if (po->po_buf[off] == 0x1b
-                && memcmp(po->po_buf + off + 1, data, XQC_PATH_CHALLENGE_DATA_LEN) == 0)
+                && memcmp(po->po_buf + off + 1, data,
+                          XQC_PATH_CHALLENGE_DATA_LEN)
+                       == 0)
             {
                 hits++;
             }
@@ -220,35 +235,41 @@ xqc_test_count_echoed_response(xqc_connection_t *conn, const unsigned char *data
     return hits;
 }
 
-/* po_path_id of the most recently queued PATH_RESPONSE packet, or -1 when there
- * is none. Forward walk, so the last match is the newest. */
+/*
+ * po_path_id of the most recently queued PATH_RESPONSE packet, or -1 when there
+ * is none. Forward walk, so the last match is the newest.
+ */
 static int64_t
 xqc_test_newest_path_response_path_id(xqc_connection_t *conn)
 {
-    int64_t path_id = -1;
+    int64_t          path_id = -1;
     xqc_list_head_t *pos;
 
-    xqc_list_for_each(pos, &conn->conn_send_queue->sndq_send_packets_high_pri) {
+    xqc_list_for_each(pos, &conn->conn_send_queue->sndq_send_packets_high_pri)
+    {
         xqc_packet_out_t *po = xqc_list_entry(pos, xqc_packet_out_t, po_list);
         if (po->po_frame_types & XQC_FRAME_BIT_PATH_RESPONSE) {
-            path_id = (int64_t) po->po_path_id;
+            path_id = (int64_t)po->po_path_id;
         }
     }
 
     return path_id;
 }
 
-/* Apply the production padding decision to every queued PATH_RESPONSE packet
+/*
+ * Apply the production padding decision to every queued PATH_RESPONSE packet
  * and return the largest resulting payload size, which is what goes on the wire
  * once the AEAD tag is added. This mutates the packets, so callers must run it
- * after every other assertion on the queue. */
+ * after every other assertion on the queue.
+ */
 static size_t
 xqc_test_pad_and_measure_path_response(xqc_connection_t *conn)
 {
-    size_t max_used = 0;
+    size_t           max_used = 0;
     xqc_list_head_t *pos;
 
-    xqc_list_for_each(pos, &conn->conn_send_queue->sndq_send_packets_high_pri) {
+    xqc_list_for_each(pos, &conn->conn_send_queue->sndq_send_packets_high_pri)
+    {
         xqc_packet_out_t *po = xqc_list_entry(pos, xqc_packet_out_t, po_list);
 
         if (!(po->po_frame_types & XQC_FRAME_BIT_PATH_RESPONSE)) {
@@ -267,20 +288,24 @@ xqc_test_pad_and_measure_path_response(xqc_connection_t *conn)
     return max_used;
 }
 
-/* Responses that fit in one datagram, derived from an observed single-response
- * packet so the tests do not depend on the short header encoding. */
+/*
+ * Responses that fit in one datagram, derived from an observed single-response
+ * packet so the tests do not depend on the short header encoding.
+ */
 static size_t
 xqc_test_path_response_capacity(xqc_connection_t *conn)
 {
     xqc_list_head_t *pos;
 
-    xqc_list_for_each(pos, &conn->conn_send_queue->sndq_send_packets_high_pri) {
+    xqc_list_for_each(pos, &conn->conn_send_queue->sndq_send_packets_high_pri)
+    {
         xqc_packet_out_t *po = xqc_list_entry(pos, xqc_packet_out_t, po_list);
 
         if (po->po_frame_types == XQC_FRAME_BIT_PATH_RESPONSE
             && po->po_used_size > 1 + XQC_PATH_CHALLENGE_DATA_LEN)
         {
-            size_t hdr_len = po->po_used_size - (1 + XQC_PATH_CHALLENGE_DATA_LEN);
+            size_t hdr_len
+                = po->po_used_size - (1 + XQC_PATH_CHALLENGE_DATA_LEN);
             return (XQC_PATH_RESPONSE_COALESCE_LIMIT - hdr_len)
                    / (1 + XQC_PATH_CHALLENGE_DATA_LEN);
         }
@@ -293,12 +318,12 @@ void
 xqc_test_path_response_coalescing_single_datagram(void)
 {
     xqc_connection_t *conn;
-    xqc_packet_in_t pi;
-    xqc_int_t ret;
-    unsigned char buf[2048];
-    unsigned char data[XQC_PATH_CHALLENGE_DATA_LEN];
-    size_t len, capacity;
-    int i;
+    xqc_packet_in_t   pi;
+    xqc_int_t         ret;
+    unsigned char     buf[2048];
+    unsigned char     data[XQC_PATH_CHALLENGE_DATA_LEN];
+    size_t            len, capacity;
+    int               i;
 
     conn = test_engine_connect();
     CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
@@ -313,10 +338,11 @@ xqc_test_path_response_coalescing_single_datagram(void)
 
     capacity = xqc_test_path_response_capacity(conn);
     CU_ASSERT_TRUE_FATAL(capacity > 1);
-    CU_ASSERT_TRUE_FATAL((capacity + 1) * (1 + XQC_PATH_CHALLENGE_DATA_LEN) <= sizeof(buf));
+    CU_ASSERT_TRUE_FATAL((capacity + 1) * (1 + XQC_PATH_CHALLENGE_DATA_LEN)
+                         <= sizeof(buf));
 
     /* a second datagram packed with the remaining room must not allocate */
-    len = xqc_test_build_path_challenges(buf, (int) capacity - 1, 0x22);
+    len = xqc_test_build_path_challenges(buf, (int)capacity - 1, 0x22);
     xqc_test_run_path_challenges(conn, buf, len, &pi, &ret);
 
     CU_ASSERT_EQUAL(ret, XQC_OK);
@@ -327,15 +353,17 @@ xqc_test_path_response_coalescing_single_datagram(void)
     /* every challenge is still answered exactly once */
     xqc_test_path_challenge_data(data, 0x11, 0);
     CU_ASSERT_EQUAL(xqc_test_count_echoed_response(conn, data), 1);
-    for (i = 0; i < (int) capacity - 1; i++) {
+    for (i = 0; i < (int)capacity - 1; i++) {
         xqc_test_path_challenge_data(data, 0x22, i);
         CU_ASSERT_EQUAL(xqc_test_count_echoed_response(conn, data), 1);
     }
 
-    /* RFC 9000 Section 8.2.2: the fully coalesced datagram is still expanded to
+    /*
+     * RFC 9000 Section 8.2.2: the fully coalesced datagram is still expanded to
      * the whole 1200 bytes, so coalescing changes the frame count per datagram
      * and never the datagram size on the wire. Runs last because padding
-     * mutates the queued packets. */
+     * mutates the queued packets.
+     */
     CU_ASSERT_EQUAL(xqc_test_pad_and_measure_path_response(conn),
                     XQC_PATH_RESPONSE_COALESCE_LIMIT);
 
@@ -346,12 +374,12 @@ void
 xqc_test_path_response_coalescing_spill_boundary(void)
 {
     xqc_connection_t *conn;
-    xqc_packet_in_t pi;
-    xqc_int_t ret;
-    unsigned char buf[4096];
-    unsigned char data[XQC_PATH_CHALLENGE_DATA_LEN];
-    size_t len, capacity;
-    int i;
+    xqc_packet_in_t   pi;
+    xqc_int_t         ret;
+    unsigned char     buf[4096];
+    unsigned char     data[XQC_PATH_CHALLENGE_DATA_LEN];
+    size_t            len, capacity;
+    int               i;
 
     conn = test_engine_connect();
     CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
@@ -364,11 +392,14 @@ xqc_test_path_response_coalescing_spill_boundary(void)
 
     capacity = xqc_test_path_response_capacity(conn);
     CU_ASSERT_TRUE_FATAL(capacity > 1);
-    CU_ASSERT_TRUE_FATAL((capacity + 2) * (1 + XQC_PATH_CHALLENGE_DATA_LEN) <= sizeof(buf));
+    CU_ASSERT_TRUE_FATAL((capacity + 2) * (1 + XQC_PATH_CHALLENGE_DATA_LEN)
+                         <= sizeof(buf));
 
-    /* one frame past the datagram capacity must spill into a second packet
-     * rather than grow the first one beyond the Section 8.2.2 target */
-    len = xqc_test_build_path_challenges(buf, (int) capacity, 0x44);
+    /*
+     * one frame past the datagram capacity must spill into a second packet
+     * rather than grow the first one beyond the Section 8.2.2 target
+     */
+    len = xqc_test_build_path_challenges(buf, (int)capacity, 0x44);
     xqc_test_run_path_challenges(conn, buf, len, &pi, &ret);
 
     CU_ASSERT_EQUAL(ret, XQC_OK);
@@ -379,14 +410,16 @@ xqc_test_path_response_coalescing_spill_boundary(void)
     /* no response is lost or duplicated across the spill */
     xqc_test_path_challenge_data(data, 0x33, 0);
     CU_ASSERT_EQUAL(xqc_test_count_echoed_response(conn, data), 1);
-    for (i = 0; i < (int) capacity; i++) {
+    for (i = 0; i < (int)capacity; i++) {
         xqc_test_path_challenge_data(data, 0x44, i);
         CU_ASSERT_EQUAL(xqc_test_count_echoed_response(conn, data), 1);
     }
 
-    /* both the full packet and the one-frame spill packet are expanded to the
+    /*
+     * both the full packet and the one-frame spill packet are expanded to the
      * same 1200-byte datagram, so the spill does not put a smaller probe on a
-     * path that Section 8.2.2 requires to be validated at full size */
+     * path that Section 8.2.2 requires to be validated at full size
+     */
     CU_ASSERT_EQUAL(xqc_test_pad_and_measure_path_response(conn),
                     XQC_PATH_RESPONSE_COALESCE_LIMIT);
 
@@ -397,11 +430,11 @@ void
 xqc_test_path_response_single_challenge_unchanged(void)
 {
     xqc_connection_t *conn;
-    xqc_packet_in_t pi;
-    xqc_int_t ret;
-    unsigned char buf[64];
-    unsigned char data[XQC_PATH_CHALLENGE_DATA_LEN];
-    size_t len, used, hdr_len;
+    xqc_packet_in_t   pi;
+    xqc_int_t         ret;
+    unsigned char     buf[64];
+    unsigned char     data[XQC_PATH_CHALLENGE_DATA_LEN];
+    size_t            len, used, hdr_len;
 
     conn = test_engine_connect();
     CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
@@ -418,14 +451,16 @@ xqc_test_path_response_single_challenge_unchanged(void)
     xqc_test_path_challenge_data(data, 0x55, 0);
     CU_ASSERT_EQUAL(xqc_test_count_echoed_response(conn, data), 1);
 
-    /* exactly one response frame sits behind the short header, i.e. the packet
-     * is unchanged from the pre-coalescing behaviour */
+    /*
+     * exactly one response frame sits behind the short header, i.e. the packet
+     * is unchanged from the pre-coalescing behaviour
+     */
     used = xqc_test_max_path_response_used_size(conn);
     CU_ASSERT_TRUE_FATAL(used > 1 + XQC_PATH_CHALLENGE_DATA_LEN);
     hdr_len = used - (1 + XQC_PATH_CHALLENGE_DATA_LEN);
     CU_ASSERT_EQUAL(xqc_test_path_response_capacity(conn),
                     (XQC_PATH_RESPONSE_COALESCE_LIMIT - hdr_len)
-                    / (1 + XQC_PATH_CHALLENGE_DATA_LEN));
+                        / (1 + XQC_PATH_CHALLENGE_DATA_LEN));
 
     xqc_engine_destroy(conn->engine);
 }
@@ -434,16 +469,16 @@ void
 xqc_test_path_response_no_coalesce_into_probe_packet(void)
 {
     xqc_connection_t *conn;
-    xqc_path_ctx_t *path;
+    xqc_path_ctx_t   *path;
     xqc_packet_out_t *probe;
-    xqc_packet_in_t pi;
-    xqc_int_t ret;
-    unsigned char buf[64];
-    unsigned char challenge[XQC_PATH_CHALLENGE_DATA_LEN];
-    unsigned char data[XQC_PATH_CHALLENGE_DATA_LEN];
-    size_t len, probe_used;
-    uint32_t probe_flag;
-    uint64_t probe_frames;
+    xqc_packet_in_t   pi;
+    xqc_int_t         ret;
+    unsigned char     buf[64];
+    unsigned char     challenge[XQC_PATH_CHALLENGE_DATA_LEN];
+    unsigned char     data[XQC_PATH_CHALLENGE_DATA_LEN];
+    size_t            len, probe_used;
+    uint32_t          probe_flag;
+    uint64_t          probe_frames;
 
     conn = test_engine_connect();
     CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
@@ -451,8 +486,10 @@ xqc_test_path_response_no_coalesce_into_probe_packet(void)
     CU_ASSERT_PTR_NOT_NULL_FATAL(path);
     conn->enable_multipath = XQC_CONN_MP_DISABLED;
 
-    /* seed an unsent rebinding probe: PATH_CHALLENGE without path padding,
-     * sharing XQC_PATH_SPECIFIED_BY_PCPR with the response path */
+    /*
+     * seed an unsent rebinding probe: PATH_CHALLENGE without path padding,
+     * sharing XQC_PATH_SPECIFIED_BY_PCPR with the response path
+     */
     memset(challenge, 0xA5, sizeof(challenge));
     probe = xqc_write_new_packet(conn, XQC_PTYPE_SHORT_HEADER);
     CU_ASSERT_PTR_NOT_NULL_FATAL(probe);
@@ -489,22 +526,24 @@ void
 xqc_test_path_response_no_coalesce_across_paths(void)
 {
     xqc_connection_t *conn;
-    xqc_path_ctx_t *path_a;
-    xqc_path_ctx_t *path_b;
-    xqc_packet_in_t pi;
-    xqc_int_t ret;
-    unsigned char buf[64];
-    unsigned char data[XQC_PATH_CHALLENGE_DATA_LEN];
-    size_t len, a_used;
+    xqc_path_ctx_t   *path_a;
+    xqc_path_ctx_t   *path_b;
+    xqc_packet_in_t   pi;
+    xqc_int_t         ret;
+    unsigned char     buf[64];
+    unsigned char     data[XQC_PATH_CHALLENGE_DATA_LEN];
+    size_t            len, a_used;
 
     conn = test_engine_connect();
     CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
     path_a = conn->conn_initial_path;
     CU_ASSERT_PTR_NOT_NULL_FATAL(path_a);
 
-    /* A second path, hand built and linked into conn_paths_list the way
+    /*
+     * A second path, hand built and linked into conn_paths_list the way
      * xqc_backup_reinj_test.c does, so the challenge is resolved to it through
-     * the production xqc_conn_find_path_by_path_id() lookup rather than a stub. */
+     * the production xqc_conn_find_path_by_path_id() lookup rather than a stub.
+     */
     path_b = xqc_calloc(1, sizeof(xqc_path_ctx_t));
     CU_ASSERT_PTR_NOT_NULL_FATAL(path_b);
     path_b->path_id = path_a->path_id + 1;
@@ -513,23 +552,27 @@ xqc_test_path_response_no_coalesce_across_paths(void)
     conn->enable_multipath = XQC_CONN_MP_ENABLED;
 
     len = xqc_test_build_path_challenges(buf, 1, 0xAA);
-    xqc_test_run_path_challenges_on_path(conn, buf, len, path_a->path_id, &pi, &ret);
+    xqc_test_run_path_challenges_on_path(conn, buf, len, path_a->path_id, &pi,
+                                         &ret);
     CU_ASSERT_EQUAL_FATAL(ret, XQC_OK);
     CU_ASSERT_EQUAL_FATAL(xqc_test_count_path_response_packets(conn), 1);
     CU_ASSERT_EQUAL(xqc_test_newest_path_response_path_id(conn),
-                    (int64_t) path_a->path_id);
+                    (int64_t)path_a->path_id);
     a_used = xqc_test_max_path_response_used_size(conn);
 
-    /* RFC 9000 Section 8.2.2 sends the response back on the path where the
+    /*
+     * RFC 9000 Section 8.2.2 sends the response back on the path where the
      * challenge arrived, so path B must not reuse path A's pending packet even
-     * though that packet still has room for it. */
+     * though that packet still has room for it.
+     */
     len = xqc_test_build_path_challenges(buf, 1, 0xBB);
-    xqc_test_run_path_challenges_on_path(conn, buf, len, path_b->path_id, &pi, &ret);
+    xqc_test_run_path_challenges_on_path(conn, buf, len, path_b->path_id, &pi,
+                                         &ret);
 
     CU_ASSERT_EQUAL(ret, XQC_OK);
     CU_ASSERT_EQUAL(xqc_test_count_path_response_packets(conn), 2);
     CU_ASSERT_EQUAL(xqc_test_newest_path_response_path_id(conn),
-                    (int64_t) path_b->path_id);
+                    (int64_t)path_b->path_id);
     /* neither packet grew, i.e. nothing was appended across paths */
     CU_ASSERT_EQUAL(xqc_test_max_path_response_used_size(conn), a_used);
 
@@ -538,8 +581,10 @@ xqc_test_path_response_no_coalesce_across_paths(void)
     xqc_test_path_challenge_data(data, 0xBB, 0);
     CU_ASSERT_EQUAL(xqc_test_count_echoed_response(conn, data), 1);
 
-    /* detach before destroying the engine, as xqc_reinj_test_teardown does, so
-     * connection teardown never walks the hand-built path */
+    /*
+     * detach before destroying the engine, as xqc_reinj_test_teardown does, so
+     * connection teardown never walks the hand-built path
+     */
     xqc_list_del(&path_b->path_list);
     xqc_init_list_head(&path_b->path_list);
     CU_ASSERT_TRUE(xqc_list_empty(&path_b->path_list));
@@ -548,8 +593,10 @@ xqc_test_path_response_no_coalesce_across_paths(void)
     xqc_engine_destroy(conn->engine);
 }
 
-/* Seed one unsent packet the reuse scan must skip: no frames written, so
- * po_frame_types stays 0 and none of the identity criteria match. */
+/*
+ * Seed one unsent packet the reuse scan must skip: no frames written, so
+ * po_frame_types stays 0 and none of the identity criteria match.
+ */
 static void
 xqc_test_seed_unsent_packet(xqc_connection_t *conn)
 {
@@ -563,12 +610,12 @@ void
 xqc_test_path_response_scan_limit_bounded(void)
 {
     xqc_connection_t *conn;
-    xqc_packet_in_t pi;
-    xqc_int_t ret;
-    unsigned char buf[64];
-    unsigned char data[XQC_PATH_CHALLENGE_DATA_LEN];
-    size_t len;
-    int i;
+    xqc_packet_in_t   pi;
+    xqc_int_t         ret;
+    unsigned char     buf[64];
+    unsigned char     data[XQC_PATH_CHALLENGE_DATA_LEN];
+    size_t            len;
+    int               i;
 
     conn = test_engine_connect();
     CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
@@ -581,8 +628,10 @@ xqc_test_path_response_scan_limit_bounded(void)
     CU_ASSERT_EQUAL_FATAL(ret, XQC_OK);
     CU_ASSERT_EQUAL_FATAL(xqc_test_count_path_response_packets(conn), 1);
 
-    /* LIMIT-1 newer non-matching packets: the scan still reaches the matching
-     * packet and coalesces into it instead of allocating a new one */
+    /*
+     * LIMIT-1 newer non-matching packets: the scan still reaches the matching
+     * packet and coalesces into it instead of allocating a new one
+     */
     for (i = 0; i < XQC_PATH_RESPONSE_REUSE_SCAN_LIMIT - 1; i++) {
         xqc_test_seed_unsent_packet(conn);
     }
@@ -591,8 +640,10 @@ xqc_test_path_response_scan_limit_bounded(void)
     CU_ASSERT_EQUAL(ret, XQC_OK);
     CU_ASSERT_EQUAL(xqc_test_count_path_response_packets(conn), 1);
 
-    /* one more non-matching packet puts the matching one beyond the scan
-     * limit: the response takes the ordinary new-packet path */
+    /*
+     * one more non-matching packet puts the matching one beyond the scan
+     * limit: the response takes the ordinary new-packet path
+     */
     xqc_test_seed_unsent_packet(conn);
     len = xqc_test_build_path_challenges(buf, 1, 0x99);
     xqc_test_run_path_challenges(conn, buf, len, &pi, &ret);
@@ -614,27 +665,31 @@ void
 xqc_test_path_response_budget_exhausted_drops(void)
 {
     xqc_connection_t *conn;
-    xqc_packet_in_t pi;
-    xqc_int_t ret;
-    unsigned char buf[2048];
-    size_t len;
+    xqc_packet_in_t   pi;
+    xqc_int_t         ret;
+    unsigned char     buf[2048];
+    size_t            len;
 
     conn = test_engine_connect();
     CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
     CU_ASSERT_PTR_NOT_NULL_FATAL(conn->conn_initial_path);
     conn->enable_multipath = XQC_CONN_MP_DISABLED;
 
-    /* exhaust the same per-connection budget the stream and datagram write
-     * paths already obey */
-    conn->conn_send_queue->sndq_packets_used =
-        conn->conn_send_queue->sndq_packets_used_max;
+    /*
+     * exhaust the same per-connection budget the stream and datagram write
+     * paths already obey
+     */
+    conn->conn_send_queue->sndq_packets_used
+        = conn->conn_send_queue->sndq_packets_used_max;
     CU_ASSERT_FALSE(xqc_send_queue_can_write(conn->conn_send_queue));
 
     len = xqc_test_build_path_challenges(buf, 130, 0x77);
     xqc_test_run_path_challenges(conn, buf, len, &pi, &ret);
 
-    /* the dropped response must not stop frame processing: consume the tail,
-     * the unprocessed frames must still be seen (no early ACK) */
+    /*
+     * the dropped response must not stop frame processing: consume the tail,
+     * the unprocessed frames must still be seen (no early ACK)
+     */
     CU_ASSERT_EQUAL(ret, XQC_OK);
     CU_ASSERT_EQUAL(XQC_CONN_ERR_CODE(conn->conn_err), 0);
     CU_ASSERT_EQUAL(xqc_test_count_path_response_packets(conn), 0);
@@ -649,11 +704,11 @@ void
 xqc_test_path_response_budget_allows_coalesce(void)
 {
     xqc_connection_t *conn;
-    xqc_packet_in_t pi;
-    xqc_int_t ret;
-    unsigned char buf[2048];
-    unsigned char data[XQC_PATH_CHALLENGE_DATA_LEN];
-    size_t len, capacity;
+    xqc_packet_in_t   pi;
+    xqc_int_t         ret;
+    unsigned char     buf[2048];
+    unsigned char     data[XQC_PATH_CHALLENGE_DATA_LEN];
+    size_t            len, capacity;
 
     conn = test_engine_connect();
     CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
@@ -667,13 +722,15 @@ xqc_test_path_response_budget_allows_coalesce(void)
     capacity = xqc_test_path_response_capacity(conn);
     CU_ASSERT_TRUE_FATAL(capacity > 1);
 
-    /* the budget only gates allocation, never the response obligation: with a
-     * reusable packet available the response is still sent */
-    conn->conn_send_queue->sndq_packets_used =
-        conn->conn_send_queue->sndq_packets_used_max;
+    /*
+     * the budget only gates allocation, never the response obligation: with a
+     * reusable packet available the response is still sent
+     */
+    conn->conn_send_queue->sndq_packets_used
+        = conn->conn_send_queue->sndq_packets_used_max;
     CU_ASSERT_FALSE(xqc_send_queue_can_write(conn->conn_send_queue));
 
-    len = xqc_test_build_path_challenges(buf, (int) capacity - 1, 0x99);
+    len = xqc_test_build_path_challenges(buf, (int)capacity - 1, 0x99);
     xqc_test_run_path_challenges(conn, buf, len, &pi, &ret);
 
     CU_ASSERT_EQUAL(ret, XQC_OK);
@@ -689,30 +746,28 @@ xqc_test_path_response_budget_allows_coalesce(void)
     xqc_engine_destroy(conn->engine);
 }
 
-
-
 static void
 xqc_test_path_challenge_stream_tail(int exhausted, int truncated)
 {
     xqc_connection_t *conn = test_engine_connect();
     CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
-    xqc_stream_t *stream = xqc_stream_create_with_direction(conn,
-        XQC_STREAM_BIDI, NULL);
+    xqc_stream_t *stream
+        = xqc_stream_create_with_direction(conn, XQC_STREAM_BIDI, NULL);
     CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
     CU_ASSERT(stream->stream_id < 64);
     unsigned char buf[32];
-    size_t len = xqc_test_build_path_challenges(buf, 1, 0x55);
+    size_t        len = xqc_test_build_path_challenges(buf, 1, 0x55);
     buf[len++] = 0x0a;
-    buf[len++] = (unsigned char) stream->stream_id;
+    buf[len++] = (unsigned char)stream->stream_id;
     buf[len++] = truncated ? 2 : 1;
     buf[len++] = 'p';
     uint64_t used = conn->conn_send_queue->sndq_packets_used;
     if (exhausted) {
-        conn->conn_send_queue->sndq_packets_used =
-            conn->conn_send_queue->sndq_packets_used_max;
+        conn->conn_send_queue->sndq_packets_used
+            = conn->conn_send_queue->sndq_packets_used_max;
     }
     xqc_packet_in_t pi;
-    xqc_int_t ret;
+    xqc_int_t       ret;
     xqc_test_run_path_challenges(conn, buf, len, &pi, &ret);
     CU_ASSERT_EQUAL(ret, truncated ? -XQC_EILLEGAL_FRAME : XQC_OK);
     CU_ASSERT_EQUAL(XQC_CONN_ERR_CODE(conn->conn_err), 0);

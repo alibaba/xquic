@@ -3591,8 +3591,7 @@ xqc_parse_timestamps_in_ack_ext(xqc_packet_in_t *packet_in, xqc_connection_t *co
              * Reject before writing: the report arrays are fixed-size and
              * the configured limit may exceed their capacity.
              */
-            if (ack_ts_info->report_num
-                >= XQC_RECV_TIMESTAMPS_INFO_MAX_LENGTH)
+            if (ack_ts_info->report_num >= XQC_RECV_TIMESTAMPS_INFO_MAX_LENGTH)
             {
                 return -XQC_EACK_EXT_ABN_VAL;
             }

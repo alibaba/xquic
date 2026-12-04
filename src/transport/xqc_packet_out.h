@@ -30,7 +30,7 @@
  * response one, and a path validated only for 1200 bytes is never probed with
  * a larger datagram.
  */
-#define XQC_PATH_RESPONSE_COALESCE_LIMIT \
+#define XQC_PATH_RESPONSE_COALESCE_LIMIT                                       \
     (XQC_PACKET_INITIAL_MIN_LENGTH - XQC_TLS_AEAD_OVERHEAD_MAX_LEN)
 
 /*
@@ -42,7 +42,7 @@
  * takes the ordinary new-packet/drop path, so endpoint-visible behavior is
  * unchanged; only the per-challenge worst-case scan cost is bounded.
  */
-#define XQC_PATH_RESPONSE_REUSE_SCAN_LIMIT   16
+#define XQC_PATH_RESPONSE_REUSE_SCAN_LIMIT 16
 
 #define XQC_MAX_STREAM_FRAME_IN_PO  3
 

@@ -210,13 +210,12 @@ xqc_test_ack_with_timestamp_partial_writing()
     xqc_free(path);
 }
 
-
 #define XQC_TEST_ACK_EXT_TS_CANARY 0x5A5A5A5A5A5A5A5AULL
 
 typedef struct {
-    uint64_t                    canary_before;
-    xqc_ack_timestamp_info_t    info;
-    uint64_t                    canary_after;
+    uint64_t                 canary_before;
+    xqc_ack_timestamp_info_t info;
+    uint64_t                 canary_after;
 } xqc_test_guarded_ts_info_t;
 
 /*
@@ -228,7 +227,8 @@ typedef struct {
  */
 static size_t
 xqc_test_build_ack_ext_ts_frame(unsigned char *buf, size_t buf_size,
-    uint64_t range_count, const uint64_t *range_lengths)
+                                uint64_t        range_count,
+                                const uint64_t *range_lengths)
 {
     size_t need = 10 + range_count * 2;
     for (uint64_t i = 0; i < range_count; i++) {
@@ -239,21 +239,21 @@ xqc_test_build_ack_ext_ts_frame(unsigned char *buf, size_t buf_size,
     }
 
     size_t pos = 0;
-    buf[pos++] = 0x40;              /* ACK_EXTENDED type 0xB1, 2-byte varint */
+    buf[pos++] = 0x40; /* ACK_EXTENDED type 0xB1, 2-byte varint */
     buf[pos++] = 0xB1;
-    buf[pos++] = 0x43;              /* largest_acked = 1000, 2-byte varint */
+    buf[pos++] = 0x43; /* largest_acked = 1000, 2-byte varint */
     buf[pos++] = 0xE8;
-    buf[pos++] = 0x00;              /* ack_delay = 0 */
-    buf[pos++] = 0x00;              /* ack range count = 0 */
-    buf[pos++] = 0x40;              /* first_ack_range = 100, 2-byte varint */
+    buf[pos++] = 0x00; /* ack_delay = 0 */
+    buf[pos++] = 0x00; /* ack range count = 0 */
+    buf[pos++] = 0x40; /* first_ack_range = 100, 2-byte varint */
     buf[pos++] = 0x64;
-    buf[pos++] = 0x02;              /* feature bit 1: receive timestamps */
+    buf[pos++] = 0x02; /* feature bit 1: receive timestamps */
     buf[pos++] = (unsigned char)range_count;
     for (uint64_t i = 0; i < range_count; i++) {
-        buf[pos++] = 0x00;          /* timestamp range gap = 0 */
+        buf[pos++] = 0x00; /* timestamp range gap = 0 */
         buf[pos++] = (unsigned char)range_lengths[i];
         for (uint64_t j = 0; j < range_lengths[i]; j++) {
-            buf[pos++] = 0x01;      /* timestamp delta = 1 */
+            buf[pos++] = 0x01; /* timestamp delta = 1 */
         }
     }
     return pos;
@@ -261,7 +261,7 @@ xqc_test_build_ack_ext_ts_frame(unsigned char *buf, size_t buf_size,
 
 static xqc_int_t
 xqc_test_parse_ack_ext_ts(xqc_connection_t *conn, unsigned char *buf,
-    size_t len, xqc_ack_timestamp_info_t *info)
+                          size_t len, xqc_ack_timestamp_info_t *info)
 {
     xqc_packet_in_t packet_in;
     memset(&packet_in, 0, sizeof(packet_in));
@@ -287,9 +287,9 @@ xqc_test_ack_with_timestamp_capacity_guard()
     conn->conn_create_time = 0;
 
     unsigned char buf[256];
-    uint64_t range_lengths[2] = {63, 63};
-    size_t len = xqc_test_build_ack_ext_ts_frame(buf, sizeof(buf), 2,
-                                                 range_lengths);
+    uint64_t      range_lengths[2] = {63, 63};
+    size_t        len
+        = xqc_test_build_ack_ext_ts_frame(buf, sizeof(buf), 2, range_lengths);
     CU_ASSERT(len > 0);
 
     xqc_test_guarded_ts_info_t guarded;
@@ -322,10 +322,10 @@ xqc_test_ack_with_timestamp_capacity_boundary()
     conn->local_settings.receive_timestamps_exponent = 0;
     conn->conn_create_time = 0;
 
-    unsigned char buf[256];
-    uint64_t range_lengths[2];
-    size_t len;
-    xqc_int_t ret;
+    unsigned char              buf[256];
+    uint64_t                   range_lengths[2];
+    size_t                     len;
+    xqc_int_t                  ret;
     xqc_test_guarded_ts_info_t guarded;
 
     /* exactly 64 entries fill the arrays without overflow */
@@ -387,7 +387,7 @@ xqc_test_ack_with_timestamp_settings_clamp()
         return;
     }
 
-    xqc_conn_settings_t conn_settings;
+    xqc_conn_settings_t   conn_settings;
     xqc_conn_ssl_config_t conn_ssl_config;
     memset(&conn_ssl_config, 0, sizeof(conn_ssl_config));
 
@@ -396,9 +396,9 @@ xqc_test_ack_with_timestamp_settings_clamp()
     conn_settings.proto_version = XQC_VERSION_V1;
     conn_settings.extended_ack_features = 2;
     conn_settings.max_receive_timestamps_per_ack = 64;
-    const xqc_cid_t *cid = xqc_connect(engine, &conn_settings, NULL, 0, "", 0,
-                                       &conn_ssl_config, NULL, 0, "transport",
-                                       NULL);
+    const xqc_cid_t *cid
+        = xqc_connect(engine, &conn_settings, NULL, 0, "", 0, &conn_ssl_config,
+                      NULL, 0, "transport", NULL);
     CU_ASSERT(cid != NULL);
     xqc_connection_t *conn = xqc_engine_conns_hash_find(engine, cid, 's');
     CU_ASSERT(conn != NULL);
@@ -418,8 +418,8 @@ xqc_test_ack_with_timestamp_settings_clamp()
     conn_settings.proto_version = XQC_VERSION_V1;
     conn_settings.extended_ack_features = 2;
     conn_settings.max_receive_timestamps_per_ack = 30;
-    cid = xqc_connect(engine, &conn_settings, NULL, 0, "", 0,
-                      &conn_ssl_config, NULL, 0, "transport", NULL);
+    cid = xqc_connect(engine, &conn_settings, NULL, 0, "", 0, &conn_ssl_config,
+                      NULL, 0, "transport", NULL);
     CU_ASSERT(cid != NULL);
     conn = xqc_engine_conns_hash_find(engine, cid, 's');
     CU_ASSERT(conn != NULL);
@@ -429,7 +429,6 @@ xqc_test_ack_with_timestamp_settings_clamp()
 
     xqc_engine_destroy(engine);
 }
-
 
 void
 xqc_test_ack_with_timestamp()

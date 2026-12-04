@@ -256,7 +256,7 @@ xqc_moq_msg_decode_one_param(uint8_t *buf, size_t buf_len, xqc_moq_decode_params
 {
     xqc_int_t processed = 0;
     xqc_int_t ret = 0;
-    uint8_t *value = NULL;
+    uint8_t  *value = NULL;
     *finish = 0;
     *wait_more_data = 0;
 

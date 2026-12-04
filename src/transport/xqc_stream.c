@@ -2048,15 +2048,21 @@ xqc_destroy_write_buff(xqc_stream_write_buff_t *write_buff)
 void
 xqc_release_buffered_frames_budget(xqc_connection_t *conn, xqc_stream_t *stream)
 {
-    if (conn->buffered_stream_frame_count >= stream->stream_data_in.buffered_frame_count) {
-        conn->buffered_stream_frame_count -= stream->stream_data_in.buffered_frame_count;
+    if (conn->buffered_stream_frame_count
+        >= stream->stream_data_in.buffered_frame_count)
+    {
+        conn->buffered_stream_frame_count
+            -= stream->stream_data_in.buffered_frame_count;
     } else {
         xqc_log(conn->log, XQC_LOG_ERROR,
-                "|conn buffered frame count less than stream|conn_count:%ui|stream_count:%ui|stream_id:%ui|",
-                conn->buffered_stream_frame_count, stream->stream_data_in.buffered_frame_count,
-                stream->stream_id);
-        /* keep the aggregate count: zeroing it would drop the budget still
-         * held by other streams and silently disable the aggregate cap */
+                "|conn buffered frame count less than "
+                "stream|conn_count:%ui|stream_count:%ui|stream_id:%ui|",
+                conn->buffered_stream_frame_count,
+                stream->stream_data_in.buffered_frame_count, stream->stream_id);
+        /*
+         * keep the aggregate count: zeroing it would drop the budget still
+         * held by other streams and silently disable the aggregate cap
+         */
     }
     stream->stream_data_in.buffered_frame_count = 0;
 }
@@ -2077,8 +2083,10 @@ xqc_release_buffered_frame(xqc_connection_t *conn, xqc_stream_t *stream)
             conn->buffered_stream_frame_count--;
         } else {
             xqc_log(conn->log, XQC_LOG_ERROR,
-                    "|conn buffered frame count underflow|stream_count:%ui|stream_id:%ui|",
-                    stream->stream_data_in.buffered_frame_count, stream->stream_id);
+                    "|conn buffered frame count "
+                    "underflow|stream_count:%ui|stream_id:%ui|",
+                    stream->stream_data_in.buffered_frame_count,
+                    stream->stream_id);
         }
     }
 }

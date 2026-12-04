@@ -1673,21 +1673,27 @@ error:
  * might have picked up out of scope, so their padding semantics stay intact.
  */
 static xqc_packet_out_t *
-xqc_find_reusable_path_response_packet(xqc_connection_t *conn, xqc_path_ctx_t *path,
-    size_t need)
+xqc_find_reusable_path_response_packet(xqc_connection_t *conn,
+                                       xqc_path_ctx_t *path, size_t need)
 {
-    xqc_list_head_t *pos;
+    xqc_list_head_t  *pos;
     xqc_packet_out_t *packet_out;
-    unsigned int scanned = 0;
+    unsigned int      scanned = 0;
 
-    /* Reverse order, matching xqc_send_queue_get_packet_out_for_stream(): the
+    /*
+     * Reverse order, matching xqc_send_queue_get_packet_out_for_stream(): the
      * newest packet is the one still being filled. Only unscheduled packets can
      * be reached here, because xqc_path_send_buffer_append() unlinks a packet
-     * from this list as soon as it is scheduled onto a path. */
-    xqc_list_for_each_reverse(pos, &conn->conn_send_queue->sndq_send_packets_high_pri) {
-        /* XQC_PATH_RESPONSE_REUSE_SCAN_LIMIT bounds the scan even when the
+     * from this list as soon as it is scheduled onto a path.
+     */
+    xqc_list_for_each_reverse(
+        pos, &conn->conn_send_queue->sndq_send_packets_high_pri)
+    {
+        /*
+         * XQC_PATH_RESPONSE_REUSE_SCAN_LIMIT bounds the scan even when the
          * queue holds only non-matching packets; see the macro comment in
-         * xqc_packet_out.h. */
+         * xqc_packet_out.h.
+         */
         if (scanned++ >= XQC_PATH_RESPONSE_REUSE_SCAN_LIMIT) {
             break;
         }
@@ -1698,9 +1704,9 @@ xqc_find_reusable_path_response_packet(xqc_connection_t *conn, xqc_path_ctx_t *p
             || packet_out->po_frame_types != XQC_FRAME_BIT_PATH_RESPONSE
             || !(packet_out->po_path_flag & XQC_PATH_SPECIFIED_BY_PCPR)
             || packet_out->po_path_id != path->path_id
-            || (packet_out->po_flag & (XQC_POF_NO_PATH_PADDING
-                                       | XQC_POF_PATH_MIN_PADDING
-                                       | XQC_POF_PMTUD_PROBING)))
+            || (packet_out->po_flag
+                & (XQC_POF_NO_PATH_PADDING | XQC_POF_PATH_MIN_PADDING
+                   | XQC_POF_PMTUD_PROBING)))
         {
             continue;
         }
@@ -1726,26 +1732,28 @@ xqc_find_reusable_path_response_packet(xqc_connection_t *conn, xqc_path_ctx_t *p
     return NULL;
 }
 
-
 xqc_int_t
 xqc_write_path_response_frame_to_packet(xqc_connection_t *conn, xqc_path_ctx_t *path, unsigned char *path_response_data)
 {
     xqc_int_t ret = XQC_ERROR;
-    size_t need = xqc_vint_len(xqc_vint_get_2bit(0x1b)) + XQC_PATH_CHALLENGE_DATA_LEN;
+    size_t    need
+        = xqc_vint_len(xqc_vint_get_2bit(0x1b)) + XQC_PATH_CHALLENGE_DATA_LEN;
 
-    xqc_packet_out_t *packet_out =
-        xqc_find_reusable_path_response_packet(conn, path, need);
+    xqc_packet_out_t *packet_out
+        = xqc_find_reusable_path_response_packet(conn, path, need);
 
     if (packet_out != NULL) {
         ret = xqc_gen_path_response_frame(packet_out, path_response_data);
         if (ret < 0) {
-            xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_gen_path_response_frame error|%d|", ret);
+            xqc_log(conn->log, XQC_LOG_ERROR,
+                    "|xqc_gen_path_response_frame error|%d|", ret);
             return ret;
         }
 
         packet_out->po_used_size += ret;
 
-        xqc_log(conn->log, XQC_LOG_DEBUG, "|coalesced|path:%ui|", path->path_id);
+        xqc_log(conn->log, XQC_LOG_DEBUG, "|coalesced|path:%ui|",
+                path->path_id);
 
         return XQC_OK;
     }

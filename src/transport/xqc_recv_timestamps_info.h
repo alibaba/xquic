@@ -10,7 +10,7 @@
  * local values are clamped to it and larger peer transport parameter values
  * are rejected, keeping the limit within the fixed report array capacity.
  */
-#define XQC_MAX_RECEIVE_TIMESTAMPS_PER_ACK \
+#define XQC_MAX_RECEIVE_TIMESTAMPS_PER_ACK                                     \
     (XQC_RECV_TIMESTAMPS_INFO_MAX_LENGTH - 1)
 
 /*

@@ -439,13 +439,15 @@ struct xqc_connection_s {
 
     xqc_conn_flow_ctl_t             conn_flow_ctl;
 
-    /* aggregate count of buffered STREAM frame nodes not yet consumed by the
+    /*
+     * aggregate count of buffered STREAM frame nodes not yet consumed by the
      * application across all application streams; bounded by
      * conn_settings.max_buffered_stream_frames. Invariant: the CRYPTO
      * pseudo-stream shares stream_data_in.buffered_frame_count but is never
      * mirrored here (xqc_insert_crypto_frame() does not increment this), so
-     * the release helpers must never be called for a crypto stream. */
-    uint64_t                        buffered_stream_frame_count;
+     * the release helpers must never be called for a crypto stream.
+     */
+    uint64_t buffered_stream_frame_count;
 
     uint32_t                        wakeup_pq_index;
 

@@ -19,8 +19,10 @@
 #include "moq/xqc_moqt.h"
 #include "src/common/xqc_malloc.h"
 #include "src/common/xqc_str.h"
-/* Raw track-stream object injection needs the internal stream and message
- * encoders, because the publishing API refuses the lengths under test. */
+/*
+ * Raw track-stream object injection needs the internal stream and message
+ * encoders, because the publishing API refuses the lengths under test.
+ */
 #include "moq/moq_transport/xqc_moq_message.h"
 #include "moq/moq_transport/xqc_moq_session.h"
 #include "moq/moq_transport/xqc_moq_stream.h"
@@ -69,7 +71,7 @@ int g_ipv6 = 0;
 int g_spec_local_addr = 0;
 int g_frame_num = 5;
 int g_fec_on = 0;
-int g_test_case = -1;
+int            g_test_case = -1;
 xqc_moq_role_t g_role = XQC_MOQ_PUBSUB;
 /* An unset config preserves the draft-05 path. */
 static xqc_moqt_config_t g_moqt_config;
@@ -346,16 +348,18 @@ xqc_client_create_conn_socket(user_conn_t *user_conn)
  */
 static void
 xqc_moq_demo_client_inject_track_object(xqc_moq_session_t *session,
-    uint64_t track_alias, uint64_t advertised_len, size_t body_payload_bytes)
+                                        uint64_t           track_alias,
+                                        uint64_t           advertised_len,
+                                        size_t             body_payload_bytes)
 {
     xqc_moq_stream_header_track_msg_t header;
-    xqc_moq_stream_t *stream;
-    uint8_t           header_buf[32];
-    uint8_t          *body;
-    size_t            body_cap, body_len;
-    uint8_t          *p;
-    xqc_int_t         header_len;
-    ssize_t           sent;
+    xqc_moq_stream_t                 *stream;
+    uint8_t                           header_buf[32];
+    uint8_t                          *body;
+    size_t                            body_cap, body_len;
+    uint8_t                          *p;
+    xqc_int_t                         header_len;
+    ssize_t                           sent;
 
     stream = xqc_moq_stream_create_with_transport(session, XQC_STREAM_UNI);
     if (stream == NULL) {
@@ -368,7 +372,7 @@ xqc_moq_demo_client_inject_track_object(xqc_moq_session_t *session,
     header.subscribe_id = track_alias;
     header.track_alias = track_alias;
     header_len = xqc_moq_msg_encode_track_header(&header.msg_base, header_buf,
-                 sizeof(header_buf));
+                                                 sizeof(header_buf));
     if (header_len <= 0) {
         printf("moq_inject|header_encode_failed|%d\n", header_len);
         return;
@@ -386,18 +390,18 @@ xqc_moq_demo_client_inject_track_object(xqc_moq_session_t *session,
     p = xqc_put_varint(p, advertised_len); /* Object Payload Length */
     memset(p, 0x5a, body_payload_bytes);
     p += body_payload_bytes;
-    body_len = (size_t) (p - body);
+    body_len = (size_t)(p - body);
 
     sent = stream->trans_ops.write(stream->trans_stream, header_buf,
-                 (size_t) header_len, 0);
-    if (sent != (ssize_t) header_len) {
+                                   (size_t)header_len, 0);
+    if (sent != (ssize_t)header_len) {
         printf("moq_inject|header_write_failed|%zd\n", sent);
         free(body);
         return;
     }
 
     sent = stream->trans_ops.write(stream->trans_stream, body, body_len, 1);
-    printf("moq_inject|track_alias:%"PRIu64"|advertised_len:%"PRIu64
+    printf("moq_inject|track_alias:%" PRIu64 "|advertised_len:%" PRIu64
            "|body_len:%zu|sent:%zd\n",
            track_alias, advertised_len, body_len, sent);
     free(body);
@@ -408,18 +412,22 @@ void on_session_setup(xqc_moq_user_session_t *user_session, char *extdata)
     DEBUG;
 
     if (g_test_case == 1404) {
-        /* Object Payload Length 0x1d03030261627738 with two payload bytes:
-         * the receiver must reject it instead of sizing a buffer from it. */
+        /*
+         * Object Payload Length 0x1d03030261627738 with two payload bytes:
+         * the receiver must reject it instead of sizing a buffer from it.
+         */
         xqc_moq_demo_client_inject_track_object(user_session->session, 2,
-            0x1d03030261627738ULL, 2);
+                                                0x1d03030261627738ULL, 2);
         return;
     }
 
     if (g_test_case == 1405) {
-        /* A complete object well inside the receiver's limit must still be
-         * decoded and delivered. */
-        xqc_moq_demo_client_inject_track_object(user_session->session, 2,
-            XQC_MOQ_INJECT_LEGAL_PAYLOAD_LEN,
+        /*
+         * A complete object well inside the receiver's limit must still be
+         * decoded and delivered.
+         */
+        xqc_moq_demo_client_inject_track_object(
+            user_session->session, 2, XQC_MOQ_INJECT_LEGAL_PAYLOAD_LEN,
             XQC_MOQ_INJECT_LEGAL_PAYLOAD_LEN);
         return;
     }

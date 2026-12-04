@@ -79,8 +79,8 @@ printf_null(const char *format, ...)
 
 #define XQC_TEST_CASE_MP_FROZEN_UNNEGOTIATED 1302
 /* XQ-02: sparse STREAM frame aggregation cases (transport.stream) */
-#define XQC_TEST_CASE_CONN_STREAM_FRAME_FLOOD   737
-#define XQC_TEST_CASE_CONN_STREAM_FRAME_SPARSE  738
+#define XQC_TEST_CASE_CONN_STREAM_FRAME_FLOOD 737
+#define XQC_TEST_CASE_CONN_STREAM_FRAME_SPARSE 738
 #define XQC_TEST_CASE_CONN_STREAM_FRAME_RELEASE 727
 #define XQC_TEST_CASE_H3_RESERVED_UNI_STREAM 1000
 #define XQC_TEST_CASE_H3_CLIENT_PUSH_STREAM 1001
@@ -2492,7 +2492,6 @@ xqc_client_send_wrong_direction_frame(xqc_connection_t *conn)
     printf("test case %d, wrong direction frame written\n", g_test_case);
 }
 
-
 /*
  * XQ-02: sparse 1-byte STREAM frames at odd offsets force the receiver to
  * buffer one list node per frame while consuming almost no flow-control
@@ -2506,17 +2505,19 @@ static void
 xqc_client_send_sparse_stream_frames(xqc_connection_t *conn)
 {
     const unsigned char payload[1] = {'x'};
-    xqc_packet_out_t *packet_out = NULL;
-    int n_stream, n_frame;
-    long sent = 0;
+    xqc_packet_out_t   *packet_out = NULL;
+    int                 n_stream, n_frame;
+    long                sent = 0;
 
     if (g_test_case == XQC_TEST_CASE_CONN_STREAM_FRAME_FLOOD) {
         n_stream = 9;
         n_frame = 8000;
     } else if (g_test_case == XQC_TEST_CASE_CONN_STREAM_FRAME_RELEASE) {
-        /* three rounds of 2000 frames, each round terminated by RESET_STREAM;
+        /*
+         * three rounds of 2000 frames, each round terminated by RESET_STREAM;
          * with a server budget below the cumulative total but above one round,
-         * the connection survives only if RESET_STREAM returns the budget */
+         * the connection survives only if RESET_STREAM returns the budget
+         */
         n_stream = 3;
         n_frame = 2000;
     } else {
@@ -2527,20 +2528,23 @@ xqc_client_send_sparse_stream_frames(xqc_connection_t *conn)
     for (int s = 0; s < n_stream; s++) {
         xqc_stream_id_t stream_id = 256 + s * 4;
         for (int f = 0; f < n_frame; f++) {
-            size_t written = 0;
+            size_t  written = 0;
             ssize_t ret;
 
             if (packet_out == NULL) {
                 packet_out = xqc_write_new_packet(conn, XQC_PTYPE_SHORT_HEADER);
                 if (packet_out == NULL) {
-                    printf("test case %d, sparse frame new packet error, sent:%ld\n",
+                    printf("test case %d, sparse frame new packet error, "
+                           "sent:%ld\n",
                            g_test_case, sent);
                     return;
                 }
             }
 
-            /* a sparse frame needs at most 8 bytes; keep the full packet
-             * queued and continue with a fresh one */
+            /*
+             * a sparse frame needs at most 8 bytes; keep the full packet
+             * queued and continue with a fresh one
+             */
             if (xqc_get_po_remained_size(packet_out) < 16) {
                 packet_out = NULL;
                 f--;
@@ -2548,8 +2552,8 @@ xqc_client_send_sparse_stream_frames(xqc_connection_t *conn)
             }
 
             ret = xqc_gen_stream_frame(packet_out, stream_id,
-                                       2 * (uint64_t)f + 1, 0,
-                                       payload, sizeof(payload), &written);
+                                       2 * (uint64_t)f + 1, 0, payload,
+                                       sizeof(payload), &written);
             if (ret == -XQC_ELIMIT) {
                 /* per-packet stream frame index full: start a fresh packet */
                 packet_out = NULL;
@@ -2557,7 +2561,8 @@ xqc_client_send_sparse_stream_frames(xqc_connection_t *conn)
                 continue;
             }
             if (ret < 0) {
-                printf("test case %d, sparse frame generation error:%zd, sent:%ld\n",
+                printf("test case %d, sparse frame generation error:%zd, "
+                       "sent:%ld\n",
                        g_test_case, ret, sent);
                 xqc_maybe_recycle_packet_out(packet_out, conn);
                 return;
@@ -2567,15 +2572,18 @@ xqc_client_send_sparse_stream_frames(xqc_connection_t *conn)
             sent++;
         }
 
-        /* release variant: close each round's stream so the server frees its
-         * buffered frames and returns the connection-level budget */
+        /*
+         * release variant: close each round's stream so the server frees its
+         * buffered frames and returns the connection-level budget
+         */
         if (g_test_case == XQC_TEST_CASE_CONN_STREAM_FRAME_RELEASE) {
             ssize_t ret;
 
             if (packet_out == NULL) {
                 packet_out = xqc_write_new_packet(conn, XQC_PTYPE_SHORT_HEADER);
                 if (packet_out == NULL) {
-                    printf("test case %d, reset frame new packet error, sent:%ld\n",
+                    printf("test case %d, reset frame new packet error, "
+                           "sent:%ld\n",
                            g_test_case, sent);
                     return;
                 }
@@ -2586,7 +2594,8 @@ xqc_client_send_sparse_stream_frames(xqc_connection_t *conn)
             if (ret == -XQC_ELIMIT) {
                 packet_out = xqc_write_new_packet(conn, XQC_PTYPE_SHORT_HEADER);
                 if (packet_out == NULL) {
-                    printf("test case %d, reset frame new packet error, sent:%ld\n",
+                    printf("test case %d, reset frame new packet error, "
+                           "sent:%ld\n",
                            g_test_case, sent);
                     return;
                 }
@@ -2594,7 +2603,8 @@ xqc_client_send_sparse_stream_frames(xqc_connection_t *conn)
                                                  2 * (uint64_t)n_frame);
             }
             if (ret < 0) {
-                printf("test case %d, reset frame generation error:%zd, sent:%ld\n",
+                printf("test case %d, reset frame generation error:%zd, "
+                       "sent:%ld\n",
                        g_test_case, ret, sent);
                 xqc_maybe_recycle_packet_out(packet_out, conn);
                 return;
@@ -2606,7 +2616,6 @@ xqc_client_send_sparse_stream_frames(xqc_connection_t *conn)
 
     printf("test case %d, sparse stream frames sent:%ld\n", g_test_case, sent);
 }
-
 
 /*
  * Pack PATH_CHALLENGE frames into whole datagrams, the shape RFC 9000
@@ -2622,36 +2631,40 @@ xqc_client_send_sparse_stream_frames(xqc_connection_t *conn)
  */
 static void
 xqc_client_send_path_challenge_flood(xqc_connection_t *conn, int datagrams,
-    int frames_per_datagram)
+                                     int frames_per_datagram)
 {
     xqc_path_ctx_t *path = conn->conn_initial_path;
-    unsigned char data[XQC_PATH_CHALLENGE_DATA_LEN];
-    size_t frame_len = 1 + XQC_PATH_CHALLENGE_DATA_LEN;
-    int d, i, challenges = 0, sent_datagrams = 0;
+    unsigned char   data[XQC_PATH_CHALLENGE_DATA_LEN];
+    size_t          frame_len = 1 + XQC_PATH_CHALLENGE_DATA_LEN;
+    int             d, i, challenges = 0, sent_datagrams = 0;
 
     if (path == NULL) {
         return;
     }
 
     for (i = 0; i < XQC_PATH_CHALLENGE_DATA_LEN; i++) {
-        data[i] = (unsigned char) (0xC0 + i);
+        data[i] = (unsigned char)(0xC0 + i);
     }
     memcpy(path->path_challenge_data, data, XQC_PATH_CHALLENGE_DATA_LEN);
 
     for (d = 0; d < datagrams; d++) {
-        xqc_packet_out_t *packet_out = xqc_write_new_packet(conn, XQC_PTYPE_SHORT_HEADER);
+        xqc_packet_out_t *packet_out
+            = xqc_write_new_packet(conn, XQC_PTYPE_SHORT_HEADER);
         unsigned char *p;
-        int frames = 0;
+        int            frames = 0;
 
         if (packet_out == NULL) {
             break;
         }
 
         p = packet_out->po_buf + packet_out->po_used_size;
-        /* keep the datagram within the 1200-byte expansion target so it looks
-         * like an ordinary path validation probe on the wire */
+        /*
+         * keep the datagram within the 1200-byte expansion target so it looks
+         * like an ordinary path validation probe on the wire
+         */
         while (frames < frames_per_datagram
-               && packet_out->po_used_size + frame_len <= XQC_PATH_RESPONSE_COALESCE_LIMIT
+               && packet_out->po_used_size + frame_len
+                      <= XQC_PATH_RESPONSE_COALESCE_LIMIT
                && xqc_get_po_remained_size(packet_out) >= frame_len)
         {
             *p++ = 0x1a;
@@ -2667,10 +2680,13 @@ xqc_client_send_path_challenge_flood(xqc_connection_t *conn, int datagrams,
         }
 
         packet_out->po_frame_types |= XQC_FRAME_BIT_PATH_CHALLENGE;
-        /* high priority bypasses this client's own congestion window, so the
+        /*
+         * high priority bypasses this client's own congestion window, so the
          * whole flood leaves in one burst and reaches the server before any
-         * acknowledgment can drain the server send queue */
-        xqc_send_queue_move_to_high_pri(&packet_out->po_list, conn->conn_send_queue);
+         * acknowledgment can drain the server send queue
+         */
+        xqc_send_queue_move_to_high_pri(&packet_out->po_list,
+                                        conn->conn_send_queue);
 
         challenges += frames;
         sent_datagrams++;
@@ -2680,7 +2696,6 @@ xqc_client_send_path_challenge_flood(xqc_connection_t *conn, int datagrams,
            g_test_case, sent_datagrams, challenges);
     fflush(stdout);
 }
-
 
 static xqc_int_t
 xqc_client_reset_test_read(xqc_stream_t *stream, void *user_data)
@@ -3214,9 +3229,11 @@ xqc_client_h3_conn_handshake_finished(xqc_h3_conn_t *h3_conn, void *user_data)
         xqc_client_send_wrong_direction_frame(h3_conn->conn);
     }
 
-    /* XQ-02: sparse STREAM frames, flood exceeds the aggregate budget while
+    /*
+     * XQ-02: sparse STREAM frames, flood exceeds the aggregate budget while
      * the bounded variant must not disturb normal traffic; the release variant
-     * exercises the budget-return paths via RESET_STREAM between rounds */
+     * exercises the budget-return paths via RESET_STREAM between rounds
+     */
     if (g_test_case == XQC_TEST_CASE_CONN_STREAM_FRAME_FLOOD
         || g_test_case == XQC_TEST_CASE_CONN_STREAM_FRAME_SPARSE
         || g_test_case == XQC_TEST_CASE_CONN_STREAM_FRAME_RELEASE)
@@ -3232,8 +3249,10 @@ xqc_client_h3_conn_handshake_finished(xqc_h3_conn_t *h3_conn, void *user_data)
     }
 
     if (g_test_case == XQC_TEST_CASE_PATH_RESPONSE_BUDGET_DROP) {
-        /* a burst wide enough to exhaust the server's shrunken send queue
-         * budget before any acknowledgment comes back */
+        /*
+         * a burst wide enough to exhaust the server's shrunken send queue
+         * budget before any acknowledgment comes back
+         */
         xqc_client_send_path_challenge_flood(h3_conn->conn, 200, 130);
         xqc_conn_continue_send(p_ctx->engine, &user_conn->cid);
     }

@@ -134,7 +134,7 @@ xqc_insert_stream_frame(xqc_connection_t *conn, xqc_stream_t *stream, xqc_stream
      * node is never rejected for capacity (RFC 9000 Section 21.7 bounds the
      * tracking structures, not retransmissions of already buffered data).
      */
-    xqc_list_head_t *insert_pos = &stream->stream_data_in.frames_tailq;
+    xqc_list_head_t    *insert_pos = &stream->stream_data_in.frames_tailq;
     xqc_list_head_t *pos;
     xqc_stream_frame_t *frame;
 
@@ -170,10 +170,16 @@ xqc_insert_stream_frame(xqc_connection_t *conn, xqc_stream_t *stream, xqc_stream
         }
     }
 
-    /* CWE-770 mitigation: reject if buffered frame count exceeds cap (RFC 9000 §21.7) */
-    if (stream->stream_data_in.buffered_frame_count >= XQC_MAX_STREAM_FRAME_BUFFERED_COUNT) {
+    /*
+     * CWE-770 mitigation: reject if buffered frame count exceeds cap
+     * (RFC 9000 §21.7)
+     */
+    if (stream->stream_data_in.buffered_frame_count
+        >= XQC_MAX_STREAM_FRAME_BUFFERED_COUNT)
+    {
         xqc_log(conn->log, XQC_LOG_ERROR,
-                "|stream frame buffered count exceed|stream_id:%ui|count:%ui|limit:%d|",
+                "|stream frame buffered count "
+                "exceed|stream_id:%ui|count:%ui|limit:%d|",
                 stream->stream_id, stream->stream_data_in.buffered_frame_count,
                 XQC_MAX_STREAM_FRAME_BUFFERED_COUNT);
         return -XQC_ELIMIT;
@@ -186,14 +192,19 @@ xqc_insert_stream_frame(xqc_connection_t *conn, xqc_stream_t *stream, xqc_stream
      * fragments can amplify memory usage far beyond the flow-control credit
      * they consume; flow control alone cannot bound this.
      */
-    if (conn->buffered_stream_frame_count >= conn->conn_settings.max_buffered_stream_frames) {
+    if (conn->buffered_stream_frame_count
+        >= conn->conn_settings.max_buffered_stream_frames)
+    {
         xqc_log(conn->log, XQC_LOG_ERROR,
-                "|conn buffered stream frame count exceed|stream_id:%ui|count:%ui|limit:%ud|",
+                "|conn buffered stream frame count "
+                "exceed|stream_id:%ui|count:%ui|limit:%ud|",
                 stream->stream_id, conn->buffered_stream_frame_count,
                 conn->conn_settings.max_buffered_stream_frames);
-        /* RFC 9000 §11/§22.1: the frame itself is well-formed, so
+        /*
+         * RFC 9000 §11/§22.1: the frame itself is well-formed, so
          * FRAME_ENCODING_ERROR does not apply; fall back to the generic
-         * INTERNAL_ERROR as permitted by Section 11 */
+         * INTERNAL_ERROR as permitted by Section 11
+         */
         XQC_CONN_ERR(conn, TRA_INTERNAL_ERROR);
         return -XQC_ELIMIT;
     }
@@ -2122,7 +2133,8 @@ xqc_process_path_challenge_frame(xqc_connection_t *conn, xqc_packet_in_t *packet
          */
         xqc_log(conn->log, XQC_LOG_ERROR,
                 "|path response dropped on budget exhaustion, keep parsing|"
-                "path:%ui|", path->path_id);
+                "path:%ui|",
+                path->path_id);
         return XQC_OK;
     }
 

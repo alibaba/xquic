@@ -1275,70 +1275,110 @@ xqc_remembered_tp_parse_decimal(const char *data, size_t data_len,
 xqc_int_t
 xqc_read_transport_params(char *tp_data, size_t tp_data_len, xqc_transport_params_t *params)
 {
-    char *p = tp_data;
-    char *e = p + tp_data_len;
     xqc_bool_t reset_stream_at_seen = XQC_FALSE;
+    xqc_int_t ret = XQC_OK;
     params->reset_stream_at = XQC_FALSE;
-    while (*p != '\0' && p < e) {
-        if (*p == ' ') {
+    if (tp_data_len == 0) {
+        return XQC_OK;
+    }
+    if (tp_data == NULL || tp_data_len == SIZE_MAX) {
+        return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
+    }
+
+    if (tp_data[tp_data_len - 1] == '\0') {
+        tp_data_len--;
+    }
+    const char *p = tp_data;
+    const char *end = p + tp_data_len;
+    while (p < end) {
+        const char *next = memchr(p, '\n', end - p);
+        const char *line_end = next ? next : end;
+        if (p < line_end && *p == ' ') {
             p++;
         }
 
-        if (strncmp(p, "initial_max_streams_bidi=",
-                    xqc_lengthof("initial_max_streams_bidi=")) == 0)
+        size_t line_len = line_end - p;
+        if (line_len >= xqc_lengthof("initial_max_streams_bidi=")
+            && strncmp(p, "initial_max_streams_bidi=",
+                       xqc_lengthof("initial_max_streams_bidi=")) == 0)
         {
             p += xqc_lengthof("initial_max_streams_bidi=");
-            params->initial_max_streams_bidi = strtoul(p, NULL, XQC_DECIMAL);
-
-        } else if (strncmp(p, "initial_max_streams_uni=",
-                           xqc_lengthof("initial_max_streams_uni=")) == 0)
-        {
-            p += xqc_lengthof("initial_max_streams_uni=");
-            params->initial_max_streams_uni = strtoul(p, NULL, XQC_DECIMAL);
-
-        } else if (strncmp(p, "initial_max_stream_data_bidi_local=",
-                           xqc_lengthof("initial_max_stream_data_bidi_local=")) == 0)
-        {
-            p += xqc_lengthof("initial_max_stream_data_bidi_local=");
-            params->initial_max_stream_data_bidi_local = strtoul(p, NULL, XQC_DECIMAL);
-
-        } else if (strncmp(p, "initial_max_stream_data_bidi_remote=",
-                           xqc_lengthof("initial_max_stream_data_bidi_remote=")) == 0)
-        {
-            p += xqc_lengthof("initial_max_stream_data_bidi_remote=");
-            params->initial_max_stream_data_bidi_remote = strtoul(p, NULL, XQC_DECIMAL);
-
-        } else if (strncmp(p, "initial_max_stream_data_uni=",
-                           xqc_lengthof("initial_max_stream_data_uni=")) == 0)
-        {
-            p += xqc_lengthof("initial_max_stream_data_uni=");
-            params->initial_max_stream_data_uni = strtoul(p, NULL, XQC_DECIMAL);
-
-        } else if (strncmp(p, "initial_max_data=", xqc_lengthof("initial_max_data=")) == 0) {
-            p += xqc_lengthof("initial_max_data=");
-            params->initial_max_data = strtoul(p, NULL, XQC_DECIMAL);
-
-        } else if (strncmp(p, "max_ack_delay=", xqc_lengthof("max_ack_delay=")) == 0) {
-            p += xqc_lengthof("max_ack_delay=");
-            params->max_ack_delay = strtoul(p, NULL, XQC_DECIMAL);
-
-        } else if (strncmp(p, "max_datagram_frame_size=", xqc_lengthof("max_datagram_frame_size=")) == 0) {
-            p += xqc_lengthof("max_datagram_frame_size=");
-            params->max_datagram_frame_size = strtoul(p, NULL, XQC_DECIMAL);
-
-        } else if (strncmp(p, "reset_stream_at=",
-                           xqc_lengthof("reset_stream_at=")) == 0)
-        {
-            p += xqc_lengthof("reset_stream_at=");
-            if (p > e || reset_stream_at_seen) {
+            ret = xqc_remembered_tp_parse_decimal(p, line_end - p,
+                &params->initial_max_streams_bidi);
+            if (ret == XQC_OK && params->initial_max_streams_bidi > XQC_MAX_STREAMS) {
                 return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
             }
-            const char *end = memchr(p, '\n', e - p);
-            if (end == NULL) {
-                end = e;
+
+        } else if (line_len >= xqc_lengthof("initial_max_streams_uni=")
+                   && strncmp(p, "initial_max_streams_uni=",
+                              xqc_lengthof("initial_max_streams_uni=")) == 0)
+        {
+            p += xqc_lengthof("initial_max_streams_uni=");
+            ret = xqc_remembered_tp_parse_decimal(p, line_end - p,
+                &params->initial_max_streams_uni);
+            if (ret == XQC_OK && params->initial_max_streams_uni > XQC_MAX_STREAMS) {
+                return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
             }
+
+        } else if (line_len >= xqc_lengthof("initial_max_stream_data_bidi_local=")
+                   && strncmp(p, "initial_max_stream_data_bidi_local=",
+                              xqc_lengthof("initial_max_stream_data_bidi_local=")) == 0)
+        {
+            p += xqc_lengthof("initial_max_stream_data_bidi_local=");
+            ret = xqc_remembered_tp_parse_decimal(p, line_end - p,
+                &params->initial_max_stream_data_bidi_local);
+
+        } else if (line_len >= xqc_lengthof("initial_max_stream_data_bidi_remote=")
+                   && strncmp(p, "initial_max_stream_data_bidi_remote=",
+                              xqc_lengthof("initial_max_stream_data_bidi_remote=")) == 0)
+        {
+            p += xqc_lengthof("initial_max_stream_data_bidi_remote=");
+            ret = xqc_remembered_tp_parse_decimal(p, line_end - p,
+                &params->initial_max_stream_data_bidi_remote);
+
+        } else if (line_len >= xqc_lengthof("initial_max_stream_data_uni=")
+                   && strncmp(p, "initial_max_stream_data_uni=",
+                              xqc_lengthof("initial_max_stream_data_uni=")) == 0)
+        {
+            p += xqc_lengthof("initial_max_stream_data_uni=");
+            ret = xqc_remembered_tp_parse_decimal(p, line_end - p,
+                &params->initial_max_stream_data_uni);
+
+        } else if (line_len >= xqc_lengthof("initial_max_data=")
+                   && strncmp(p, "initial_max_data=",
+                              xqc_lengthof("initial_max_data=")) == 0)
+        {
+            p += xqc_lengthof("initial_max_data=");
+            ret = xqc_remembered_tp_parse_decimal(p, line_end - p,
+                &params->initial_max_data);
+
+        } else if (line_len >= xqc_lengthof("max_ack_delay=")
+                   && strncmp(p, "max_ack_delay=",
+                              xqc_lengthof("max_ack_delay=")) == 0)
+        {
+            p += xqc_lengthof("max_ack_delay=");
+            ret = xqc_remembered_tp_parse_decimal(p, line_end - p,
+                &params->max_ack_delay);
+            if (ret == XQC_OK && params->max_ack_delay >= XQC_MAX_ACK_DELAY) {
+                return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
+            }
+
+        } else if (line_len >= xqc_lengthof("max_datagram_frame_size=")
+                   && strncmp(p, "max_datagram_frame_size=",
+                              xqc_lengthof("max_datagram_frame_size=")) == 0)
+        {
+            p += xqc_lengthof("max_datagram_frame_size=");
+            ret = xqc_remembered_tp_parse_decimal(p, line_end - p,
+                &params->max_datagram_frame_size);
+
+        } else if (line_len >= xqc_lengthof("reset_stream_at=")
+                   && strncmp(p, "reset_stream_at=",
+                              xqc_lengthof("reset_stream_at=")) == 0)
+        {
+            p += xqc_lengthof("reset_stream_at=");
             uint64_t value;
-            if (xqc_remembered_tp_parse_decimal(p, end - p, &value)
+            if (reset_stream_at_seen
+                || xqc_remembered_tp_parse_decimal(p, line_end - p, &value)
                     != XQC_OK
                 || value > 1)
             {
@@ -1347,18 +1387,31 @@ xqc_read_transport_params(char *tp_data, size_t tp_data_len, xqc_transport_param
             params->reset_stream_at = value == 1;
             reset_stream_at_seen = XQC_TRUE;
 
-        } else if (strncmp(p, "active_connection_id_limit=",
-                           xqc_lengthof("active_connection_id_limit=")) == 0)
+        } else if (line_len >= xqc_lengthof("active_connection_id_limit=")
+                   && strncmp(p, "active_connection_id_limit=",
+                              xqc_lengthof("active_connection_id_limit=")) == 0)
         {
             p += xqc_lengthof("active_connection_id_limit=");
-            params->active_connection_id_limit = strtoul(p, NULL, XQC_DECIMAL);
+            ret = xqc_remembered_tp_parse_decimal(p, line_end - p,
+                &params->active_connection_id_limit);
+            if (ret == XQC_OK && params->active_connection_id_limit < 2) {
+                return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
+            }
+
+        } else {
+            const char *equals = memchr(p, '=', line_len);
+            if (equals == NULL || equals == p || memchr(p, '\0', line_len)) {
+                return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
+            }
         }
 
-        p = strchr(p, '\n');
-        if (p == NULL) {
-            return 0;
+        if (ret != XQC_OK) {
+            return ret;
         }
-        p++;
+        if (next == NULL) {
+            break;
+        }
+        p = next + 1;
     }
 
     return XQC_OK;

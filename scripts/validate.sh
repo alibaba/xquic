@@ -390,7 +390,9 @@ run_unit_tests()
     local test_status=0
 
     ensure_test_certificate
-    discovery_output="$(ctest --test-dir "${BUILD_DIR}/tests" --show-only)"
+    # Scan the whole build tree so add_test registrations outside tests/
+    # (e.g. moq/tests) are discovered and executed too.
+    discovery_output="$(ctest --test-dir "${BUILD_DIR}" --show-only)"
     log_line "${discovery_output}"
 
     if [[ ! "${discovery_output}" =~ Total\ Tests:\ [1-9][0-9]* ]]; then
@@ -411,7 +413,7 @@ run_unit_tests()
         fi
 
     else
-        if run_command ctest --test-dir "${BUILD_DIR}/tests" --verbose; then
+        if run_command ctest --test-dir "${BUILD_DIR}" --verbose; then
             :
 
         else

@@ -1600,7 +1600,9 @@ typedef struct xqc_conn_settings_s {
      * Aggregate cap of buffered out-of-order STREAM frame nodes across all
      * application streams of a connection (RFC 9000 Section 21.7). Each
      * buffered node costs more memory than its payload, so flow-control
-     * credit alone cannot bound this resource. Default: 0 (use internal
+     * credit alone cannot bound this resource. Data that arrives in order is
+     * handed straight to the application and is not limited by this setting;
+     * it remains bounded by flow control. Default: 0 (use internal
      * default: 65536).
      */
     uint64_t                    max_buffered_stream_frames;

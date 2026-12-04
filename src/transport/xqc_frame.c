@@ -2117,9 +2117,12 @@ xqc_process_path_challenge_frame(xqc_connection_t *conn, xqc_packet_in_t *packet
          * (RFC 9000 Section 13.1), and the datagram stays ack-eliciting
          * because of this PATH_CHALLENGE. The dropped response is recovered
          * by the peer's path validation timer (RFC 9000 Section 8.2.4).
-         * The single WARN in the sender still suppresses a log flood when a
-         * datagram is packed with challenge frames.
+         * The sender logs the drop at warn level; this consumer site logs it
+         * at error level so the drop is visible on the parsing path too.
          */
+        xqc_log(conn->log, XQC_LOG_ERROR,
+                "|path response dropped on budget exhaustion, keep parsing|"
+                "path:%ui|", path->path_id);
         return XQC_OK;
     }
 

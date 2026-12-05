@@ -177,9 +177,8 @@ static void xqc_client_key_update_force(int fd, short what, void *arg);
 static void xqc_client_key_update_replay(int fd, short what, void *arg);
 static void xqc_client_key_update_conn_closed(void);
 static xqc_connection_t *xqc_client_find_conn(user_conn_t *user_conn);
-static void xqc_client_close_wait_rttvar_drop(user_conn_t *user_conn);
+static void       xqc_client_close_wait_rttvar_drop(user_conn_t *user_conn);
 static xqc_usec_t xqc_client_idle_start(user_conn_t *user_conn);
-
 
 #define XQC_TEST_DGRAM_BATCH_SZ 32
 
@@ -5212,10 +5211,10 @@ xqc_client_find_conn(user_conn_t *user_conn)
 static void
 xqc_client_close_wait_rttvar_drop(user_conn_t *user_conn)
 {
-    xqc_connection_t   *conn;
-    xqc_send_ctl_t     *send_ctl;
-    xqc_stream_t       *stream;
-    xqc_usec_t          wait, pto, idle;
+    xqc_connection_t *conn;
+    xqc_send_ctl_t   *send_ctl;
+    xqc_stream_t     *stream;
+    xqc_usec_t        wait, pto, idle;
 
     if (g_close_wait_rttvar_dropped) {
         return;
@@ -5244,9 +5243,9 @@ xqc_client_close_wait_rttvar_drop(user_conn_t *user_conn)
 
     pto = xqc_conn_get_max_pto(conn);
     idle = (xqc_usec_t)g_conn_timeout * 1000000;
-    printf("[close-wait-rttvar]|dropped|stream_id:%"PRIu64"|wait:%"PRIu64"|"
-           "pto:%"PRIu64"|exercised:%d|\n", stream->stream_id, wait, pto,
-           wait > 2 * idle + 3 * pto);
+    printf("[close-wait-rttvar]|dropped|stream_id:%" PRIu64 "|wait:%" PRIu64 "|"
+           "pto:%" PRIu64 "|exercised:%d|\n",
+           stream->stream_id, wait, pto, wait > 2 * idle + 3 * pto);
 }
 
 /*
@@ -5263,10 +5262,10 @@ xqc_client_close_wait_rttvar_drop(user_conn_t *user_conn)
 static xqc_usec_t
 xqc_client_idle_start(user_conn_t *user_conn)
 {
-    xqc_connection_t   *conn;
-    xqc_stream_t       *stream;
-    xqc_list_head_t    *pos;
-    xqc_usec_t          start;
+    xqc_connection_t *conn;
+    xqc_stream_t     *stream;
+    xqc_list_head_t  *pos;
+    xqc_usec_t        start;
 
     start = g_last_sock_op_time;
     if (g_req_cnt >= g_req_max) {
@@ -5278,7 +5277,8 @@ xqc_client_idle_start(user_conn_t *user_conn)
         return start;
     }
 
-    xqc_list_for_each(pos, &conn->conn_closing_streams) {
+    xqc_list_for_each(pos, &conn->conn_closing_streams)
+    {
         stream = xqc_list_entry(pos, xqc_stream_t, closing_stream_list);
         start = xqc_max(start, stream->stream_close_time);
     }
@@ -5312,8 +5312,8 @@ xqc_client_timeout_callback(int fd, short what, void *arg)
         xqc_client_close_wait_rttvar_drop(user_conn);
     }
 
-    if (xqc_now() < xqc_client_idle_start(user_conn)
-                    + (uint64_t)g_conn_timeout * 1000000)
+    if (xqc_now()
+        < xqc_client_idle_start(user_conn) + (uint64_t)g_conn_timeout * 1000000)
     {
         struct timeval tv;
         tv.tv_sec = g_conn_timeout;

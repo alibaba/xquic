@@ -64,6 +64,29 @@ Certificate verify flag.
 #### XQC_TLS_CERT_FLAG_NEED_VERIFY (0x01)
 Verify certificate.
 
+Client TLS contexts load the TLS backend's default CA file and directory.
+Install a CA bundle at those locations or select trusted roots with the
+backend's `SSL_CERT_FILE` and `SSL_CERT_DIR` environment variables. These are
+filesystem trust stores; a platform's native certificate store is not loaded.
+Certificate-chain and hostname verification remain enabled by this flag.
+If the backend reports a failure initializing its default trust paths,
+client engine creation fails and frees the TLS context. A missing CA file
+may be tolerated by the backend; it does not disable peer verification.
+
+For Ubuntu with BoringSSL, select the system-managed bundle and hashed
+certificate directory before creating the engine:
+
+```bash
+export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+export SSL_CERT_DIR=/etc/ssl/certs
+```
+
+The bundle and directory are maintained by Ubuntu's
+[`update-ca-certificates`](https://manpages.ubuntu.com/manpages/noble/man8/update-ca-certificates.8.html).
+This also avoids relying on BoringSSL's default `/etc/ssl/cert.pem`, which
+Ubuntu does not normally provide. For a systemd service, set these variables
+in its `Environment=` configuration.
+
 #### XQC_TLS_CERT_FLAG_ALLOW_SELF_SIGNED (0x02)
 Self-signed certificates is allowed.
 
@@ -756,18 +779,10 @@ Error code of http3 request or QUIC Transport stream.
 
 
 ### xqc_h3_conn_settings_t
-HTTP/3 connection settings.
-#### max_field_section_size
-SETTINGS_MAX_FIELD_SECTION_SIZE parameter of http3 settings frame.
-
-#### max_pushes
-Max push streams, which is actually not used.
-
-#### qpack_max_table_capacity
-SETTINGS_QPACK_MAX_TABLE_CAPACITY parameter of http3 settings frame.
-
-#### qpack_blocked_streams
-SETTINGS_QPACK_BLOCKED_STREAMS parameter of http3 settings frame.
+See the [public header](../include/xquic/xqc_http3.h) for the built-in
+connection settings, including separate QPACK encoder and decoder capacities.
+See the [SETTINGS registration contract](../harness/spec/http3/settings-registration.md)
+for defaults, initialization, and extension fields.
 
 
 ### xqc_h3_conn_callbacks_t
@@ -882,12 +897,12 @@ void xqc_h3_conn_set_user_data(xqc_h3_conn_t *h3c, void *user_data);
 Set user_data for http3 connection, user_data could be the application layer context of  http3 connection.
 
 
-#### xqc_h3_conn_set_settings
-```
-void xqc_h3_conn_set_settings(xqc_h3_conn_t *h3c,
-    const xqc_h3_conn_settings_t *h3_conn_settings);
-```
-Set settings for h3 connection, users can invoke this functions when h3_conn_create_notify callback function is triggered.
+#### HTTP/3 connection settings
+
+Use the `h3_conn_init_settings` callback to configure a connection before
+its local SETTINGS frame is prepared. The
+[SETTINGS registration contract](../harness/spec/http3/settings-registration.md)
+describes context defaults, callback timing, and extension registration.
 
 #### xqc_h3_conn_get_peer_addr
 ```
@@ -1011,3 +1026,68 @@ Get connection's user_data by request
 xqc_stream_id_t xqc_h3_stream_id(xqc_h3_request_t *h3_request);
 ```
 Get the stream_id of QUIC Transport stream on which the h3 request stream relies.
+
+# MoQT APIs
+
+Build with `XQC_ENABLE_MOQ=ON` and include
+[`moq/xqc_moqt.h`](../include/moq/xqc_moqt.h) for the separate draft-22
+Native QUIC endpoint API. Configure version 22 explicitly and register its
+ALPN with `xqc_moqt_init_alpn()`. Create the Session in the connection-create
+callback, start it after the QUIC handshake, and destroy it in the
+connection-close callback. The required `on_setup` callback supplies policy;
+readiness additionally requires both SETUP messages to complete.
+
+The [MoQT protocol specification](../harness/spec/moq/moqt-protocol.md) defines
+request, subscription, incremental Object, FETCH/Fill, and discovery APIs,
+borrowed-view lifetimes, and current capability gaps. Existing `xqc_moq_*`
+interfaces retain their draft-05 behavior. Draft-22 resumption remains a
+separate planned capability.
+
+For an accepted incoming `SUBSCRIBE_TRACKS`, enumerate authorized publication
+instances with `xqc_moqt_request_publish()` or explicitly skip one with
+`xqc_moqt_request_skip()`. Use stable instance IDs and full binary names;
+generated PUBLISH requests have independent lifetimes. The
+`on_publish_skipped` callback receives a borrowed complete name. Enumeration
+retains bounded offered/skipped state until the prefix request closes.
+
+## MoQT Relay Core
+
+Include [`moq/xqc_moqt_relay.h`](../include/moq/xqc_moqt_relay.h) with MoQ
+enabled. Create a Relay with explicit SETUP, incoming authorization, and
+outbound hop-policy callbacks. Create each Peer in its connection-create
+callback, supplying an application-normalized opaque Scope. Start the Peer
+Session after handshake and destroy the Peer on connection close.
+
+Call `xqc_moqt_relay_process()` outside callbacks after engine processing and
+at the returned absolute monotonic deadline. Destroy Peers before the Relay.
+The [Relay specification](../harness/spec/moq/moqt-relay.md) defines hop-local IDs,
+source/interest/delivery lifetimes, resource bounds, and acceptance gaps.
+The endpoint's read-only subscription and stream queries expose existing
+filter, Largest, termination, END_OF_GROUP, and Object-arrival state.
+
+## MoQT over WebTransport compatibility
+
+Relay applications can make the same explicit opt-in through
+`xqc_moqt_relay_peer_create_webtransport_compat`; the strict Relay constructor
+remains draft-16-only. Scope, authorization, budgets and peer lifetimes are
+unchanged. See the [Relay contract](../harness/spec/moq/moqt-relay.md).
+
+With both features enabled, the default
+`xqc_moqt_session_create_webtransport()` and nonempty-protocol
+`xqc_wt_client_open_session_with_headers()` APIs require WT draft-16.
+`xqc_moqt_session_create_webtransport_compat()` and
+`xqc_wt_client_open_session_with_protocols_compat()` permit draft-02 and draft-07 peers using the same
+WT-Available-Protocols/WT-Protocol header extension. A missing or unoffered
+selection remains an error. No existing public structure or default changes.
+Draft-07 retains its ordinary reset and best-effort association semantics.
+
+See the [MoQT binding contract](../harness/spec/moq/moqt-protocol.md#scope-and-webtransport),
+[WT contract](../harness/spec/webtransport/protocol.md) and
+[parser demo](../demo/moqt.md) for ownership, policy and execution details.
+
+## LOC and MSF Application Formats
+
+With `XQC_ENABLE_MOQ`, `include/moq/xqc_loc.h` provides LOC public-property
+codecs and `include/moq/xqc_msf.h` provides independent MSF LOC catalogs.
+See the [minimum profile](../harness/spec/loc-msf/spec.md) for supported
+fields, memory ownership, limits and application integration obligations.

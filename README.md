@@ -82,6 +82,9 @@ To run test cases, you need
 
 XQUIC can be built with BabaSSL(Tongsuo) or BoringSSL.
 
+On Ubuntu, install the `libcunit1-dev` package before following either build
+example to include the CUnit unit-test runner.
+
 ### Build with BoringSSL
 
 ```bash
@@ -159,11 +162,17 @@ sh ../scripts/xquic_test.sh
 ## Optional WebTransport
 
 Native WebTransport is disabled by default. Configure with
-`-DXQC_ENABLE_WEBTRANSPORT=ON` to enable it. Validation and CI builds enable
-it by default. Use `XQC_ENABLE_WEBTRANSPORT=OFF ./scripts/validate.sh test`
+`-DXQC_ENABLE_WEBTRANSPORT=ON` to enable it. Local validation and the
+[lab runner](scripts/xquic_test.sh) enable it by default. Use
+`XQC_ENABLE_WEBTRANSPORT=OFF ./scripts/validate.sh test`
 for disabled local validation. See
-[the WebTransport specification](harness/spec/webtransport/spec.md) for APIs,
+[the WebTransport specification](harness/spec/webtransport/protocol.md) for APIs,
 demos and endpoint checks.
+
+With MoQ also enabled, POSIX builds provide `demo_server --moqt`, a draft-22
+parser/sink with explicit WT draft-07 browser compatibility; `--moqt-relay`
+enables the bounded Relay core on the same native/WT endpoints. See
+[the MoQT demo guide](demo/moqt.md).
 
 ## Documentation
 

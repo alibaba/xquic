@@ -1,0 +1,727 @@
+# Task and path routing for the XQUIC harness.
+version: 4
+
+tasks:
+  code:
+    when: Change implementation, product tests, build definitions, or product validation and automation
+    read:
+      - harness/development/README.md
+      - harness/development/coding.md
+      - harness/development/validation.md
+  docs:
+    when: Edit project documentation or comments without changing behavior or agent instructions
+    module_context: references
+    read: [harness/development/coding.md]
+  analysis:
+    when: Explain behavior, investigate a symptom, or locate evidence
+    references: [harness/spec/architecture.md]
+  validate:
+    when: Run static Harness and incremental C and vendor checks against a base revision
+    validation:
+      command: bash scripts/validate.sh static "$base_sha"
+    references: [harness/development/validation.md]
+  test:
+    when: Choose or run product tests and regression suites
+    read: [harness/development/validation.md]
+  build:
+    when: Configure or compile XQUIC and diagnose local build setup
+    read: [harness/development/validation.md]
+    skills: [xquic-build]
+  ci:
+    when: Investigate a failed hosted check or GitHub Actions result
+    skills: [gh-fix-ci]
+  harness:
+    when: Change agent instructions, routing, skills, or harness checks
+    read: [harness/README.md]
+    skills: [harness-review]
+  long-task:
+    when: Persist a plan, continue a task, or hand work off
+    read: [harness/config/run-state.md]
+  issue-check:
+    when: Verify an alleged defect or a draft issue against repository evidence
+    skills: [issue-check]
+  issue:
+    when: Draft or submit an evidence-backed GitHub issue
+    skills: [issue-submit]
+  triage:
+    when: Classify GitHub issue complexity
+    skills: [classify-issue-complexity]
+  git:
+    when: Stage, commit, or publish scoped changes
+    skills: [xquic-safe-push]
+  pr:
+    when: Prepare or update a pull request body or draft
+    read: [harness/development/delivery.md, harness/development/validation.md]
+    skills: [xquic-pr-formatting]
+  pr-review:
+    when: Pre-review the published head before moving a draft to review
+    skills: [xquic-pr-pre-review]
+  pr-comments:
+    when: Address actionable review comments
+    skills: [gh-address-comments]
+
+test_routing:
+  case_manifest: tests/case_test/manifest.yml
+
+modules:
+  webtransport:
+    paths:
+      - src/webtransport/*
+      - include/xquic/xqc_webtransport*
+      - demo/xqc_wt_echo_*
+      - demo/demo_client.c
+      - demo/demo_server.c
+      - tests/unittest/xqc_webtransport*
+      - tests/complex_case/test_webtransport.c
+      - tests/case_test/webtransport/*
+    read:
+      - harness/spec/webtransport/protocol.md
+    references:
+      - harness/spec/http3/settings-registration.md
+      - harness/spec/transport/reliable-stream-reset.md
+    update_when:
+      behavior_or_boundary_changed:
+        - harness/spec/webtransport/protocol.md
+        - harness/spec/architecture.md
+    validation:
+      level: targeted
+      hints: [webtransport, http3, stream, datagram, reliable-reset]
+    features:
+      webtransport_interop:
+        paths:
+          - demo/xqc_webtrans_interop.c
+          - interop/webtransport/*
+        feature_flags:
+          - XQC_ENABLE_WEBTRANSPORT=ON
+          - XQC_ENABLE_WEBTRANSPORT_INTEROP=ON
+        read:
+          - harness/spec/webtransport/protocol.md
+          - interop/webtransport/README.md
+        validation:
+          level: targeted
+      webtransport:
+        paths:
+          - src/webtransport/*
+          - include/xquic/xqc_webtransport*
+        feature_flags:
+          - XQC_ENABLE_WEBTRANSPORT=ON
+        validation:
+          level: targeted
+          unit:
+            - xqc_test_wt_context
+            - xqc_test_wt_context_errors
+            - xqc_test_h3_optional_frame_accepted
+            - xqc_test_h3_optional_frame_errors
+
+  demo:
+    paths:
+      - demo/*
+    read:
+      - harness/spec/architecture.md
+      - tests/case_test/README.md
+    validation:
+      level: targeted
+
+  api:
+    paths:
+      - include/xquic/*
+      - docs/API.md
+    references:
+      - harness/spec/architecture.md
+      - docs/API.md
+    update_when:
+      public_contract_changed:
+        - docs/API.md
+        - harness/spec/architecture.md
+        - harness/routing.yml
+    validation:
+      level: full
+    submodules:
+      http3_api_guide:
+        paths: [docs/API.md]
+        references: [harness/spec/http3/settings-registration.md]
+
+  transport:
+    paths:
+      - src/transport/*
+    references:
+      - harness/spec/architecture.md
+    update_when:
+      behavior_or_boundary_changed:
+        - harness/spec/architecture.md
+        - harness/routing.yml
+    validation:
+      level: targeted
+    submodules:
+      reliable_reset_cases:
+        paths:
+          - tests/unittest/xqc_reliable_reset_test.*
+        read: [harness/spec/transport/reliable-stream-reset.md]
+      reliable_reset_endpoints:
+        paths:
+          - tests/case_test/transport/stream.sh
+          - tests/case_test/tls/handshake.sh
+        references:
+          - harness/spec/transport/reliable-stream-reset.md
+          - tests/case_test/README.md
+        validation:
+          level: targeted
+          hints: [tls.handshake, reliable-reset, 0-RTT tickets]
+      conn:
+        paths:
+          - src/transport/xqc_conn*
+        validation:
+          level: full
+          hints: [connection, handshake, close]
+      engine:
+        paths:
+          - src/transport/xqc_engine*
+        validation:
+          level: full
+          hints: [connection, handshake]
+      stream:
+        paths:
+          - src/transport/xqc_stream*
+        validation:
+          level: targeted
+          hints: [stream, flow-control]
+      packet:
+        paths:
+          - src/transport/xqc_packet*
+        validation:
+          level: targeted
+          hints: [packet, illegal-packet]
+      frame:
+        paths:
+          - src/transport/xqc_frame*
+        validation:
+          level: targeted
+          hints: [frame, packet]
+      send_ctl:
+        paths:
+          - src/transport/xqc_send_ctl*
+        validation:
+          level: targeted
+          hints: [send, loss, pacing]
+      datagram:
+        paths:
+          - src/transport/xqc_datagram*
+        validation:
+          level: targeted
+          hints: [datagram]
+      multipath:
+        paths:
+          - src/transport/xqc_multipath*
+          - src/transport/scheduler/*
+          - src/transport/reinjection_control/*
+        validation:
+          level: targeted
+          hints: [multipath, MP, MPNS]
+    features:
+      ping_attack_protect:
+        paths:
+          - src/transport/xqc_frame*
+        feature_flags:
+          - XQC_PING_ATTACK_PROTECT=1
+        references:
+          - harness/spec/architecture.md
+          - tests/unittest/xqc_process_frame_test.c
+        validation:
+          level: targeted
+          unit:
+            - xqc_test_initial_ping_before_crypto_accepted
+            - xqc_test_initial_ping_without_crypto_rejected
+          hints: [frame, initial, ping]
+      reliable_stream_reset:
+        paths:
+          - include/xquic/xquic.h
+          - src/transport/xqc_conn.*
+          - src/transport/xqc_frame*
+          - src/transport/xqc_packet_out.*
+          - src/transport/xqc_send_ctl.*
+          - src/transport/xqc_send_queue.*
+          - src/transport/xqc_stream.*
+          - src/transport/xqc_transport_params.*
+          - tests/unittest/xqc_reliable_reset_test.*
+        references:
+          - harness/spec/transport/reliable-stream-reset.md
+          - include/xquic/xquic.h
+          - tests/unittest/xqc_reliable_reset_test.c
+        update_when:
+          behavior_or_api_changed:
+            - harness/spec/transport/reliable-stream-reset.md
+            - harness/routing.yml
+          dependency_boundary_changed:
+            - harness/spec/transport/reliable-stream-reset.md
+            - harness/spec/architecture.md
+            - harness/routing.yml
+        validation:
+          level: targeted
+          unit:
+            - xqc_test_reliable_reset_transport_params
+            - xqc_test_reliable_reset_receive_order
+            - xqc_test_reliable_reset_receive_errors
+            - xqc_test_reliable_reset_ack_order
+            - xqc_test_reliable_reset_stop_sending
+            - xqc_test_reliable_reset_send_errors
+            - xqc_test_reliable_reset_peer_reset_send
+            - xqc_test_reliable_reset_peer_reset_terminal
+            - xqc_test_reliable_reset_peer_reset_pending
+            - xqc_test_reliable_reset_close
+            - xqc_test_reliable_reset_late_ack
+            - xqc_test_reliable_reset_zero_validation
+          hints: [stream, reset, recovery, 0RTT]
+      fec:
+        paths:
+          - src/transport/xqc_fec*
+          - src/transport/fec_schemes/*
+        feature_flags:
+          - XQC_ENABLE_FEC=1
+          - XQC_ENABLE_XOR=1
+          - XQC_ENABLE_RSC=1
+          - XQC_ENABLE_PKM=1
+        references:
+          - harness/spec/architecture.md
+          - tests/unittest/xqc_fec_test.c
+          - tests/unittest/xqc_fec_scheme_test.c
+          - tests/unittest/xqc_galois_test.c
+        update_when:
+          fec_behavior_or_gate_changed:
+            - harness/spec/architecture.md
+            - harness/development/validation.md
+            - harness/routing.yml
+        validation:
+          level: targeted
+          unit:
+            - xqc_test_galois_calculation
+            - xqc_test_fec_scheme
+            - xqc_test_fec
+          hints: [fec, repair]
+
+  http3:
+    paths:
+      - src/http3/*
+    references:
+      - harness/spec/architecture.md
+    update_when:
+      behavior_or_api_changed:
+        - docs/API.md
+        - harness/spec/architecture.md
+    validation:
+      level: targeted
+      hints: [h3, header, settings]
+    submodules:
+      qpack:
+        paths:
+          - src/http3/qpack/*
+        validation:
+          level: targeted
+          hints: [qpack]
+      settings_endpoints:
+        paths: [tests/case_test/http3/core.sh]
+        references: [harness/spec/http3/settings-registration.md]
+        validation:
+          level: targeted
+          hints: [http3.core, SETTINGS]
+    features:
+      http3_settings_registration:
+        paths:
+          - include/xquic/xqc_http3.h
+          - src/http3/xqc_h3_conn.*
+          - src/http3/xqc_h3_stream.*
+          - src/http3/frame/xqc_h3_frame*
+          - tests/unittest/xqc_h3_test.*
+        read:
+          - harness/spec/http3/settings-registration.md
+        references:
+          - include/xquic/xqc_http3.h
+          - tests/unittest/xqc_h3_test.c
+        update_when:
+          behavior_or_api_changed:
+            - harness/spec/http3/settings-registration.md
+            - harness/routing.yml
+          dependency_boundary_changed:
+            - harness/spec/http3/settings-registration.md
+            - harness/spec/architecture.md
+            - harness/routing.yml
+        validation:
+          level: targeted
+          unit:
+            - xqc_test_h3_settings_accepted
+            - xqc_test_h3_registered_settings
+            - xqc_test_h3_registered_settings_errors
+            - xqc_test_h3_settings_validation_log
+            - xqc_test_h3_settings_validation_log_errors
+            - xqc_test_h3_peer_settings_batch
+            - xqc_test_h3_settings_fragmented
+            - xqc_test_h3_settings_fragmented_errors
+            - xqc_test_h3_reserved_h2_settings_rejected
+          hints: [h3, settings, extension]
+
+  moq:
+    paths:
+      - include/moq/*
+      - moq/*
+      - interop/moqt/*
+      - harness/spec/moq/*
+      - tests/case_test/moq/*
+    references:
+      - harness/spec/moq/legacy-video.md
+      - harness/spec/moq/moqt-protocol.md
+      - harness/spec/moq/moqt-relay.md
+      - harness/spec/architecture.md
+    update_when:
+      protocol_or_public_contract_changed:
+        - harness/spec/moq/moqt-protocol.md
+      relay_behavior_changed:
+        - harness/spec/moq/moqt-relay.md
+    validation:
+      level: targeted
+      hints: [moq, moqt, alpn, legacy, audio]
+    submodules:
+      legacy_shared_media:
+        paths:
+          - include/moq/xqc_moq.h
+          - moq/moq_media/dejitter/xqc_moq_av_dejitter.*
+        references: [harness/spec/moq/legacy-video.md]
+        update_when:
+          legacy_media_or_version_selection_changed: [harness/spec/moq/legacy-video.md]
+      legacy_video:
+        paths:
+          - moq/moq_media/xqc_moq_media_track.*
+          - moq/moq_media/xqc_moq_catalog.*
+          - moq/moq_media/xqc_moq_container_loc.*
+          - moq/moq_media/xqc_moq_av_frame_ext.*
+          - moq/moq_media/dejitter/video/*
+          - moq/tests/catalog_test.c
+          - moq/tests/video_jitter_buffer_test.c
+          - scripts/moq_scripts/moq_alpn_test.py
+          - scripts/moq_scripts/moq_case_test.sh
+          - moq/demo/xqc_moq_demo_client.c
+          - moq/demo/xqc_moq_demo_server.c
+        read: [harness/spec/moq/legacy-video.md]
+        update_when:
+          legacy_media_or_version_selection_changed: [harness/spec/moq/legacy-video.md]
+      moqt_protocol:
+        paths:
+          - include/moq/xqc_moqt.h
+          - moq/moqt/*
+          - tests/unittest/xqc_moqt_*_test.*
+          - tests/case_test/moq/request.sh
+        read: [harness/spec/moq/moqt-protocol.md]
+      alpn_compatibility:
+        paths:
+          - tests/complex_case/test_moqt_negotiation.c
+          - tests/case_test/moq/negotiation.sh
+        read:
+          - harness/spec/moq/moqt-protocol.md
+          - harness/spec/moq/legacy-video.md
+        update_when:
+          version_selection_changed:
+            - harness/spec/moq/moqt-protocol.md
+            - harness/spec/moq/legacy-video.md
+      moqt_relay:
+        paths:
+          - include/moq/xqc_moqt_relay.h
+          - moq/moqt_relay/*
+          - tests/complex_case/test_moqt_relay.c
+          - tests/unittest/xqc_moqt_relay_test.*
+          - tests/case_test/moq/relay.sh
+        read: [harness/spec/moq/moqt-relay.md, harness/spec/moq/moqt-protocol.md]
+        update_when:
+          relay_contract_changed: [harness/spec/moq/moqt-relay.md]
+      moqt_interop:
+        paths: [interop/moqt/*, tests/unittest/xqc_moqt_interop_test.*]
+        read: [harness/spec/moq/moqt-protocol.md, interop/moqt/README.md]
+    features:
+      loc_msf:
+        paths:
+          - include/moq/xqc_loc.h
+          - include/moq/xqc_msf.h
+          - moq/loc/*
+          - moq/msf/*
+          - harness/spec/loc-msf/*
+          - tests/unittest/xqc_loc_msf_test.*
+        read:
+          - harness/spec/loc-msf/spec.md
+        update_when:
+          format_or_public_contract_changed:
+            - harness/spec/loc-msf/spec.md
+        feature_flags:
+          - XQC_ENABLE_MOQ=ON
+        validation:
+          level: targeted
+          unit:
+            - xqc_test_loc_properties
+            - xqc_test_loc_errors
+            - xqc_test_msf_catalog
+            - xqc_test_msf_errors
+            - xqc_test_loc_msf_objects
+      moqt_webtransport:
+        paths:
+          - demo/xqc_moqt_demo.*
+          - include/moq/xqc_moqt_webtransport.h
+          - moq/moqt/xqc_moqt_webtransport.c
+          - tests/unittest/xqc_moqt_webtransport_test.*
+          - tests/complex_case/test_moqt_webtransport.c
+          - tests/complex_case/test_moqt_demo_relay.c
+          - tests/case_test/moq/webtransport.sh
+        read: [harness/spec/moq/moqt-protocol.md, harness/spec/webtransport/protocol.md]
+        update_when:
+          binding_or_public_contract_changed:
+            - harness/spec/moq/moqt-protocol.md
+            - harness/spec/webtransport/protocol.md
+        feature_flags:
+          - XQC_ENABLE_MOQ=ON
+          - XQC_ENABLE_WEBTRANSPORT=ON
+        validation:
+          level: targeted
+          unit:
+            - xqc_test_moqt_webtransport
+            - xqc_test_moqt_webtransport_errors
+            - xqc_test_moqt_webtransport_streams
+            - xqc_test_moqt_webtransport_setup_errors
+            - xqc_test_moqt_webtransport_relay
+            - xqc_test_moqt_webtransport_relay_errors
+            - xqc_test_moqt_webtransport_relay_compat
+            - xqc_test_moqt_webtransport_relay_compat_errors
+      moqt:
+        paths:
+          - include/moq/xqc_moqt.h
+          - include/moq/xqc_moqt_relay.h
+          - moq/moqt_relay/*
+          - tests/complex_case/test_moqt_relay.c
+          - moq/moqt/*
+          - interop/moqt/*
+          - tests/unittest/xqc_moqt_*_test.*
+          - tests/complex_case/test_moqt_negotiation.c
+          - tests/case_test/moq/*
+        feature_flags:
+          - XQC_ENABLE_MOQ=ON
+        validation:
+          level: targeted
+          unit:
+            - xqc_test_moqt_vi64_vectors
+            - xqc_test_moqt_vi64_bounds
+            - xqc_test_moqt_vi64_nonminimal
+            - xqc_test_moqt_relay_discovery_updates
+            - xqc_test_moqt_relay_budget_rollback
+            - xqc_test_moqt_relay_late_response
+            - xqc_test_moqt_relay_fill_boundaries
+            - xqc_test_moqt_relay_config
+            - xqc_test_moqt_relay_routes
+            - xqc_test_moqt_relay_errors
+            - xqc_test_moqt_relay_delivery
+            - xqc_test_moqt_relay_history
+            - xqc_test_moqt_relay_updates
+            - xqc_test_moqt_relay_limits
+            - xqc_test_moqt_relay_tracks
+            - xqc_test_moqt_relay_rendezvous_tracks
+            - xqc_test_moqt_relay_tracks_errors
+            - xqc_test_moqt_relay_fill
+            - xqc_test_moqt_interop_fixture
+            - xqc_test_moqt_early_request
+            - xqc_test_moqt_early_request_errors
+            - xqc_test_moqt_interop_fixture_errors
+            - xqc_test_moqt_interop_validator
+            - xqc_test_moqt_interop_validator_errors
+            - xqc_test_moqt_interop_properties
+            - xqc_test_moqt_interop_properties_errors
+            - xqc_test_moqt_interop_catalog
+            - xqc_test_moqt_interop_catalog_errors
+            - xqc_test_moqt_interop_media
+            - xqc_test_moqt_interop_media_errors
+            - xqc_test_moqt_subgroup_codec
+            - xqc_test_moqt_subgroup_codec_errors
+            - xqc_test_moqt_subgroup_scheduling
+            - xqc_test_moqt_subgroup_limits
+            - xqc_test_moqt_fill_errors
+            - xqc_test_moqt_fill_parameters
+            - xqc_test_moqt_fill_snapshots
+            - xqc_test_moqt_fill_suppressed
+            - xqc_test_moqt_fill_lifecycle
+            - xqc_test_moqt_tracks_codec
+            - xqc_test_moqt_tracks_overlap
+            - xqc_test_moqt_tracks_publish
+            - xqc_test_moqt_tracks_skipped
+            - xqc_test_moqt_tracks_skipped_receive
+            - xqc_test_moqt_tracks_exclusion
+            - xqc_test_moqt_tracks_budget
+            - xqc_test_moqt_namespace_update_races
+            - xqc_test_moqt_namespace_codec
+            - xqc_test_moqt_namespace_codec_errors
+            - xqc_test_moqt_namespace_discovery
+            - xqc_test_moqt_namespace_overlap
+            - xqc_test_moqt_namespace_lifecycle
+            - xqc_test_moqt_namespace_errors
+            - xqc_test_moqt_namespace_budget
+            - xqc_test_moqt_track_status
+            - xqc_test_moqt_track_status_errors
+            - xqc_test_moqt_fill_scheduling
+            - xqc_test_moqt_fetch_codec
+            - xqc_test_moqt_fetch_codec_errors
+            - xqc_test_moqt_fetch_receive
+            - xqc_test_moqt_fetch_send
+            - xqc_test_moqt_fetch_track_error
+            - xqc_test_moqt_fetch_lifecycle
+            - xqc_test_moqt_fetch_errors
+            - xqc_test_moqt_delivery_policy
+            - xqc_test_moqt_delivery_done
+            - xqc_test_moqt_delivery_counts
+            - xqc_test_moqt_delivery_timeout
+            - xqc_test_moqt_object_expiry
+            - xqc_test_moqt_subgroup_receive
+            - xqc_test_moqt_subgroup_errors
+            - xqc_test_moqt_subgroup_send
+            - xqc_test_moqt_subgroup_shared
+            - xqc_test_moqt_subgroup_lifecycle
+            - xqc_test_moqt_datagram_codec
+            - xqc_test_moqt_datagram_codec_errors
+            - xqc_test_moqt_datagram_receive
+            - xqc_test_moqt_datagram_properties
+            - xqc_test_moqt_datagram_boundaries
+            - xqc_test_moqt_datagram_send
+            - xqc_test_moqt_datagram_lifecycle
+            - xqc_test_moqt_tracks
+            - xqc_test_moqt_track_errors
+            - xqc_test_moqt_subscription_filters
+            - xqc_test_moqt_subscription_updates
+            - xqc_test_moqt_subscription_boundaries
+            - xqc_test_moqt_messages
+            - xqc_test_moqt_request_ids
+            - xqc_test_moqt_request_updates
+            - xqc_test_moqt_request_errors
+            - xqc_test_moqt_request_lifecycle
+            - xqc_test_moqt_request_validation
+            - xqc_test_moqt_setup
+            - xqc_test_moqt_setup_errors
+            - xqc_test_moqt_session_limits
+            - xqc_test_moqt_goaway
+            - xqc_test_moqt_setup_validation
+            - xqc_test_moqt_session_lifecycle
+            - xqc_test_moqt_padding_and_goaway_errors
+            - xqc_test_moqt_config
+            - xqc_test_moqt_alpn
+            - xqc_test_moqt_connect
+            - xqc_test_moqt_frames
+            - xqc_test_moqt_frame_errors
+            - xqc_test_moqt_names
+            - xqc_test_moqt_name_errors
+            - xqc_test_moqt_kv
+            - xqc_test_moqt_kv_errors
+
+  tls:
+    paths:
+      - src/tls/*
+    references:
+      - harness/spec/architecture.md
+      - harness/development/validation.md
+    update_when:
+      backend_or_crypto_changed:
+        - harness/spec/architecture.md
+        - harness/development/validation.md
+    validation:
+      level: targeted
+      hints: [handshake, cert, 0RTT, 1RTT, key-update]
+    submodules:
+      reset_ticket_policy:
+        paths:
+          - src/tls/xqc_tls.c
+          - src/tls/xqc_tls_ctx.*
+          - src/tls/babassl/xqc_ssl_if_impl.c
+          - src/tls/boringssl/xqc_ssl_if_impl.c
+          - tests/unittest/xqc_tls_test.*
+        references: [harness/spec/transport/reliable-stream-reset.md]
+        update_when:
+          reset_ticket_policy_changed: [harness/spec/transport/reliable-stream-reset.md]
+
+  congestion_control:
+    paths:
+      - src/congestion_control/*
+    references:
+      - harness/spec/architecture.md
+    update_when:
+      cc_behavior_changed:
+        - harness/spec/architecture.md
+        - harness/routing.yml
+    validation:
+      level: targeted
+      hints: [congestion]
+
+  common:
+    paths:
+      - src/common/*
+      - src/common/utils/*
+    references:
+      - harness/spec/architecture.md
+    update_when:
+      utility_semantics_changed:
+        - harness/spec/architecture.md
+        - harness/routing.yml
+    validation:
+      level: test
+
+  build:
+    paths:
+      - CMakeLists.txt
+      - cmake/*
+      - xqc_configure.h.in
+      - scripts/validate.sh
+      - scripts/check_cunit_summary.sh
+    read:
+      - harness/development/validation.md
+    update_when:
+      build_behavior_changed:
+        - harness/development/validation.md
+        - harness/routing.yml
+    validation:
+      level: build
+
+  endpoints:
+    paths:
+      - tests/case_test/*
+      - scripts/case_test.sh
+    references: [tests/case_test/README.md, harness/development/case-ids.md]
+    validation:
+      level: targeted
+    submodules:
+      registration:
+        paths: [tests/case_test/manifest.yml]
+        read: [harness/development/case-ids.md]
+
+  ci:
+    paths:
+      - .github/workflows/*
+      - harness/scripts/xqc_harness_check.sh
+      - harness/scripts/harness_manifest_check.rb
+      - scripts/xquic_test.sh
+    read: [harness/development/validation.md]
+    submodules:
+      harness_gate:
+        paths: [.github/workflows/build.yml]
+        validation:
+          level: harness
+          command: bash harness/scripts/xqc_harness_check.sh
+
+  harness:
+    paths:
+      - AGENTS.md
+      - harness/*
+      - tests/harness/*
+    references: [harness/README.md, harness/routing.yml]
+    update_when:
+      routing_or_skill_changed: [harness/README.md, harness/routing.yml]
+    validation:
+      level: harness
+      command: bash harness/scripts/xqc_harness_check.sh
+    submodules:
+      c_style:
+        paths:
+          - .clang-format
+          - harness/scripts/check_c_style.rb
+          - harness/scripts/c_source.rb
+          - harness/scripts/c_record_layout.rb
+          - harness/scripts/c_unit_registrations.rb
+        read: [harness/development/coding.md]
+        update_when:
+          style_check_changed: [harness/development/coding.md]

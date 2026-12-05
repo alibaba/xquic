@@ -3,6 +3,9 @@
  */
 
 #include <CUnit/CUnit.h>
+#include <stdlib.h>
+#include <openssl/pem.h>
+#include "xqc_alloc_wrap.h"
 #include "xqc_common_test.h"
 #include "src/transport/xqc_conn.h"
 #include "src/tls/xqc_tls_ctx.h"
@@ -269,6 +272,141 @@ static xqc_tls_ctx_t *ctx_cli, *ctx_svr;
 #define TEST_ALPN_1 "transport"
 #define TEST_ALPN_2 "h3"
 
+#ifdef XQC_TEST_WRAP_TRUST_PATHS
+static int fail_trust_paths;
+int __real_SSL_CTX_set_default_verify_paths(SSL_CTX *ctx);
+int __wrap_SSL_CTX_set_default_verify_paths(SSL_CTX *ctx);
+
+int
+__wrap_SSL_CTX_set_default_verify_paths(SSL_CTX *ctx)
+{
+    if (fail_trust_paths) {
+        return 0;
+    }
+
+    /* Exercise CA loader failure at its API boundary, outside the sweep. */
+    long count = xqc_test_alloc_count;
+    xqc_test_alloc_count = -1;
+    int ret = __real_SSL_CTX_set_default_verify_paths(ctx);
+    xqc_test_alloc_count = count;
+    return ret;
+}
+
+void
+xqc_test_client_trust_store_failure(void)
+{
+    def_engine_ssl_config_cli;
+    xqc_log_callbacks_t callbacks = xqc_null_log_cb;
+    xqc_log_t *log = xqc_log_init(0, 0, 0, 0, 0, NULL, &callbacks, NULL);
+    xqc_tls_ctx_t *ctx;
+
+    CU_ASSERT_PTR_NOT_NULL_FATAL(log);
+    fail_trust_paths = 1;
+    ctx = xqc_tls_ctx_create(XQC_TLS_TYPE_CLIENT, &engine_ssl_config_cli,
+                             &tls_test_cbs, log);
+    fail_trust_paths = 0;
+    CU_ASSERT_PTR_NULL(ctx);
+    if (ctx != NULL) {
+        xqc_tls_ctx_destroy(ctx);
+    }
+    ctx = xqc_tls_ctx_create(XQC_TLS_TYPE_CLIENT, &engine_ssl_config_cli,
+                             &tls_test_cbs, log);
+    CU_ASSERT_PTR_NOT_NULL(ctx);
+    if (ctx != NULL) {
+        xqc_tls_ctx_destroy(ctx);
+    }
+    xqc_free(log);
+}
+#endif
+
+static int xqc_test_tls_default_ca_verify(const char *ca_file,
+    const char *hostname);
+
+static int
+xqc_test_tls_default_ca_verify(const char *ca_file, const char *hostname)
+{
+    int                   result = X509_V_ERR_UNSPECIFIED;
+    const char           *value;
+    char                 *old_file, *old_dir;
+    BIO                  *bio = NULL;
+    X509                 *cert = NULL;
+    X509_STORE_CTX       *store = NULL;
+    xqc_tls_ctx_t        *ctx = NULL;
+    xqc_log_t            *log = NULL;
+    xqc_log_callbacks_t   log_cb = xqc_null_log_cb;
+    def_engine_ssl_config_cli;
+
+    value = getenv("SSL_CERT_FILE");
+    old_file = value ? strdup(value) : NULL;
+    value = getenv("SSL_CERT_DIR");
+    old_dir = value ? strdup(value) : NULL;
+    CU_ASSERT_EQUAL(setenv("SSL_CERT_FILE", ca_file, 1), 0);
+    CU_ASSERT_EQUAL(setenv("SSL_CERT_DIR", "./absent-client-ca-dir", 1), 0);
+
+    log = xqc_log_init(0, 0, 0, 0, 0, NULL, &log_cb, NULL);
+    if (log == NULL) {
+        goto end;
+    }
+    ctx = xqc_tls_ctx_create(XQC_TLS_TYPE_CLIENT, &engine_ssl_config_cli,
+                             &tls_test_cbs, log);
+    CU_ASSERT_PTR_NOT_NULL(ctx);
+    bio = BIO_new_file("./server.crt", "r");
+    cert = bio ? PEM_read_bio_X509(bio, NULL, NULL, NULL) : NULL;
+    store = X509_STORE_CTX_new();
+    if (ctx == NULL || cert == NULL || store == NULL) {
+        goto end;
+    }
+    if (X509_STORE_CTX_init(store,
+            SSL_CTX_get_cert_store(xqc_tls_ctx_get_ssl_ctx(ctx)), cert, NULL)
+        != XQC_SSL_SUCCESS
+        || X509_VERIFY_PARAM_set1_host(X509_STORE_CTX_get0_param(store),
+                                       hostname, strlen(hostname))
+           != XQC_SSL_SUCCESS)
+    {
+        goto end;
+    }
+    result = X509_verify_cert(store) == XQC_SSL_SUCCESS
+        ? X509_V_OK : X509_STORE_CTX_get_error(store);
+
+end:
+    X509_STORE_CTX_free(store);
+    X509_free(cert);
+    BIO_free(bio);
+    if (ctx != NULL) {
+        xqc_tls_ctx_destroy(ctx);
+    }
+    xqc_free(log);
+    CU_ASSERT_EQUAL(old_file ? setenv("SSL_CERT_FILE", old_file, 1)
+                            : unsetenv("SSL_CERT_FILE"), 0);
+    CU_ASSERT_EQUAL(old_dir ? setenv("SSL_CERT_DIR", old_dir, 1)
+                           : unsetenv("SSL_CERT_DIR"), 0);
+    free(old_file);
+    free(old_dir);
+    return result;
+}
+
+void
+xqc_test_tls_default_ca_trusted(void)
+{
+    CU_ASSERT_EQUAL(xqc_test_tls_default_ca_verify("./server.crt",
+                        "test.xquic.com"), X509_V_OK);
+}
+
+void
+xqc_test_tls_default_ca_unknown(void)
+{
+    CU_ASSERT_EQUAL(xqc_test_tls_default_ca_verify("./absent-client-ca.pem",
+                        "test.xquic.com"),
+                    X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT);
+}
+
+void
+xqc_test_tls_default_ca_hostname_mismatch(void)
+{
+    CU_ASSERT_EQUAL(xqc_test_tls_default_ca_verify("./server.crt",
+                        "wrong.xquic.invalid"), X509_V_ERR_HOSTNAME_MISMATCH);
+}
+
 static xqc_int_t
 xqc_test_tls_default_cert_handshake(xqc_bool_t with_sni,
                                     int *cert_cb_called)
@@ -496,7 +634,9 @@ void
 xqc_test_tls_ctx_alpn_list(void)
 {
     static const char     *alpns[] = {
-        "h3", "transport", "hq-interop", "a-much-longer-protocol-name",
+        /* RFC 7301 Section 3.1: exact-capacity appends retain the full name. */
+        "moq-quic", "moqt-22", "h3", "transport", "hq-interop",
+        "a-much-longer-protocol-name",
     };
     xqc_log_callbacks_t    log_cb = xqc_null_log_cb;
     xqc_log_t             *log;
@@ -1382,6 +1522,34 @@ end:
 
 
 static void
+xqc_test_ticket_key_rotation(void)
+{
+    char rotated_key[48];
+    def_engine_ssl_config_svr;
+    memset(rotated_key, 0x42, sizeof(rotated_key));
+    engine_ssl_config_svr.session_ticket_key_data = rotated_key;
+    xqc_tls_ctx_t *rotated = xqc_tls_ctx_create(XQC_TLS_TYPE_SERVER,
+        &engine_ssl_config_svr, &tls_test_cbs, test_log);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(rotated);
+    CU_ASSERT_EQUAL(xqc_tls_ctx_register_alpn(rotated, TEST_ALPN_1,
+                    sizeof(TEST_ALPN_1) - 1), XQC_OK);
+
+    /* RFC 8446 Section 4.2.11: ignore a ticket encrypted by an unknown key. */
+    xqc_tls_test_buff_t *old = xqc_test_reset_ticket_handshake(ctx_svr, 0,
+        NULL, 0, 0, 0);
+    xqc_tls_test_buff_t *fresh = xqc_test_reset_ticket_handshake(rotated, 0,
+        old, 0, XQC_TLS_EARLY_DATA_REJECT, 0);
+    xqc_tls_test_buff_t *resumed = xqc_test_reset_ticket_handshake(rotated, 0,
+        fresh, 1, XQC_TLS_EARLY_DATA_ACCEPT, 0);
+
+    xqc_destroy_tls_test_buffer(old);
+    xqc_destroy_tls_test_buffer(fresh);
+    xqc_destroy_tls_test_buffer(resumed);
+    xqc_tls_ctx_destroy(rotated);
+}
+
+
+static void
 xqc_test_reset_ticket_policy(void)
 {
     char key[80];
@@ -1800,6 +1968,7 @@ xqc_test_tls(void)
     
     xqc_test_tls_multiple_crypto_data();
     xqc_test_tls_generic();
+    xqc_test_ticket_key_rotation();
     xqc_test_reset_ticket_policy();
     xqc_test_tls_process_truncated_crypto_handshake();
     xqc_test_tls_failure();

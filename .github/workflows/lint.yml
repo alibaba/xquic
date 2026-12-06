@@ -1,0 +1,89 @@
+name: Lint
+
+# Checks the shell scripts with ShellCheck and, on pull requests, the title
+# and the added lines. The Build workflow checks the C style.
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+    # A re-run keeps the title and body of the run that it repeats, so an
+    # edited title or body starts a new run.
+    types: [ opened, synchronize, reopened, edited ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+
+  lint:
+
+    name: Lint
+
+    runs-on: ubuntu-24.04
+
+    timeout-minutes: 10
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      with:
+        # the merge commit of a pull request and its two parents
+        fetch-depth: 2
+        persist-credentials: false
+
+    - name: Linux Setup
+      timeout-minutes: 5
+      run: |
+        apt_options=(
+          -o Acquire::Retries=3
+          -o Acquire::http::Timeout=30
+          -o Acquire::https::Timeout=30
+          -o DPkg::Lock::Timeout=60
+        )
+        sudo apt-get "${apt_options[@]}" update
+        sudo env DEBIAN_FRONTEND=noninteractive \
+          apt-get "${apt_options[@]}" install -y --no-install-recommends \
+            codespell \
+            shellcheck
+
+    - name: Check shell scripts
+      run: |
+        shellcheck --version | sed -n 2p
+        # xqc_build.sh, scripts/xquic_test.sh and the MoQ case script keep
+        # their shebang below a comment line, so ShellCheck cannot tell
+        # their shell; they join once the shebang is their first line.
+        # ShellCheck slows down as one process checks more scripts, so each
+        # script gets its own process, run in parallel.
+        git ls-files -z '*.sh' \
+          | grep -z -v -x -e xqc_build.sh \
+            -e scripts/xquic_test.sh \
+            -e scripts/moq_scripts/moq_case_test.sh \
+          | xargs -0 -n 1 -P "$(nproc)" shellcheck --severity=error --format=gcc
+        # The validation, CI and harness entry points also pass the warnings.
+        shellcheck --severity=warning --format=gcc \
+          scripts/validate.sh \
+          scripts/check_cunit_summary.sh \
+          harness/scripts/xqc_harness_check.sh \
+          tests/case_test/lib/runner.sh
+
+    - name: Check pull request title
+      if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+      env:
+        XQC_PR_TITLE: ${{ github.event.pull_request.title }}
+        XQC_PR_BODY: ${{ github.event.pull_request.body }}
+      run: |
+        printf '%s\n' "$XQC_PR_BODY" > "$RUNNER_TEMP/pr_body.md"
+        ruby harness/scripts/check_pr_title.rb "$XQC_PR_TITLE" "$RUNNER_TEMP/pr_body.md"
+
+    - name: Check pull request added lines
+      if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+      run: |
+        codespell --version
+        # HEAD is the merge commit of the pull request, HEAD^1 its base.
+        ruby harness/scripts/check_added_lines.rb 'HEAD^1'

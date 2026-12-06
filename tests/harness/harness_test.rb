@@ -623,6 +623,70 @@ class HarnessTest
     end
   end
 
+  def test_pr_title_follows_a_delivery_shape_and_names_the_fixed_issue
+    Dir.mktmpdir("xquic-title") do |dir|
+      body = File.join(dir, "body.md")
+      checker = File.join(ROOT, "harness/scripts/check_pr_title.rb")
+      check = lambda do |title, text|
+        File.write(body, text)
+        Open3.capture2e(ASCII, RbConfig.ruby, checker, title, body)
+      end
+      [["[+]: Add a check", ""], ["[=]: 整理 the parser", ""],
+       ["[~] Fix #12: Close the stream", "Mechanism.\r\nFixes: #12\r\n"]].each do |title, text|
+        output, status = check.call(title, text)
+        assert status.success?, output
+      end
+
+      ["Add a check", "[Feat]: Add a check", "[WIP][+]: Add a check", "[+] Add a check",
+       "[+]:  Add a check", "[~] Fix #12 Close the stream", "[~] Fix #: Close the stream"].each do |title|
+        output, status = check.call(title, "Fixes: #12\n")
+        refute status.success?, output
+        assert_includes output, "invalid pull request title: #{title}"
+      end
+      output, status = check.call("[~] Fix #12: Close the stream", "Fixes: #123\nSee Fixes: #12\n")
+      refute status.success?, output
+      assert_includes output, "needs the line Fixes: #12"
+    end
+  end
+
+  def test_added_lines_checks_only_the_lines_a_change_adds
+    script = "echo typoword legacy \n"
+    moved = "key: typoword\nfirst: 1\nsecond: 2\nthird: 3\n"
+    with_c_style_checkout("int value;\n", files: {"tools/run.sh" => script, "old.yml" => moved}) do |root|
+      git = ["git", "-C", root, "-c", "user.name=Harness Test", "-c", "user.email=harness@example.test",
+             "-c", "commit.gpgsign=false"]
+      script += "echo fine\n"
+      File.write(File.join(root, "tools/run.sh"), script)
+      assert system(*git, "commit", "-qam", "Clean")
+      output, status = run_added_lines(root)
+      assert status.success?, output
+      assert_includes output, "Added lines: PASS (1 files)"
+
+      File.write(File.join(root, "tools/run.sh"), "#{script}echo typoword added \n\tindented\n")
+      File.write(File.join(root, "sample.c"), "int value;\n\tint tabbed; \n")
+      assert system(*git, "mv", "old.yml", "new.yml")
+      File.write(File.join(root, "new.yml"), "#{moved}fourth: 4\n")
+      FileUtils.mkdir_p(File.join(root, "docs/docs-zh"))
+      File.write(File.join(root, "docs/docs-zh/guide.md"), "typoword\n")
+      assert system(*git, "add", "docs/docs-zh/guide.md")
+      assert system(*git, "commit", "-qam", "Change")
+      output, status = run_added_lines(root)
+      refute status.success?, output
+      ["tools/run.sh:3: trailing whitespace.", "tools/run.sh:4: tab in indent.",
+       "tools/run.sh:3: typoword ==> typo word"].each { |error| assert_includes output, error }
+      ["tools/run.sh:1:", "new.yml", "sample.c", "docs/docs-zh"].each { |name| refute_includes output, name }
+
+      output, status = run_added_lines(root, File.join(root, "missing-codespell"))
+      refute status.success?, output
+      assert_includes output, "codespell not found"
+      File.write(File.join(root, "broken-codespell"), "#!/bin/sh\necho 'unknown option' >&2\nexit 2\n")
+      File.chmod(0o755, File.join(root, "broken-codespell"))
+      output, status = run_added_lines(root, File.join(root, "broken-codespell"))
+      refute status.success?, output
+      assert_includes output, "codespell failed (2): unknown option"
+    end
+  end
+
   private
 
   def assert(condition, message = "Expected condition to be true")
@@ -689,6 +753,23 @@ class HarnessTest
     end
     env = ASCII.merge("CLANG_FORMAT" => formatter, "FORMAT_OUTPUT" => "<replacements>#{replacements}</replacements>")
     Open3.capture2e(env, RbConfig.ruby, File.join(ROOT, "harness/scripts/check_c_style.rb"), "HEAD", chdir: root)
+  end
+
+  # The codespell stand-in reports each "typoword" in the files after "--".
+  def run_added_lines(root, codespell = File.join(root, "codespell"))
+    if codespell == File.join(root, "codespell")
+      File.write(codespell, <<~'SHELL')
+        #!/bin/sh
+        while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+        shift
+        awk '/typoword/ { print FILENAME ":" FNR ": typoword ==> typo word"; found = 1 }
+          END { exit found ? 65 : 0 }' "$@"
+      SHELL
+      File.chmod(0o755, codespell)
+    end
+    env = ASCII.merge("CODESPELL" => codespell)
+    Open3.capture2e(env, RbConfig.ruby, File.join(ROOT, "harness/scripts/check_added_lines.rb"), "HEAD^1",
+                    chdir: root)
   end
 
   def with_fixture(prefix = "harness-test")

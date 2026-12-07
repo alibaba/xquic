@@ -366,6 +366,82 @@ jobs:
           build/case_test_parallel/*/*/case-logs/**
         retention-days: 1
 
+  build-android:
+
+    name: Build for Android
+
+    runs-on: ubuntu-24.04
+
+    timeout-minutes: 20
+
+    permissions:
+      contents: read
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v6
+      with:
+        persist-credentials: false
+
+    - name: Build BoringSSL
+      run: |
+        git clone --depth 1 https://github.com/google/boringssl.git ./third_party/boringssl
+        cmake -S third_party/boringssl -B third_party/boringssl/build -G Ninja \
+          -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+          -DANDROID_ABI=arm64-v8a
+        cmake --build third_party/boringssl/build --target ssl crypto
+
+    - name: Build XQUIC and link a client to it
+      run: |
+        # A client of the API: its link fails if libxquic.so does not export
+        # a symbol that it uses.
+        cat > "$RUNNER_TEMP/client.c" <<'EOF'
+        #include <stdio.h>
+        #include <xquic/xquic.h>
+        #include <xquic/xqc_http3.h>
+
+        int
+        main(void)
+        {
+            printf("%p %p %p\n", (void *) xqc_engine_create,
+                   (void *) xqc_h3_ctx_init, (void *) &xqc_cubic_cb);
+        #ifdef XQC_COMPAT_DUPLICATE
+            printf("%p\n", (void *) xqc_h3_engine_set_qpack_compat_duplicate);
+        #endif
+            return 0;
+        }
+        EOF
+        ssl_path="${PWD}/third_party/boringssl"
+        clang="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+
+        # build <build directory> [<C flag>] builds libxquic.so with the
+        # default options of the NDK toolchain and of XQUIC, plus the C flag
+        # if any, and links the client to it. The toolchain targets the
+        # lowest API level of the NDK, 21, as the client does.
+        build() {
+          cmake -S . -B "$1" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DSSL_TYPE=boringssl \
+            -DSSL_PATH="$ssl_path" \
+            -DSSL_INC_PATH="$ssl_path/include" \
+            -DSSL_LIB_PATH="$ssl_path/build/libssl.a;$ssl_path/build/libcrypto.a" \
+            ${2:+"-DCMAKE_C_FLAGS=$2"} || return
+          cmake --build "$1" --target xquic || return
+          "$clang" --target=aarch64-linux-android21 ${2:+"$2"} -Iinclude \
+            "$RUNNER_TEMP/client.c" -L"$1" -lxquic -Wl,--no-undefined \
+            -o "$1/client"
+        }
+
+        status=0
+        build build/android || status=1
+        # An optional API enabled by its macro in CMAKE_C_FLAGS, where
+        # xqc_build.sh passes extra C flags, rather than by its CMake option
+        build build/android-c-flags -DXQC_COMPAT_DUPLICATE || status=1
+        # A build directory whose path contains a space
+        build "build/android space" || status=1
+        exit "$status"
+
   build-macos:
 
     name: Build on macOS

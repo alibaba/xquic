@@ -23,29 +23,15 @@
 #include "src/common/xqc_time.h"
 #include "src/common/xqc_priority_q.h"
 #include "src/tls/xqc_tls_defs.h"
+#include "src/transport/xqc_conn.h"
 #include "src/transport/xqc_engine.h"
 #include "xqc_alloc_wrap.h"
 #include "xqc_alloc_fail_test.h"
 #include "src/transport/xqc_frame.h"
-#include "src/transport/xqc_recv_timestamps_info.h"
 
 #ifdef XQC_TEST_ALLOC_WRAP
 
 #ifdef XQC_TEST_ALLOC_SWEEP
-
-static long g_recv_ts_failure_at;
-
-xqc_recv_timestamps_info_t *__real_xqc_recv_timestamps_info_create(void);
-
-xqc_recv_timestamps_info_t *
-__wrap_xqc_recv_timestamps_info_create(void)
-{
-    xqc_recv_timestamps_info_t *info = __real_xqc_recv_timestamps_info_create();
-    if (info == NULL && xqc_test_alloc_failed) {
-        g_recv_ts_failure_at = xqc_test_alloc_fail_at;
-    }
-    return info;
-}
 
 /*
  * Left out of the sweep: xqc_gen_reset_token() does not check that
@@ -296,7 +282,6 @@ xqc_test_conn_create_recv_ts_alloc_failures(void)
     CU_ASSERT_FATAL(xqc_test_af_connect(warm) != NULL);
     xqc_engine_destroy(warm);
 
-    g_recv_ts_failure_at = 0;
     for (n = 1; n < 100000; n++) {
         xqc_engine_t *engine = xqc_test_af_engine(XQC_ENGINE_CLIENT);
         CU_ASSERT_FATAL(engine != NULL);
@@ -305,19 +290,21 @@ xqc_test_conn_create_recv_ts_alloc_failures(void)
         xqc_test_alloc_count = 0;
         const xqc_cid_t *cid = xqc_test_af_connect_ack_ext(
             engine, XQC_ACK_EXT_FEATURE_BIT_RECV_TS);
-        int connected = cid != NULL;
         xqc_test_alloc_count = -1;
-        xqc_engine_destroy(engine);
-        if (g_recv_ts_failure_at == n) {
-            CU_ASSERT(!connected);
+        if (cid != NULL) {
+            xqc_connection_t *conn = xqc_engine_get_conn_by_scid(engine, cid);
+            CU_ASSERT(conn != NULL && conn->conn_initial_path != NULL
+                      && conn->conn_initial_path->recv_ts_info != NULL);
+
+        } else {
+            CU_ASSERT(xqc_test_alloc_failed);
         }
+        xqc_engine_destroy(engine);
         if (!xqc_test_alloc_failed) {
-            /* nothing failed: the connection was created */
-            CU_ASSERT(connected);
             break;
         }
     }
-    CU_ASSERT(g_recv_ts_failure_at > 0);
+    CU_ASSERT(n > 1);
     CU_ASSERT(!xqc_test_alloc_failed);
 }
 

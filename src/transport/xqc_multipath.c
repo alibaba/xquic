@@ -252,6 +252,8 @@ xqc_path_rebinding_clear(xqc_path_ctx_t *path)
     rebinding->mtu_probe_retries = 0;
     rebinding->state = XQC_REBINDING_IDLE;
     rebinding->initial_challenge_padded = XQC_FALSE;
+    rebinding->deadline = 0;
+    rebinding->challenge_resends = 0;
 }
 
 
@@ -275,7 +277,11 @@ xqc_path_rebinding_start(xqc_path_ctx_t *path, const struct sockaddr *peer_addr,
     rebinding->state = XQC_REBINDING_ADDRESS_VALIDATING;
     rebinding->initial_challenge_padded = XQC_FALSE;
     rebinding->challenges = 0;
+    rebinding->address_probes = 0;
     xqc_memzero(rebinding->challenge_data, sizeof(rebinding->challenge_data));
+    rebinding->deadline = 0;
+    rebinding->challenge_resends = 0;
+    rebinding->prev_challenge_padded = XQC_FALSE;
     return XQC_OK;
 }
 
@@ -291,15 +297,6 @@ xqc_path_rebinding_send_address_probe(xqc_connection_t *conn, xqc_path_ctx_t *pa
 
     remaining_budget = xqc_path_rebinding_remaining_budget(rebinding);
     min_padding = remaining_budget >= XQC_PACKET_INITIAL_MIN_LENGTH;
-    ret = xqc_get_random(conn->engine->rand_generator, rebinding->challenge_data,
-                         sizeof(rebinding->challenge_data));
-    if (ret != XQC_OK) {
-        return ret;
-    }
-
-    /* the payload it replaces, if any, was not sent */
-    rebinding->challenges = 1;
-
     ret = xqc_conn_send_rebinding_path_challenge(conn, path,
                                                  (struct sockaddr *)rebinding->addr,
                                                  rebinding->addrlen,
@@ -313,6 +310,85 @@ xqc_path_rebinding_send_address_probe(xqc_connection_t *conn, xqc_path_ctx_t *pa
     return ret;
 }
 
+/*
+ * RFC 9000 Section 8.2.4: the validation of the new address is abandoned
+ * three PTOs after its first PATH_CHALLENGE, so that the loss of a single
+ * PATH_CHALLENGE or PATH_RESPONSE frame does not fail it. Section 9.4: until
+ * then, a PATH_CHALLENGE that stays unanswered for a PTO is followed by a new
+ * one, the interval doubling each time, as for a PTO (RFC 9002 Section
+ * 6.2.1).
+ */
+static void
+xqc_path_rebinding_set_resend_timer(xqc_path_ctx_t *path, xqc_usec_t now)
+{
+    xqc_path_rebinding_t *rebinding = &path->rebinding;
+    xqc_usec_t            left, interval;
+    uint32_t              i;
+
+    left = rebinding->deadline > now ? rebinding->deadline - now : 0;
+    interval = xqc_conn_get_max_pto(path->parent_conn);
+    for (i = 0; i < rebinding->challenge_resends && interval < left; i++) {
+        interval *= 2;
+    }
+
+    xqc_timer_set(&path->path_send_ctl->path_timer_manager,
+                  XQC_TIMER_NAT_REBINDING, now, xqc_min(interval, left));
+}
+
+/*
+ * Send a PATH_CHALLENGE with a new payload to the new address. A
+ * PATH_RESPONSE still answers the previous one (RFC 9000 Section 8.2.3),
+ * which stays the last one when this one cannot be sent.
+ */
+static xqc_int_t
+xqc_path_rebinding_send_challenge(xqc_connection_t *conn, xqc_path_ctx_t *path,
+                                  xqc_usec_t now)
+{
+    xqc_path_rebinding_t *rebinding = &path->rebinding;
+    unsigned char         last_data[XQC_PATH_CHALLENGE_DATA_LEN];
+    xqc_bool_t            last_padded = rebinding->initial_challenge_padded;
+    xqc_bool_t            resend = rebinding->deadline != 0;
+    xqc_int_t             ret;
+
+    xqc_memcpy(last_data, rebinding->challenge_data, sizeof(last_data));
+
+    ret = xqc_get_random(conn->engine->rand_generator,
+                         rebinding->challenge_data,
+                         sizeof(rebinding->challenge_data));
+    if (ret != XQC_OK) {
+        xqc_memcpy(rebinding->challenge_data, last_data, sizeof(last_data));
+        return ret;
+    }
+
+    if (!resend) {
+        /* the payload it replaces, if any, was not sent */
+        rebinding->challenges = 1;
+        rebinding->address_probes = 1;
+    }
+
+    ret = xqc_path_rebinding_send_address_probe(conn, path);
+    if (ret != XQC_OK) {
+        if (resend) {
+            xqc_memcpy(rebinding->challenge_data, last_data, sizeof(last_data));
+        }
+        return ret;
+    }
+
+    if (resend) {
+        xqc_memcpy(rebinding->prev_challenge_data[0], last_data,
+                   sizeof(last_data));
+        rebinding->prev_challenge_padded = last_padded;
+        rebinding->challenges = 2;
+        rebinding->address_probes = 2;
+        rebinding->challenge_resends++;
+
+    } else {
+        rebinding->deadline = now + 3 * xqc_conn_get_max_pto(conn);
+    }
+
+    xqc_path_rebinding_set_resend_timer(path, now);
+    return XQC_OK;
+}
 
 static xqc_int_t
 xqc_path_rebinding_send_mtu_probe(xqc_connection_t *conn, xqc_path_ctx_t *path)
@@ -344,28 +420,30 @@ xqc_path_rebinding_send_mtu_probe(xqc_connection_t *conn, xqc_path_ctx_t *path)
                                                   XQC_MAX_UINT64_VALUE, &sent_bytes);
 }
 
-
 /*
  * Whether data echoes a PATH_CHALLENGE of the candidate (RFC 9000 Section
  * 8.2.3), and in pending, whether it validates what is being validated: the
- * new address, with the last PATH_CHALLENGE, or the path MTU, with any of the
- * MTU probes. The address probe, unexpanded, does not validate the path MTU,
- * and once the validation is over, nothing is left to validate.
+ * new address, with either of the last two address probes, or the path MTU,
+ * with any of the MTU probes; padded tells whether the address probe was
+ * expanded to the minimum datagram size. An address probe does not validate
+ * the path MTU, and once the validation is over, nothing is left to validate.
  */
 static xqc_bool_t
 xqc_path_rebinding_challenge_match(xqc_path_rebinding_t *rebinding,
                                    const unsigned char  *data,
-                                   xqc_bool_t           *pending)
+                                   xqc_bool_t *pending, xqc_bool_t *padded)
 {
     uint32_t i, n;
 
     *pending = XQC_FALSE;
+    *padded = XQC_FALSE;
 
     if ((rebinding->state != XQC_REBINDING_IDLE || rebinding->challenges > 0)
         && memcmp(rebinding->challenge_data, data, XQC_PATH_CHALLENGE_DATA_LEN)
                == 0)
     {
         *pending = rebinding->state != XQC_REBINDING_IDLE;
+        *padded = rebinding->initial_challenge_padded;
         return XQC_TRUE;
     }
 
@@ -375,9 +453,15 @@ xqc_path_rebinding_challenge_match(xqc_path_rebinding_t *rebinding,
                    XQC_PATH_CHALLENGE_DATA_LEN)
             == 0)
         {
-            /* the first one is the address probe */
-            *pending
-                = rebinding->state == XQC_REBINDING_MTU_VALIDATING && i > 0;
+            if (i >= rebinding->address_probes) {
+                *pending = rebinding->state == XQC_REBINDING_MTU_VALIDATING;
+
+            } else if (rebinding->state == XQC_REBINDING_ADDRESS_VALIDATING) {
+                /* the address probe before the last */
+                *pending = XQC_TRUE;
+                *padded = rebinding->prev_challenge_padded;
+            }
+
             return XQC_TRUE;
         }
     }
@@ -391,12 +475,12 @@ xqc_path_rebinding_find_by_challenge(xqc_connection_t *conn,
 {
     xqc_list_head_t *pos, *next;
     xqc_path_ctx_t *path;
-    xqc_bool_t       pending;
+    xqc_bool_t       pending, padded;
 
     path = conn->conn_initial_path;
     if (path != NULL
         && xqc_path_rebinding_challenge_match(&path->rebinding, challenge_data,
-                                              &pending))
+                                              &pending, &padded))
     {
         return path;
     }
@@ -412,7 +496,7 @@ xqc_path_rebinding_find_by_challenge(xqc_connection_t *conn,
         }
 
         if (xqc_path_rebinding_challenge_match(&path->rebinding, challenge_data,
-                                               &pending))
+                                               &pending, &padded))
         {
             return path;
         }
@@ -450,10 +534,9 @@ xqc_path_rebinding_on_authenticated_datagram(xqc_connection_t *conn,
         return XQC_OK;
     }
 
-    ret = xqc_path_rebinding_send_address_probe(conn, path);
+    ret = xqc_path_rebinding_send_challenge(conn, path, now);
     if (ret == XQC_OK) {
         rebinding->count++;
-        xqc_path_rebinding_set_timer(path, now);
         xqc_log(conn->log, XQC_LOG_INFO,
                 "|REBINDING|path:%ui|send PATH_CHALLENGE|addr:%s|",
                 path->path_id, xqc_path_addr_str(path));
@@ -507,11 +590,11 @@ xqc_path_rebinding_on_response(xqc_connection_t *conn, xqc_path_ctx_t *path,
     const unsigned char *challenge_data, xqc_usec_t now)
 {
     xqc_path_rebinding_t *rebinding = &path->rebinding;
-    xqc_bool_t            pending;
+    xqc_bool_t            pending, padded;
     xqc_int_t ret;
 
-    if (!xqc_path_rebinding_challenge_match(rebinding, challenge_data,
-                                            &pending))
+    if (!xqc_path_rebinding_challenge_match(rebinding, challenge_data, &pending,
+                                            &padded))
     {
         return XQC_ERROR;
     }
@@ -524,7 +607,7 @@ xqc_path_rebinding_on_response(xqc_connection_t *conn, xqc_path_ctx_t *path,
     if (rebinding->state == XQC_REBINDING_ADDRESS_VALIDATING) {
         xqc_path_rebinding_commit_addr(conn, path);
         rebinding->valid++;
-        if (rebinding->initial_challenge_padded) {
+        if (padded) {
             xqc_path_rebinding_clear(path);
             xqc_timer_unset(&path->path_send_ctl->path_timer_manager,
                             XQC_TIMER_NAT_REBINDING);
@@ -558,6 +641,31 @@ xqc_path_rebinding_on_timeout(xqc_connection_t *conn, xqc_path_ctx_t *path,
 {
     xqc_path_rebinding_t *rebinding = &path->rebinding;
     xqc_int_t ret;
+
+    if (rebinding->state == XQC_REBINDING_ADDRESS_VALIDATING
+        && now < rebinding->deadline)
+    {
+        ret = xqc_path_rebinding_send_challenge(conn, path, now);
+        if (ret == XQC_OK) {
+            xqc_log(
+                conn->log, XQC_LOG_INFO,
+                "|REBINDING|path:%ui|send PATH_CHALLENGE again|resends:%ud|",
+                path->path_id, rebinding->challenge_resends);
+            return;
+        }
+
+        if (ret == -XQC_EAGAIN) {
+            /* no room for another PATH_CHALLENGE: wait for the deadline */
+            xqc_timer_set(&path->path_send_ctl->path_timer_manager,
+                          XQC_TIMER_NAT_REBINDING, now,
+                          rebinding->deadline - now);
+            return;
+        }
+
+        xqc_log(conn->log, XQC_LOG_ERROR,
+                "|REBINDING|send PATH_CHALLENGE error|path:%ui|ret:%d|",
+                path->path_id, ret);
+    }
 
     if (rebinding->state == XQC_REBINDING_MTU_VALIDATING) {
         if (rebinding->mtu_probe_retries < XQC_REBINDING_MAX_MTU_PROBE_RETRIES) {

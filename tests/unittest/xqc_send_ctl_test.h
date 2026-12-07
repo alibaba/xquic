@@ -89,4 +89,11 @@ void xqc_test_send_ctl_lost_packet_cc_reaction(void);
 void xqc_test_send_ctl_indirect_ack_or_drop_releases(void);
 void xqc_test_send_ctl_indirect_ack_or_drop_keeps(void);
 
+/*
+ * RFC 9002 Section 6.2.1 requires the PTO period to double on each expiry.
+ * XQUIC caps the backoff multiplier at 2^16.
+ */
+void xqc_test_pto_backoff_doubles(void);
+void xqc_test_pto_backoff_capped_after_30_ptos(void);
+
 #endif

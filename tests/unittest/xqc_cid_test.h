@@ -97,5 +97,23 @@ void xqc_test_cid_retired_unacked_limit(void);
 /* the stateless reset token of a retired connection ID is ignored */
 void xqc_test_cid_retired_reset_token_ignored(void);
 
+/*
+ * a Retire Prior To that retires every connection ID of the peer, the one
+ * in use included, stores the new one and moves the path to it
+ */
+void xqc_test_retire_prior_to_full_set(void);
+
+/* the same as xqc_test_retire_prior_to_full_set, for path ID 1 */
+void xqc_test_mp_retire_prior_to_full_set(void);
+
+/*
+ * a retired connection ID of path ID 1 is freed once its
+ * PATH_RETIRE_CONNECTION_ID frame is acknowledged
+ */
+void xqc_test_mp_retire_prior_to_rotation_bounded(void);
+
+/* past twice the limit, unacknowledged retirements of path ID 1 are an error */
+void xqc_test_mp_retire_prior_to_unacked_limit(void);
+
 #endif
 

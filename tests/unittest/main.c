@@ -428,6 +428,14 @@ main(int argc, char *argv[])
                         xqc_test_cid_retired_unacked_limit)
         || !CU_add_test(pSuite, "xqc_test_cid_retired_reset_token_ignored",
                         xqc_test_cid_retired_reset_token_ignored)
+        || !CU_add_test(pSuite, "xqc_test_retire_prior_to_full_set",
+                        xqc_test_retire_prior_to_full_set)
+        || !CU_add_test(pSuite, "xqc_test_mp_retire_prior_to_full_set",
+                        xqc_test_mp_retire_prior_to_full_set)
+        || !CU_add_test(pSuite, "xqc_test_mp_retire_prior_to_rotation_bounded",
+                        xqc_test_mp_retire_prior_to_rotation_bounded)
+        || !CU_add_test(pSuite, "xqc_test_mp_retire_prior_to_unacked_limit",
+                        xqc_test_mp_retire_prior_to_unacked_limit)
         || !CU_add_test(pSuite, "xqc_test_get_random", xqc_test_get_random)
         || !CU_add_test(pSuite, "xqc_test_engine_create",
                         xqc_test_engine_create)

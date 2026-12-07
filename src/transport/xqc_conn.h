@@ -279,8 +279,8 @@ typedef struct {
 
     uint64_t                extended_ack_features;
     /*
-     * At most 63 in local_settings, the most that an ACK_EXTENDED frame
-     * carries; the peer's value in remote_settings can be larger.
+     * Clamped to 63 (XQC_MAX_RECEIVE_TIMESTAMPS_PER_ACK) on creation in
+     * local_settings; the peer's value in remote_settings can be larger.
      */
     uint64_t                max_receive_timestamps_per_ack;
     uint64_t                receive_timestamps_exponent;
@@ -441,6 +441,16 @@ struct xqc_connection_s {
     xqc_usec_t                      conn_hsk_recv_time;
 
     xqc_conn_flow_ctl_t             conn_flow_ctl;
+
+    /*
+     * aggregate count of buffered STREAM frame nodes not yet consumed by the
+     * application across all application streams; bounded by
+     * conn_settings.max_buffered_stream_frames. Invariant: the CRYPTO
+     * pseudo-stream shares stream_data_in.buffered_frame_count but is never
+     * mirrored here (xqc_insert_crypto_frame() does not increment this), so
+     * the release helpers must never be called for a crypto stream.
+     */
+    uint64_t buffered_stream_frame_count;
 
     uint32_t                        wakeup_pq_index;
 

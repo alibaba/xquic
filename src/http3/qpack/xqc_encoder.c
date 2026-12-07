@@ -733,10 +733,18 @@ xqc_encoder_prepare(xqc_encoder_t *enc, xqc_http_headers_t *hdrs, xqc_field_sect
             if (limited == XQC_FALSE && info->ref != XQC_NV_REF_NONE
                 && info->ref_table == XQC_DTABLE_FLAG)
             {
-                /* check and do duplicate, if it fails, send as lookup result */
                 ret = xqc_encoder_try_duplicate(enc, info, ins);
                 if (ret != XQC_OK) {
                     xqc_log(enc->log, XQC_LOG_DEBUG, "|try duplicate failed|");
+                    /* Making room for the copy can evict its source. */
+                    size_t entry_size;
+                    if (xqc_dtable_get_entry_size(enc->dtable, info->index,
+                                                  &entry_size)
+                        != XQC_OK)
+                    {
+                        info->ref = XQC_NV_REF_NONE;
+                        info->index = XQC_INVALID_INDEX;
+                    }
                 }
             }
         }

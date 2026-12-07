@@ -190,6 +190,31 @@ case_tls_handshake__0RTT_reject()
     )
 }
 
+case_tls_resume_without_early_data()
+{
+    local work_dir reused
+    case_test_stop_server
+    work_dir=$(mktemp -d "${PWD}/ticket-resumption.XXXXXX") || return 1
+    case_test_prepare_work_dir "${PWD}" "${work_dir}" || return 1
+
+    (
+        cd "${work_dir}" || exit 1
+        trap 'case_test_stop_server; case_test_snapshot_case_logs resume_without_early_data' EXIT
+        # RFC 9001 Section 4.6.1 permits PSK resumption without QUIC 0-RTT.
+        case_test_start_server ${SERVER_BIN} -l d -e -x 947 > svr_stdlog
+        for reused in 0 1; do
+            echo "Checking handshake with session_reused=${reused}"
+            ${CLIENT_BIN} -s 4096 -l d -t 1 -E > stdlog || exit 1
+            grep -Fxq '>>>>>>>> pass:1' stdlog || exit 1
+            grep -Fq 'early_data_flag:0, conn_err:0,' stdlog || exit 1
+            grep -Fxq "session_reused:${reused}" svr_stdlog || exit 1
+            [[ -s test_session && -s tp_localhost ]] || exit 1
+        done
+        grep -aEq 'xqc_send_ctl_on_packet_sent.*pkt_type:SHORT_HEADER\|frame:.*STREAM' clog \
+            && ! grep -aEq 'xqc_send_ctl_on_packet_sent.*pkt_type:0RTT\|' clog
+    )
+}
+
 case_tls_handshake_no_crypto_without_0RTT()
 {
 case_test_stop_server
@@ -710,6 +735,7 @@ case_test_case "crypto_error_not_fixed_enum" --id native --mode self-reporting -
 case_test_case "aead_confidentiality_boundary_updates_keys" --id native --mode self-reporting --run case_tls_handshake_aead_confidentiality_boundary_updates_keys
 case_test_case "aead_confidentiality_exhaustion_stops_sender" --id native --mode self-reporting --run case_tls_handshake_aead_confidentiality_exhaustion_stops_sender
 case_test_case "key_update_stale_deadline" --id 905 --mode self-reporting --run case_tls_handshake_key_update_stale_deadline
+case_test_case "resume_without_early_data" --id 947 --run case_tls_resume_without_early_data
 
 if case_test_is_discovery; then
     case_test_run

@@ -261,7 +261,8 @@ typedef void (*xqc_save_string_pt)(const char *data, size_t data_len, void *conn
  *
  * session ticket is essential for 0-RTT connections. with the same storage requirements and
  * strategy as token. when initiating a new connection, session ticket is part of
- * xqc_conn_ssl_config_t parameter
+ * xqc_conn_ssl_config_t parameter. a ticket that does not allow early data
+ * is delivered too: it resumes the session, without 0-RTT.
  */
 typedef xqc_save_string_pt xqc_save_session_pt;
 
@@ -1555,6 +1556,10 @@ typedef struct xqc_conn_settings_s {
      */
     xqc_fec_level_e             fec_level;
     uint64_t                    extended_ack_features;
+    /**
+     * Max receive timestamps per ACK_EXTENDED frame. Values above 63 are
+     * clamped to 63, the capacity limit of the receive timestamp report.
+     */
     uint64_t                    max_receive_timestamps_per_ack;
     uint64_t                    receive_timestamps_exponent;
 
@@ -1591,6 +1596,15 @@ typedef struct xqc_conn_settings_s {
 
     /* draft-ietf-quic-reliable-stream-reset-09 Section 3; default off. */
     xqc_bool_t                  enable_reset_stream_at;
+
+    /**
+     * Maximum number of buffered STREAM frame nodes across all application
+     * streams on this connection (RFC 9000 Section 21.7). The count includes
+     * out-of-order frames and in-order frames awaiting application reads.
+     * This node limit applies independently of byte-based flow control.
+     * A value of 0 uses the engine default (initially 65536 nodes).
+     */
+    uint64_t                    max_buffered_stream_frames;
 } xqc_conn_settings_t;
 
 

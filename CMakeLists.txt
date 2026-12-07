@@ -194,6 +194,9 @@ endif()
 
 # testing
 if(XQC_ENABLE_TESTING)
+    # Root-level enable_testing() so ctest discovers add_test registrations in
+    # every tested subdirectory (tests/, moq/tests/), not just tests/.
+    enable_testing()
     add_subdirectory(tests)
     add_subdirectory(demo)
     add_subdirectory(mini)

@@ -1658,12 +1658,132 @@ error:
     return ret;
 }
 
+/*
+ * RFC 9000 Section 8.2.2 requires one PATH_RESPONSE per received
+ * PATH_CHALLENGE, but it constrains the datagram rather than the frame count
+ * per datagram: every datagram carrying a PATH_RESPONSE must be expanded to at
+ * least 1200 bytes. Coalescing the responses to a PATH_CHALLENGE flood into
+ * the fewest datagrams therefore keeps that MUST satisfied while removing the
+ * per-frame amplification, where one datagram packing about 130 challenges
+ * used to be answered by about 130 padded datagrams.
+ *
+ * Only a packet carrying nothing but PATH_RESPONSE frames for the same path is
+ * reusable. The strict frame type equality keeps path probing packets (which
+ * share XQC_PATH_SPECIFIED_BY_PCPR) and any packet a future ACK attachment
+ * might have picked up out of scope, so their padding semantics stay intact.
+ */
+static xqc_packet_out_t *
+xqc_find_reusable_path_response_packet(xqc_connection_t *conn,
+                                       xqc_path_ctx_t *path, size_t need)
+{
+    xqc_list_head_t  *pos;
+    xqc_packet_out_t *packet_out;
+    unsigned int      scanned = 0;
+
+    /*
+     * Reverse order, matching xqc_send_queue_get_packet_out_for_stream(): the
+     * newest packet is the one still being filled. Only unscheduled packets can
+     * be reached here, because xqc_path_send_buffer_append() unlinks a packet
+     * from this list as soon as it is scheduled onto a path.
+     */
+    xqc_list_for_each_reverse(
+        pos, &conn->conn_send_queue->sndq_send_packets_high_pri)
+    {
+        /*
+         * XQC_PATH_RESPONSE_REUSE_SCAN_LIMIT bounds the scan even when the
+         * queue holds only non-matching packets; see the macro comment in
+         * xqc_packet_out.h.
+         */
+        if (scanned++ >= XQC_PATH_RESPONSE_REUSE_SCAN_LIMIT) {
+            break;
+        }
+
+        packet_out = xqc_list_entry(pos, xqc_packet_out_t, po_list);
+
+        if (packet_out->po_pkt.pkt_type != XQC_PTYPE_SHORT_HEADER
+            || packet_out->po_frame_types != XQC_FRAME_BIT_PATH_RESPONSE
+            || !(packet_out->po_path_flag & XQC_PATH_SPECIFIED_BY_PCPR)
+            || packet_out->po_path_id != path->path_id
+            || (packet_out->po_flag
+                & (XQC_POF_NO_PATH_PADDING | XQC_POF_PATH_MIN_PADDING
+                   | XQC_POF_PMTUD_PROBING)))
+        {
+            continue;
+        }
+
+        if (packet_out->po_used_size + need > XQC_PATH_RESPONSE_COALESCE_LIMIT
+            || xqc_get_po_remained_size(packet_out) < need)
+        {
+            /*
+             * This packet matches every identity criterion but has no room, so
+             * stop instead of walking on. Packets are appended at the tail and
+             * only the newest matching one is ever filled, so every older
+             * matching packet was already full before it was created. Breaking
+             * here keeps the scan O(1) amortized; continuing would make a flood
+             * that fills one packet per datagram quadratic in the number of
+             * queued response packets.
+             */
+            break;
+        }
+
+        return packet_out;
+    }
+
+    return NULL;
+}
+
 xqc_int_t
 xqc_write_path_response_frame_to_packet(xqc_connection_t *conn, xqc_path_ctx_t *path, unsigned char *path_response_data)
 {
     xqc_int_t ret = XQC_ERROR;
+    size_t    need
+        = xqc_vint_len(xqc_vint_get_2bit(0x1b)) + XQC_PATH_CHALLENGE_DATA_LEN;
 
-    xqc_packet_out_t *packet_out = xqc_write_new_packet(conn, XQC_PTYPE_SHORT_HEADER);
+    xqc_packet_out_t *packet_out
+        = xqc_find_reusable_path_response_packet(conn, path, need);
+
+    if (packet_out != NULL) {
+        ret = xqc_gen_path_response_frame(packet_out, path_response_data);
+        if (ret < 0) {
+            xqc_log(conn->log, XQC_LOG_ERROR,
+                    "|xqc_gen_path_response_frame error|%d|", ret);
+            return ret;
+        }
+
+        packet_out->po_used_size += ret;
+
+        xqc_log(conn->log, XQC_LOG_DEBUG, "|coalesced|path:%ui|",
+                path->path_id);
+
+        return XQC_OK;
+    }
+
+    /*
+     * No reusable packet, so a new one has to be allocated. Hold path
+     * validation responses to the same per-connection send queue budget the
+     * stream and datagram write paths already obey. Without this check the
+     * budget is bypassed entirely and only the compile-time unacked-packet
+     * backstop applies, which is far looser and fires by killing the
+     * connection.
+     *
+     * The response is dropped instead of closing the connection: RFC 9000
+     * Section 21.9 leaves the reaction to a non-productive flood to the
+     * endpoint, and Section 8.2.4 has the peer abandon and retry path
+     * validation on a timer, so a legitimate migration still recovers. The
+     * caller keeps parsing the remaining frames of the packet, since a packet
+     * MUST NOT be acknowledged until all of its frames have been processed or
+     * accounted for (RFC 9000 Section 13.1).
+     */
+    if (!xqc_send_queue_can_write(conn->conn_send_queue)) {
+        xqc_log(conn->log, XQC_LOG_WARN,
+                "|path response dropped, send queue budget exhausted|path:%ui|"
+                "sndq_packets_used:%ui|sndq_packets_used_max:%ui|",
+                path->path_id, conn->conn_send_queue->sndq_packets_used,
+                conn->conn_send_queue->sndq_packets_used_max);
+        return -XQC_ELIMIT;
+    }
+
+    packet_out = xqc_write_new_packet(conn, XQC_PTYPE_SHORT_HEADER);
     if (packet_out == NULL) {
         xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_write_new_packet error|");
         return -XQC_EWRITE_PKT;

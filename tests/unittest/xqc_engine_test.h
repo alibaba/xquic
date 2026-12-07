@@ -28,5 +28,9 @@ void xqc_test_rebinding_mtu_probe_response_mismatch(void);
 void xqc_test_rebinding_new_ip_resets_cubic(void);
 void xqc_test_rebinding_new_ip_resets_bbr(void);
 void xqc_test_rebinding_new_port_keeps_cc(void);
+void xqc_test_rebinding_new_ip_resets_pmtu(void);
+void xqc_test_rebinding_new_ip_searches_again(void);
+void xqc_test_rebinding_new_port_keeps_pmtu(void);
+void xqc_test_rebinding_pmtud_off_keeps_size(void);
 
 #endif

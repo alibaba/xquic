@@ -229,10 +229,6 @@ set(
 # below leave out of the library. The shared library does not export them.
 set(XQC_UNBUILT_SYMBOLS)
 
-if(NOT XQC_COMPAT_DUPLICATE)
-    list(APPEND XQC_UNBUILT_SYMBOLS xqc_h3_engine_set_qpack_compat_duplicate)
-endif()
-
 # Native WebTransport over HTTP/3
 if(XQC_ENABLE_WEBTRANSPORT)
     set(WEBTRANSPORT_SOURCES

@@ -302,21 +302,17 @@ xqc_client_create_connection(xqc_engine_t *engine, xqc_cid_t dcid, xqc_cid_t sci
     }
 
     /* recover server's transport parameter */
-    if (conn_ssl_config->transport_parameter_data_len > 0) {
+    if (conn_ssl_config->transport_parameter_data
+        && conn_ssl_config->transport_parameter_data_len > 0)
+    {
         xqc_init_transport_params(&tp);
-        ret = xqc_read_transport_params(
-            conn_ssl_config->transport_parameter_data,
-            conn_ssl_config->transport_parameter_data_len, &tp);
+        ret = xqc_read_transport_params(conn_ssl_config->transport_parameter_data,
+                                        conn_ssl_config->transport_parameter_data_len, &tp);
         if (ret == XQC_OK) {
             xqc_conn_set_early_remote_transport_params(xc, &tp);
             xqc_log(xc->log, XQC_LOG_DEBUG,
                     "|0RTT_transport_params|max_datagram_frame_size:%ui|",
                     xc->remote_settings.max_datagram_frame_size);
-
-        } else if (xqc_conn_is_ready_to_send_early_data(xc)) {
-            xqc_log(xc->log, XQC_LOG_ERROR,
-                    "|invalid cached transport parameters|ret:%d|", ret);
-            goto fail;
         }
     }
 

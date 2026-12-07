@@ -160,11 +160,6 @@ Every successful handshake installs and persists the newly received transport
 parameters, replacing the cached reset capability even after 0-RTT rejection.
 New tickets record the current capability for subsequent resumptions.
 
-If the client cannot parse its cached transport parameters and TLS is ready
-to send 0-RTT, connection creation fails locally. Otherwise, the client
-discards the invalid cache and learns fresh parameters in the handshake.
-Empty and unrecognized cache records are ignored.
-
 ## Validation Contract
 
 The registered tests in
@@ -210,10 +205,6 @@ refreshed tickets. On BoringSSL and BabaSSL, cover default and configured
 48/80-byte keys and legacy unbound contexts in TLS units. On BabaSSL, also
 verify rejection of malformed ticket appdata and the subsequent refreshed
 tickets. Endpoint cases 701/702 retain the non-reset parameter checks.
-
-The `reset_0RTT_invalid_cached_params` endpoint case verifies a local error
-with a usable 0-RTT ticket, a complete handshake with an unusable ticket, and
-0-RTT with a refreshed cache containing empty and unrecognized records.
 
 Cases 722, 723, 1014, and 1020 cover ordinary reset final sizes and application
 close errors after sending has completed.

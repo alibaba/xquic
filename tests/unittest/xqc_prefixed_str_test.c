@@ -268,6 +268,7 @@ test_prefixed_str_limit_boundary()
     CU_ASSERT(read == enc_buf_max->data_len);
     CU_ASSERT(fin == 1);
     CU_ASSERT(pstr->value->data_len == max_len);
+    CU_ASSERT(memcmp(raw, pstr->value->data, max_len) == 0);
     xqc_prefixed_str_free(pstr);
     pstr = NULL;
 

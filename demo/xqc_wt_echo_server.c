@@ -40,8 +40,8 @@ static void *xqc_demo_wt_schedule_data;
 
 static int xqc_demo_wt_header_equal(const xqc_http_header_t *header,
     const char *name, const char *value);
-static int xqc_demo_wt_accept(xqc_http_headers_t *headers,
-    xqc_http_headers_t *response, void *user_data);
+static int xqc_demo_wt_accept(xqc_wt_session_t *session,
+    xqc_http_headers_t *headers, xqc_http_headers_t *response, void *user_data);
 static int xqc_demo_wt_session_create(xqc_wt_session_t *session,
     xqc_http_headers_t *headers, const xqc_cid_t *cid, void *user_data);
 static int xqc_demo_wt_session_close(xqc_wt_session_t *session,
@@ -76,7 +76,7 @@ xqc_demo_wt_header_equal(const xqc_http_header_t *header,
 }
 
 static int
-xqc_demo_wt_accept(xqc_http_headers_t *headers,
+xqc_demo_wt_accept(xqc_wt_session_t *session, xqc_http_headers_t *headers,
     xqc_http_headers_t *response, void *user_data)
 {
     size_t i;

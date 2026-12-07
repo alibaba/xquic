@@ -9,7 +9,7 @@ unidirectional streams (UR/US), bidirectional streams (BR/BS), and datagrams
 server request files from a client running `transfer`. Unsupported role/case
 combinations exit 127 before simulator setup. Clients verify `/certs/ca.pem`
 and the requested hostname. Native protocol behavior is described in
-[the WebTransport specification](../../harness/spec/webtransport/spec.md).
+[the WebTransport specification](../../harness/spec/webtransport/protocol.md).
 Both roles enable the demos' existing transport pacing option for the
 simulator's bounded network queue; the runner's case behavior is unchanged.
 

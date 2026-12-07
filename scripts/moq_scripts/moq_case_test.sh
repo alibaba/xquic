@@ -82,6 +82,8 @@ fi
 
 
 killall moq_demo_server 2> /dev/null
+# Isolate this server's resumption state (RFC 9221 section 3).
+rm -f test_session tp_localhost xqc_token
 moq/demo/moq_demo_audio_server -c b -p 8443 > /dev/null &
 sleep 1
 clear_log
@@ -142,6 +144,81 @@ else
 fi
 
 
+killall moq_demo_server 2> /dev/null
+
+cd -
+# The upstream `cd -` above restores the caller's original cwd, but the MoQ
+# cases below locate the demo binaries through relative paths that are only
+# valid when cwd is the build directory. Re-enter it explicitly so these
+# cases pass regardless of where the script was invoked from.
+MOQ_SCRIPT_BUILD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../build"
+cd "${MOQ_SCRIPT_BUILD_DIR}" || exit 1
+# A remote peer advertises an Object Payload Length far beyond the receiver's
+# object limit. The receiver must reject the object and keep running; sizing a
+# buffer from the advertised length used to copy through a NULL pointer.
+# The liveness check reads the process state because bash does not reap a
+# background child, so a crashed server would otherwise stay visible as a
+# zombie and answer kill -0.
+moq_server_alive() {
+    svr_state=`ps -o state= -p "$1" 2> /dev/null | tr -d ' '`
+    if [ -n "$svr_state" ] && [ "$svr_state" != "Z" ]; then
+        echo 1
+    else
+        echo 0
+    fi
+}
+
+killall moq_demo_server 2> /dev/null
+sleep 0.2
+clear_log
+${SERVER_BIN} -r sub -n 20 -l d > /dev/null &
+svr_pid=$!
+sleep 1
+echo -e "moq track object payload length over limit ...\c"
+${CLIENT_BIN} -r pub -n 3 -l d -1 -x 1404 > stdlog
+sleep 1
+cli_res=`grep "moq_inject|track_alias:2|advertised_len:2090517960788703032" stdlog`
+svr_res=`grep "decode message error|ret:-613|msg_type:0xa0|cur_field_idx:2|" slog`
+svr_alive=`moq_server_alive "$svr_pid"`
+if [ -n "$cli_res" ] && [ -n "$svr_res" ] && [ "$svr_alive" = "1" ]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "moq_track_obj_payload_len_over_limit" "pass"
+else
+    echo ">>>>>>>> pass:0"
+    case_print_result "moq_track_obj_payload_len_over_limit" "fail"
+    echo "svr_alive: $svr_alive"
+    echo "cli_res: $cli_res"
+    echo "svr_res: $svr_res"
+fi
+killall moq_demo_server 2> /dev/null
+
+
+# Paired in-limit case: a complete object far larger than ordinary demo traffic
+# but inside the receiver's object limit must still be decoded and dispatched.
+# The injected object is deliberately not bound to a subscribed track, so the
+# session is closed after it is accepted; the assertion therefore targets the
+# object-handler evidence, which is logged before any track lookup.
+sleep 0.2
+clear_log
+${SERVER_BIN} -r sub -n 20 -l d > /dev/null &
+svr_pid=$!
+sleep 1
+echo -e "moq track object payload length within limit ...\c"
+${CLIENT_BIN} -r pub -n 3 -l d -1 -x 1405 > stdlog
+sleep 1
+cli_res=`grep "moq_inject|track_alias:2|advertised_len:1048576" stdlog`
+svr_res=`grep "payload_len:1048576|" slog`
+svr_alive=`moq_server_alive "$svr_pid"`
+if [ -n "$cli_res" ] && [ -n "$svr_res" ] && [ "$svr_alive" = "1" ]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "moq_track_obj_payload_len_within_limit" "pass"
+else
+    echo ">>>>>>>> pass:0"
+    case_print_result "moq_track_obj_payload_len_within_limit" "fail"
+    echo "svr_alive: $svr_alive"
+    echo "cli_res: $cli_res"
+    echo "svr_res: $svr_res"
+fi
 killall moq_demo_server 2> /dev/null
 
 cd -

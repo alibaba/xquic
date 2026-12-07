@@ -7,6 +7,19 @@
 
 void xqc_test_process_frame();
 
+/* CWE-770: PATH_CHALLENGE flood response amplification */
+void xqc_test_path_response_coalescing_single_datagram(void);
+void xqc_test_path_response_coalescing_spill_boundary(void);
+void xqc_test_path_response_single_challenge_unchanged(void);
+void xqc_test_path_response_no_coalesce_into_probe_packet(void);
+void xqc_test_path_response_no_coalesce_across_paths(void);
+void xqc_test_path_response_scan_limit_bounded(void);
+void xqc_test_path_response_budget_exhausted_drops(void);
+void xqc_test_path_response_budget_allows_coalesce(void);
+void xqc_test_path_challenge_stream_tail_normal(void);
+void xqc_test_path_challenge_stream_tail_budget_full(void);
+void xqc_test_path_challenge_truncated_tail_budget_full(void);
+
 void xqc_test_multipath_frames_require_negotiation(void);
 
 void xqc_test_multipath_version_requires_negotiation(void);
@@ -69,9 +82,13 @@ void xqc_test_new_conn_id_active_limit_accept(void);
 
 void xqc_test_new_conn_id_active_limit_exceeded(void);
 
+void xqc_test_frame_event_log_fields(void);
+
 void xqc_test_conn_close_application_error_type(void);
 
 void xqc_test_conn_close_transport_error_type_overlap(void);
+
+void xqc_test_new_token_frame_qlog(void);
 
 void xqc_test_conn_close_reason_truncated(void);
 

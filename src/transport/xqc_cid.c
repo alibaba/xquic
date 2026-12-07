@@ -197,7 +197,8 @@ xqc_destroy_cid_set(xqc_cid_set_t *cid_set)
         xqc_free(cid_set_inner);
     }
 
-    xqc_list_for_each_safe(pos, next, &cid_set->abandoned_set_list) {
+    xqc_list_for_each_safe(pos, next, &cid_set->abandoned_set_list)
+    {
         cid_set_inner = xqc_list_entry(pos, xqc_cid_set_inner_t, next);
         xqc_list_del(pos);
         xqc_cid_set_inner_destroy(cid_set_inner);
@@ -397,7 +398,9 @@ xqc_cid_set_search_cid(xqc_cid_set_t *cid_set,
     xqc_list_head_t *pos, *next;
     xqc_cid_set_inner_t *inner_set;
 
-    /* the live paths' sets come first: the lookups made per packet are for them */
+    /*
+     * the live paths' sets come first: the lookups made per packet are for them
+     */
     for (inner_set = xqc_cid_set_first(cid_set); inner_set != NULL;
          inner_set = xqc_cid_set_next(cid_set, inner_set))
     {

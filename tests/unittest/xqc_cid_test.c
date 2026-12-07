@@ -1368,7 +1368,8 @@ xqc_test_cid_set_listed(xqc_list_head_t *list, xqc_cid_set_inner_t *inner_set)
 {
     xqc_list_head_t *pos, *next;
 
-    xqc_list_for_each_safe(pos, next, list) {
+    xqc_list_for_each_safe(pos, next, list)
+    {
         if (xqc_list_entry(pos, xqc_cid_set_inner_t, next) == inner_set) {
             return XQC_TRUE;
         }
@@ -1385,7 +1386,7 @@ xqc_test_cid_set_listed(xqc_list_head_t *list, xqc_cid_set_inner_t *inner_set)
 void
 xqc_test_cid_abandoned_set_off_list(void)
 {
-    xqc_int_t ret;
+    xqc_int_t         ret;
     xqc_connection_t *conn = test_engine_connect();
     CU_ASSERT_FATAL(conn != NULL);
 
@@ -1396,8 +1397,12 @@ xqc_test_cid_abandoned_set_off_list(void)
     CU_ASSERT(ret == XQC_OK);
     ret = xqc_generate_cid(conn->engine, NULL, &cid2, 1);
     CU_ASSERT(ret == XQC_OK);
-    CU_ASSERT(xqc_cid_set_insert_cid(&conn->scid_set, &cid1, XQC_CID_UNUSED, 8, 1) == XQC_OK);
-    CU_ASSERT(xqc_cid_set_insert_cid(&conn->scid_set, &cid2, XQC_CID_UNUSED, 8, 2) == XQC_OK);
+    CU_ASSERT(
+        xqc_cid_set_insert_cid(&conn->scid_set, &cid1, XQC_CID_UNUSED, 8, 1)
+        == XQC_OK);
+    CU_ASSERT(
+        xqc_cid_set_insert_cid(&conn->scid_set, &cid2, XQC_CID_UNUSED, 8, 2)
+        == XQC_OK);
     xqc_cid_set_update_state(&conn->scid_set, 1, XQC_CID_SET_USED);
     xqc_cid_set_update_state(&conn->scid_set, 2, XQC_CID_SET_USED);
 

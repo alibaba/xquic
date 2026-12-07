@@ -143,7 +143,7 @@ groups:
   estimated_seconds: 5
   source_paths:
   - moq/demo/*
-  - scripts/moq_scripts/moq_stop_test.py
+  - scripts/moq_scripts/moq_stop_*.py
   runner: tests/case_test/moq/demo.sh
   execution: implemented
   port_offset: 160

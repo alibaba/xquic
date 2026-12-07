@@ -10,22 +10,17 @@ produce findings first, then edit only when the user asks for fixes.
 
 ## Review Inputs
 
-1. Read `AGENTS.md`, `harness/README.md`, and
-   `harness/spec/harness-behavior.md`.
-2. Read `harness/docs/change-guide.md` for the affected harness change type.
-3. Read the changed specs, pipelines, skills, setup scripts, or validation
-   scripts.
-4. Run `bash harness/scripts/xqc_harness_check.sh` after any committed-harness change.
+1. Read [harness ownership](../../README.md#ownership).
+2. Select changed paths with
+   `ruby harness/scripts/context.rb --task harness --path <path>` and inspect
+   the owning documents and their consumers.
+3. Use the [maintenance checks](../../README.md#maintain-and-verify).
 
 ## Checks
 
 - Strong injection stays small and points to durable sources instead of
   repeating them.
-- New procedures live in skills or pipelines, not root instructions.
-- Machine mappings stay in `harness/spec/harness-manifest.yml`.
-- Normative requirements stay in `harness/spec/`; informative documents do
-  not create independent requirements; rationale stays in
-  `harness/decisions/`.
+- Keep each rule and machine mapping at its owning path.
 - Document authority is independent of whether a human or agent consumes it.
 - Skill descriptions declare a narrow trigger. Skill bodies declare ownership
   boundaries and avoid competing with existing skills.
@@ -34,6 +29,8 @@ produce findings first, then edit only when the user asks for fixes.
   schema check, or permission guard where practical.
 - Local adapters such as `.claude/` and `.agents/` do not become required
   committed sources.
+- Exercise changed task routes with realistic entry-only walkthroughs.
+  Use reusable fixtures for regression checks.
 
 ## Output
 

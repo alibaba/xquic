@@ -264,7 +264,7 @@ xqc_qpack_test_basic()
 
 
 void
-xqc_qpack_test_duplicate()
+xqc_qpack_test_duplicate(size_t fallback_capacity)
 {
     xqc_int_t ret = XQC_OK;
     xqc_var_buf_t *efs_buf_client = xqc_var_buf_create(32*1024);
@@ -382,15 +382,36 @@ xqc_qpack_test_duplicate()
     CU_ASSERT(read == dec_ins_buf_server->data_len);
     xqc_var_buf_clear(dec_ins_buf_server);
 
-    /* encode header_draining, duplicate instruction generated */
+    if (fallback_capacity) {
+        /*
+         * The capacity instruction fills the three-byte buffer. The two
+         * acknowledged entries use 454 bytes and the duplicate needs 42.
+         */
+        xqc_var_buf_free(enc_ins_buf_client);
+        enc_ins_buf_client = xqc_var_buf_create_with_limit(3, 3);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(enc_ins_buf_client);
+        buf_client.enc_ins = enc_ins_buf_client;
+        ret = xqc_qpack_set_dtable_cap(qpk_client, fallback_capacity);
+        CU_ASSERT_EQUAL_FATAL(ret, XQC_OK);
+        CU_ASSERT_EQUAL_FATAL(enc_ins_buf_client->data_len, 3);
+    }
+
+    /* encode the draining entry (RFC 9204, Section 4.3.4) */
     hdrs_in.headers = (xqc_http_header_t *)&header_draining;
     hdrs_in.count = 1;
     ret = xqc_qpack_enc_headers(qpk_client, 1, &hdrs_in, efs_buf_client);
-    CU_ASSERT(ret == XQC_OK && efs_buf_client->data_len > 0 && enc_ins_buf_client->data_len > 0);
+    CU_ASSERT_EQUAL_FATAL(ret, XQC_OK);
+    CU_ASSERT_FATAL(efs_buf_client->data_len > 0);
+    if (fallback_capacity) {
+        CU_ASSERT_EQUAL(enc_ins_buf_client->data_len, 3);
+        CU_ASSERT_EQUAL(efs_buf_client->data[0] == 0, fallback_capacity == 454);
+    }
 
-    /* process duplicate instruction */
+    /* process the pending encoder instructions */
     read = xqc_qpack_process_encoder(qpk_server, enc_ins_buf_client->data, enc_ins_buf_client->data_len);
-    CU_ASSERT(read == enc_ins_buf_client->data_len && dec_ins_buf_server->data_len > 0);
+    CU_ASSERT_EQUAL(read, enc_ins_buf_client->data_len);
+    CU_ASSERT_EQUAL(xqc_qpack_get_dec_insert_count(qpk_server),
+                    fallback_capacity ? 2 : 3);
     xqc_var_buf_clear(enc_ins_buf_client);
 
 
@@ -398,7 +419,9 @@ xqc_qpack_test_duplicate()
     void *req_ctx_1 = xqc_qpack_create_req_ctx(1);
     read = xqc_qpack_dec_headers(qpk_server, req_ctx_1, efs_buf_client->data + efs_buf_client->consumed_len, efs_buf_client->data_len - efs_buf_client->consumed_len, &hdrs_out_draining, XQC_H3_MAX_FIELD_SECTION_SIZE, 1,
                                  &blocked);
-    CU_ASSERT(read == efs_buf_client->data_len && hdrs_out_draining.count == 1);
+    CU_ASSERT_EQUAL(read, efs_buf_client->data_len);
+    CU_ASSERT_FALSE(blocked);
+    CU_ASSERT_EQUAL_FATAL(hdrs_out_draining.count, 1);
     efs_buf_client->consumed_len += read;
     CU_ASSERT(memcmp(header_in[0].name.iov_base, hdrs_out_draining.headers[0].name.iov_base,
                         header_in[0].name.iov_len) == 0);
@@ -753,6 +776,94 @@ xqc_test_min_ref()
 }
 
 
+#if defined(XQC_ENABLE_EVENT_LOG) && !defined(XQC_DISABLE_LOG)
+
+/* the instruction events of an encoder */
+typedef struct xqc_qpack_test_events_s {
+    char line[XQC_MAX_LOG_LEN];
+    int lines;
+} xqc_qpack_test_events_t;
+
+static void
+xqc_qpack_test_event_write(xqc_log_level_t lvl, const void *buf, size_t size,
+                           void *user_data)
+{
+    xqc_qpack_test_events_t *events = user_data;
+    char line[XQC_MAX_LOG_LEN];
+
+    size = xqc_min(size, sizeof(line) - 1);
+    memcpy(line, buf, size);
+    line[size] = '\0';
+    if (strstr(line, "|insert_without_name_reference|") != NULL) {
+        memcpy(events->line, line, size + 1);
+        events->lines++;
+    }
+}
+
+#endif
+
+/*
+ * A header whose value must never be indexed, with a name of no static
+ * table entry, is inserted by name only; the event of that insertion logs
+ * the name and an empty value.
+ */
+static void
+xqc_qpack_test_name_only_insert(void)
+{
+    xqc_var_buf_t *efs = xqc_var_buf_create(1024);
+    xqc_var_buf_t *enc_ins = xqc_var_buf_create(1024);
+    xqc_var_buf_t *dec_ins = xqc_var_buf_create(1024);
+    xqc_ins_buf_t ins_buf = {enc_ins, dec_ins};
+    xqc_http_header_t header = {
+        .name = {.iov_base = "x-name-only", .iov_len = 11},
+        .value = {.iov_base = "secret", .iov_len = 6},
+        .flags = XQC_HTTP_HEADER_FLAG_NEVER_INDEX_VALUE,
+    };
+    xqc_http_headers_t hdrs = {&header, 1, 1};
+    xqc_log_callbacks_t callbacks;
+    xqc_log_t log;
+    xqc_qpack_t *qpk;
+#if defined(XQC_ENABLE_EVENT_LOG) && !defined(XQC_DISABLE_LOG)
+    xqc_qpack_test_events_t events;
+
+    memset(&events, 0, sizeof(events));
+#endif
+
+    memset(&callbacks, 0, sizeof(callbacks));
+    memset(&log, 0, sizeof(log));
+    log.log_level = XQC_LOG_DEBUG;
+    log.log_callbacks = &callbacks;
+#if defined(XQC_ENABLE_EVENT_LOG) && !defined(XQC_DISABLE_LOG)
+    callbacks.xqc_log_write_err = xqc_qpack_test_event_write;
+    log.log_event = 1;
+    log.qlog_importance = EVENT_IMPORTANCE_SELECTED;
+    log.user_data = &events;
+#endif
+
+    qpk = xqc_qpack_create(4096, 4096, &log, &ins_cb, &ins_buf);
+    CU_ASSERT_FATAL(qpk != NULL);
+    CU_ASSERT(xqc_qpack_set_enc_max_dtable_cap(qpk, 4096) == XQC_OK);
+    xqc_qpack_set_enc_insert_limit(qpk, 0.25, 0.75);
+    CU_ASSERT(xqc_qpack_set_max_blocked_stream(qpk, 1) == XQC_OK);
+    CU_ASSERT(xqc_qpack_set_dtable_cap(qpk, 4096) == XQC_OK);
+    xqc_var_buf_clear(enc_ins);
+
+    CU_ASSERT(xqc_qpack_enc_headers(qpk, 0, &hdrs, efs) == XQC_OK);
+    /* the name went into the dynamic table */
+    CU_ASSERT(enc_ins->data_len > 0);
+#if defined(XQC_ENABLE_EVENT_LOG) && !defined(XQC_DISABLE_LOG)
+    CU_ASSERT(events.lines == 1);
+    CU_ASSERT_PTR_NOT_NULL(
+        strstr(events.line,
+               "|insert_without_name_reference|name:x-name-only|value:|"));
+#endif
+
+    xqc_qpack_destroy(qpk);
+    xqc_var_buf_free(efs);
+    xqc_var_buf_free(enc_ins);
+    xqc_var_buf_free(dec_ins);
+}
+
 
 static xqc_usec_t xqc_qpack_test_duplicate_now;
 
@@ -954,9 +1065,12 @@ void
 xqc_qpack_test()
 {
     xqc_qpack_test_basic();
-    xqc_qpack_test_duplicate();
+    xqc_qpack_test_duplicate(0);
+    xqc_qpack_test_duplicate(512);
+    xqc_qpack_test_duplicate(454);
     xqc_qpack_test_robust();
     xqc_test_min_ref();
+    xqc_qpack_test_name_only_insert();
     xqc_qpack_test_duplicate_work_limit();
     xqc_qpack_test_field_section_limit();
     xqc_qpack_test_blocked_field_section_limit();
@@ -985,6 +1099,248 @@ xqc_qpack_test_dirty_heap(void)
     for (size = 8; size <= 512; size += 8) {
         free(chunk[size / 8 - 1]);
     }
+}
+
+#define XQC_QPACK_TEST_PEERS_CAP        4096
+#define XQC_QPACK_TEST_PEERS_ENTRIES    32
+
+/*
+ * An encoder whose dynamic table of 4096 bytes holds 32 entries, and a
+ * decoder that received their instructions. The first entry, of 42 bytes,
+ * is followed by 31 entries of 115 bytes, after which it is draining
+ * (xqc_dtable_is_entry_draining()). The field section that refers to them
+ * on stream 0 is not acknowledged: stream 0 is blocked already, and the
+ * field sections encoded on it next add no blocked stream.
+ */
+typedef struct xqc_qpack_test_peers_s {
+    xqc_qpack_t    *enc;
+    xqc_ins_buf_t   enc_bufs;
+    xqc_qpack_t    *dec;
+    xqc_ins_buf_t   dec_bufs;
+} xqc_qpack_test_peers_t;
+
+static xqc_http_header_t g_qpack_test_draining = {
+    .name   = {.iov_base = "nm_00", .iov_len = 5},
+    .value  = {.iov_base = "vlu_0", .iov_len = 5},
+};
+
+static void
+xqc_qpack_test_peers_create(xqc_engine_t *engine, xqc_qpack_test_peers_t *p)
+{
+    unsigned char       name[XQC_QPACK_TEST_PEERS_ENTRIES][3];
+    unsigned char       value[80];
+    xqc_http_header_t   hdr[XQC_QPACK_TEST_PEERS_ENTRIES];
+    xqc_http_headers_t  hdrs = {hdr, XQC_QPACK_TEST_PEERS_ENTRIES,
+                                XQC_QPACK_TEST_PEERS_ENTRIES};
+    xqc_var_buf_t      *efs = xqc_var_buf_create(16384);
+    xqc_var_buf_t      *ins;
+    size_t              i;
+
+    memset(hdr, 0, sizeof(hdr));
+    memset(value, 'v', sizeof(value));
+    hdr[0] = g_qpack_test_draining;
+    for (i = 1; i < XQC_QPACK_TEST_PEERS_ENTRIES; i++) {
+        name[i][0] = 'f';
+        name[i][1] = '0' + i / 10;
+        name[i][2] = '0' + i % 10;
+        hdr[i].name.iov_base = name[i];
+        hdr[i].name.iov_len = sizeof(name[i]);
+        hdr[i].value.iov_base = value;
+        hdr[i].value.iov_len = sizeof(value);
+    }
+
+    p->enc_bufs.enc_ins = xqc_var_buf_create(16384);
+    p->enc_bufs.dec_ins = xqc_var_buf_create(16384);
+    p->dec_bufs.enc_ins = xqc_var_buf_create(16384);
+    p->dec_bufs.dec_ins = xqc_var_buf_create(16384);
+    p->enc = xqc_qpack_create(XQC_QPACK_TEST_PEERS_CAP,
+                              XQC_QPACK_TEST_PEERS_CAP, engine->log,
+                              &ins_cb, &p->enc_bufs);
+    p->dec = xqc_qpack_create(XQC_QPACK_TEST_PEERS_CAP,
+                              XQC_QPACK_TEST_PEERS_CAP, engine->log,
+                              &ins_cb, &p->dec_bufs);
+    CU_ASSERT_FATAL(efs != NULL && p->enc != NULL && p->dec != NULL
+                    && p->enc_bufs.enc_ins != NULL
+                    && p->enc_bufs.dec_ins != NULL
+                    && p->dec_bufs.enc_ins != NULL
+                    && p->dec_bufs.dec_ins != NULL);
+
+    /* the decoder's SETTINGS, and the encoder's dynamic table capacity */
+    CU_ASSERT(xqc_qpack_set_enc_max_dtable_cap(p->enc,
+                                               XQC_QPACK_TEST_PEERS_CAP)
+              == XQC_OK);
+    CU_ASSERT(xqc_qpack_set_max_blocked_stream(p->enc, 16) == XQC_OK);
+    CU_ASSERT(xqc_qpack_set_dtable_cap(p->enc, XQC_QPACK_TEST_PEERS_CAP)
+              == XQC_OK);
+
+    CU_ASSERT(xqc_qpack_enc_headers(p->enc, 0, &hdrs, efs) == XQC_OK);
+    ins = p->enc_bufs.enc_ins;
+    CU_ASSERT(xqc_qpack_process_encoder(p->dec, ins->data, ins->data_len)
+              == ins->data_len);
+    CU_ASSERT(xqc_qpack_get_dec_insert_count(p->dec)
+              == XQC_QPACK_TEST_PEERS_ENTRIES);
+    xqc_var_buf_clear(ins);
+    xqc_var_buf_free(efs);
+}
+
+static void
+xqc_qpack_test_peers_destroy(xqc_qpack_test_peers_t *p)
+{
+    xqc_qpack_destroy(p->enc);
+    xqc_qpack_destroy(p->dec);
+    xqc_var_buf_free(p->enc_bufs.enc_ins);
+    xqc_var_buf_free(p->enc_bufs.dec_ins);
+    xqc_var_buf_free(p->dec_bufs.enc_ins);
+    xqc_var_buf_free(p->dec_bufs.dec_ins);
+}
+
+/* the decoder decodes a field section of one field line, without waiting */
+static void
+xqc_qpack_test_peers_decode(xqc_qpack_test_peers_t *p, xqc_var_buf_t *efs,
+    xqc_http_header_t *hdr)
+{
+    xqc_http_headers_t  out;
+    xqc_http_header_t  *line;
+    xqc_bool_t          blocked = XQC_FALSE;
+    xqc_rep_ctx_t      *ctx = xqc_qpack_create_req_ctx(0);
+    ssize_t             read;
+
+    CU_ASSERT_FATAL(ctx != NULL);
+    memset(&out, 0, sizeof(out));
+    read = xqc_qpack_dec_headers(p->dec, ctx, efs->data, efs->data_len, &out,
+                                 XQC_H3_MAX_FIELD_SECTION_SIZE, XQC_TRUE,
+                                 &blocked);
+    CU_ASSERT(read == efs->data_len);
+    CU_ASSERT(blocked == XQC_FALSE);
+    CU_ASSERT(out.count == 1);
+
+    if (out.count == 1) {
+        line = &out.headers[0];
+        CU_ASSERT(line->name.iov_len == hdr->name.iov_len
+                  && memcmp(line->name.iov_base, hdr->name.iov_base,
+                            hdr->name.iov_len) == 0);
+        CU_ASSERT(line->value.iov_len == hdr->value.iov_len
+                  && memcmp(line->value.iov_base, hdr->value.iov_base,
+                            hdr->value.iov_len) == 0);
+    }
+
+    xqc_h3_headers_free(&out);
+    xqc_qpack_destroy_req_ctx(ctx);
+}
+
+/*
+ * An entry that the encoder inserts, or duplicates, is in the decoder's
+ * table once the decoder has every instruction the encoder wrote: field
+ * lines that refer to an entry the decoder never inserts, or to a newer
+ * one, would name another entry, or one the decoder waits for (RFC 9204
+ * 3.2.4). On stream 0, the encoder encodes the field line into an
+ * instruction buffer that every instruction outgrows: the Duplicate
+ * instruction of the draining entry, 31 entries back, takes 2 bytes. Each
+ * allocation of that encoding fails in turn, then the field line is
+ * encoded again. The decoder receives every instruction, and decodes each
+ * field section that was encoded.
+ */
+static void
+xqc_qpack_test_enc_ins_sweep(xqc_engine_t *engine, xqc_http_header_t *hdr,
+    xqc_bool_t compat)
+{
+    long                    n;
+    int                     failed;
+    xqc_int_t               ret;
+    xqc_var_buf_t          *ins;
+    xqc_var_buf_t          *efs;
+    xqc_var_buf_t          *efs_again;
+    xqc_http_headers_t      hdrs = {hdr, 1, 1};
+    xqc_qpack_test_peers_t  p;
+
+    for (n = 1; n < 100; n++) {
+        xqc_test_alloc_live = 0;
+        xqc_test_alloc_tracking = 1;
+        xqc_qpack_test_peers_create(engine, &p);
+#ifdef XQC_COMPAT_DUPLICATE
+        xqc_qpack_set_compat_dup(p.enc, compat);
+#endif
+        efs = xqc_var_buf_create(256);
+        efs_again = xqc_var_buf_create(256);
+        CU_ASSERT_FATAL(efs != NULL && efs_again != NULL);
+
+        xqc_var_buf_free(p.enc_bufs.enc_ins);
+        p.enc_bufs.enc_ins = xqc_var_buf_create(1);
+        CU_ASSERT_FATAL(p.enc_bufs.enc_ins != NULL);
+
+        xqc_test_alloc_failed = 0;
+        xqc_test_alloc_fail_at = n;
+        xqc_test_alloc_count = 0;
+        ret = xqc_qpack_enc_headers(p.enc, 0, &hdrs, efs);
+        xqc_test_alloc_count = -1;
+        failed = xqc_test_alloc_failed;
+
+        CU_ASSERT(xqc_qpack_enc_headers(p.enc, 0, &hdrs, efs_again)
+                  == XQC_OK);
+
+        ins = p.enc_bufs.enc_ins;
+        CU_ASSERT(xqc_qpack_process_encoder(p.dec, ins->data,
+                                            ins->data_len)
+                  == ins->data_len);
+        if (ret == XQC_OK) {
+            xqc_qpack_test_peers_decode(&p, efs, hdr);
+        }
+        xqc_qpack_test_peers_decode(&p, efs_again, hdr);
+
+        xqc_var_buf_free(efs);
+        xqc_var_buf_free(efs_again);
+        xqc_qpack_test_peers_destroy(&p);
+        xqc_test_alloc_tracking = 0;
+        CU_ASSERT(xqc_test_alloc_live == 0);
+
+        if (!failed) {
+            /* nothing failed */
+            break;
+        }
+    }
+    CU_ASSERT(n > 1);
+}
+
+void
+xqc_test_qpack_enc_ins_alloc_failures(void)
+{
+    xqc_http_header_t hdr[] = {
+        /* Insert with Literal Name */
+        {
+            .name   = {.iov_base = "x-literal", .iov_len = 9},
+            .value  = {.iov_base = "inserted", .iov_len = 8},
+        },
+        /* Insert with Name Reference, to the static table */
+        {
+            .name   = {.iov_base = "content-type", .iov_len = 12},
+            .value  = {.iov_base = "text/inserted", .iov_len = 13},
+        },
+        /* Insert with Name Reference, to the dynamic table */
+        {
+            .name   = {.iov_base = "f01", .iov_len = 3},
+            .value  = {.iov_base = "inserted", .iov_len = 8},
+        },
+        /* Insert with Literal Name, of the name only */
+        {
+            .name   = {.iov_base = "x-name-only", .iov_len = 11},
+            .value  = {.iov_base = "never indexed", .iov_len = 13},
+            .flags  = XQC_HTTP_HEADER_FLAG_NEVER_INDEX_VALUE,
+        },
+        /* Duplicate */
+        g_qpack_test_draining,
+    };
+    xqc_engine_t *engine = test_create_engine();
+    size_t i;
+
+    CU_ASSERT_FATAL(engine != NULL);
+    for (i = 0; i < sizeof(hdr) / sizeof(hdr[0]); i++) {
+        xqc_qpack_test_enc_ins_sweep(engine, &hdr[i], XQC_FALSE);
+    }
+#ifdef XQC_COMPAT_DUPLICATE
+    /* Duplicate, with the copy of xqc_dtable_duplicate_compat() */
+    xqc_qpack_test_enc_ins_sweep(engine, &g_qpack_test_draining, XQC_TRUE);
+#endif
+    xqc_engine_destroy(engine);
 }
 
 /*
@@ -1176,10 +1532,104 @@ xqc_test_qpack_h3_conn_create_alloc_failures(void)
     CU_ASSERT(n > 1);
 }
 
+/*
+ * RFC 9204 Section 4.3.1: the peer's encoder raises the capacity of the
+ * empty dynamic table step by step up to SETTINGS_QPACK_MAX_TABLE_CAPACITY.
+ * Each raise grows the decoder's table, and once the QPACK handler is
+ * destroyed nothing that the raises allocated is left.
+ */
+void
+xqc_test_qpack_dtable_cap_raises(void)
+{
+    uint64_t cap;
+    xqc_qpack_t *qpk;
+    xqc_engine_t *engine = xqc_qpack_test_h3c_engine();
+    xqc_var_buf_t *ins = xqc_var_buf_create(32);
+    xqc_ins_buf_t ins_buf = {NULL, NULL};
+
+    CU_ASSERT_FATAL(engine != NULL && ins != NULL);
+
+    xqc_test_alloc_live = 0;
+    xqc_test_alloc_tracking = 1;
+    qpk = xqc_qpack_create(16 * 1024, 16 * 1024, engine->log, &ins_cb,
+                           &ins_buf);
+    CU_ASSERT_FATAL(qpk != NULL);
+
+    for (cap = 1; cap <= 16 * 1024; cap *= 2) {
+        xqc_var_buf_clear(ins);
+        CU_ASSERT(xqc_ins_write_set_dtable_cap(ins, cap) == XQC_OK);
+        CU_ASSERT(xqc_qpack_process_encoder(qpk, ins->data, ins->data_len)
+                  == ins->data_len);
+    }
+
+    xqc_qpack_destroy(qpk);
+    xqc_test_alloc_tracking = 0;
+    CU_ASSERT(xqc_test_alloc_live == 0);
+
+    xqc_var_buf_free(ins);
+    xqc_engine_destroy(engine);
+}
+
+/*
+ * A capacity above SETTINGS_QPACK_MAX_TABLE_CAPACITY is an encoder stream
+ * error (RFC 9204 Section 4.3.1), after raises that left the table empty,
+ * and destroying the QPACK handler leaves nothing allocated.
+ */
+void
+xqc_test_qpack_dtable_cap_above_max(void)
+{
+    xqc_qpack_t *qpk;
+    xqc_engine_t *engine = xqc_qpack_test_h3c_engine();
+    xqc_var_buf_t *ins = xqc_var_buf_create(32);
+    xqc_ins_buf_t ins_buf = {NULL, NULL};
+
+    CU_ASSERT_FATAL(engine != NULL && ins != NULL);
+
+    xqc_test_alloc_live = 0;
+    xqc_test_alloc_tracking = 1;
+    qpk = xqc_qpack_create(16 * 1024, 16 * 1024, engine->log, &ins_cb,
+                           &ins_buf);
+    CU_ASSERT_FATAL(qpk != NULL);
+
+    CU_ASSERT(xqc_ins_write_set_dtable_cap(ins, 64) == XQC_OK);
+    CU_ASSERT(xqc_ins_write_set_dtable_cap(ins, 1024) == XQC_OK);
+    CU_ASSERT(xqc_qpack_process_encoder(qpk, ins->data, ins->data_len)
+              == ins->data_len);
+
+    xqc_var_buf_clear(ins);
+    CU_ASSERT(xqc_ins_write_set_dtable_cap(ins, 16 * 1024 + 1) == XQC_OK);
+    CU_ASSERT(xqc_qpack_process_encoder(qpk, ins->data, ins->data_len) < 0);
+
+    xqc_qpack_destroy(qpk);
+    xqc_test_alloc_tracking = 0;
+    CU_ASSERT(xqc_test_alloc_live == 0);
+
+    xqc_var_buf_free(ins);
+    xqc_engine_destroy(engine);
+}
+
 #else
 
 void
+xqc_test_qpack_enc_ins_alloc_failures(void)
+{
+    /* needs the linker's --wrap (see tests/CMakeLists.txt) */
+}
+
+void
 xqc_test_qpack_create_alloc_failures(void)
+{
+    /* needs the linker's --wrap (see tests/CMakeLists.txt) */
+}
+
+void
+xqc_test_qpack_dtable_cap_raises(void)
+{
+    /* needs the linker's --wrap (see tests/CMakeLists.txt) */
+}
+
+void
+xqc_test_qpack_dtable_cap_above_max(void)
 {
     /* needs the linker's --wrap (see tests/CMakeLists.txt) */
 }

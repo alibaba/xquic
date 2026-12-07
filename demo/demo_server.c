@@ -136,6 +136,9 @@ typedef struct xqc_demo_svr_quic_config_s {
     uint64_t least_available_cid_count;
 
     size_t max_pkt_sz;
+
+    /* interval of the PINGs sent on each connection, in ms, 0 for none */
+    int ping_interval;
 } xqc_demo_svr_quic_config_t;
 
 
@@ -220,6 +223,7 @@ typedef struct xqc_demo_svr_ctx_s {
 
 typedef struct xqc_demo_svr_user_conn_s {
     struct event           *ev_timeout;
+    struct event           *ev_ping;
     struct sockaddr_in6     peer_addr;
     socklen_t               peer_addrlen;
     xqc_cid_t               cid;
@@ -442,6 +446,46 @@ xqc_demo_svr_conn_update_cid_notify(xqc_connection_t *conn, const xqc_cid_t *ret
  *                              common functions                              *
  ******************************************************************************/
 
+static void xqc_demo_svr_ping_callback(int fd, short what, void *arg);
+static void xqc_demo_svr_start_ping(xqc_demo_svr_user_conn_t *user_conn);
+static void xqc_demo_svr_stop_ping(xqc_demo_svr_user_conn_t *user_conn);
+
+static void
+xqc_demo_svr_ping_callback(int fd, short what, void *arg)
+{
+    xqc_demo_svr_user_conn_t *user_conn = arg;
+    int interval = user_conn->ctx->args->quic_cfg.ping_interval;
+
+    xqc_conn_send_ping(user_conn->ctx->engine, &user_conn->cid, NULL);
+    xqc_demo_arm_timer(user_conn->ev_ping, (xqc_usec_t)interval * 1000);
+}
+
+/* send a PING every ping_interval ms until the connection closes (-I) */
+static void
+xqc_demo_svr_start_ping(xqc_demo_svr_user_conn_t *user_conn)
+{
+    int interval = user_conn->ctx->args->quic_cfg.ping_interval;
+
+    if (interval <= 0) {
+        return;
+    }
+
+    user_conn->ev_ping = event_new(user_conn->ctx->eb, -1, 0,
+                                   xqc_demo_svr_ping_callback, user_conn);
+    if (user_conn->ev_ping != NULL) {
+        xqc_demo_arm_timer(user_conn->ev_ping, (xqc_usec_t)interval * 1000);
+    }
+}
+
+static void
+xqc_demo_svr_stop_ping(xqc_demo_svr_user_conn_t *user_conn)
+{
+    if (user_conn->ev_ping != NULL) {
+        event_free(user_conn->ev_ping);
+        user_conn->ev_ping = NULL;
+    }
+}
+
 void
 xqc_demo_svr_close_user_stream_resource(xqc_demo_svr_user_stream_t * user_stream)
 {
@@ -477,6 +521,7 @@ xqc_demo_svr_hq_conn_create_notify(xqc_hq_conn_t *hqc, const xqc_cid_t *cid, voi
     xqc_hq_conn_get_peer_addr(hqc, (struct sockaddr *)&user_conn->peer_addr, 
                               sizeof(user_conn->peer_addr), &user_conn->peer_addrlen);
 
+    xqc_demo_svr_start_ping(user_conn);
     return 0;
 }
 
@@ -495,6 +540,7 @@ xqc_demo_svr_hq_conn_close_notify(xqc_hq_conn_t *conn, const xqc_cid_t *cid, voi
             "early_data_flag:%d, conn_err:%d, ack_info:%s, path_info:%s\n", stats.send_count,
             stats.lost_count, stats.tlp_count, stats.recv_count, stats.srtt,
             stats.early_data_flag, stats.conn_err, stats.ack_info, stats.conn_info);
+    xqc_demo_svr_stop_ping(user_conn);
     free(user_conn);
     user_conn = NULL;
 
@@ -726,6 +772,7 @@ xqc_demo_svr_h3_conn_create_notify(xqc_h3_conn_t *h3_conn, const xqc_cid_t *cid,
                               sizeof(user_conn->peer_addr), &user_conn->peer_addrlen);
 
     memcpy(&user_conn->cid, cid, sizeof(*cid));
+    xqc_demo_svr_start_ping(user_conn);
     return 0;
 }
 
@@ -741,6 +788,7 @@ xqc_demo_svr_h3_conn_close_notify(xqc_h3_conn_t *h3_conn, const xqc_cid_t *cid,
             "early_data_flag:%d, conn_err:%d, ack_info:%s, path_info:%s\n", stats.send_count,
             stats.lost_count, stats.tlp_count, stats.recv_count, stats.srtt,
             stats.early_data_flag, stats.conn_err, stats.ack_info, stats.conn_info);
+    xqc_demo_svr_stop_ping(user_conn);
 
     free(user_conn);
     user_conn = NULL;
@@ -1300,6 +1348,7 @@ xqc_demo_svr_usage(int argc, char *argv[])
             "   -u    Keyupdate packet threshold\n"
             "   -F    MTU size (default: 1200)\n"
             , prog);
+    printf("   -I    Send a PING on each connection every X ms\n");
 }
 
 
@@ -1348,6 +1397,7 @@ xqc_demo_svr_parse_args(int argc, char *argv[], xqc_demo_svr_args_t *args)
 {
     int ch = 0;
     while ((ch = getopt(argc, argv, "p:c:CD:l:L:6k:rdMiPs:R:u:a:F:f:"
+                        "I:"
 #ifdef XQC_ENABLE_WEBTRANSPORT
                         "W"
 #ifdef XQC_ENABLE_WEBTRANSPORT_INTEROP
@@ -1504,6 +1554,11 @@ xqc_demo_svr_parse_args(int argc, char *argv[], xqc_demo_svr_args_t *args)
         case 'f':
             printf("option init_max_path_id: %s\n", optarg);
             args->quic_cfg.max_initial_paths = atoi(optarg);
+            break;
+
+        case 'I':
+            printf("option PING interval: %s ms\n", optarg);
+            args->quic_cfg.ping_interval = atoi(optarg);
             break;
 
         default:

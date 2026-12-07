@@ -10,6 +10,10 @@ case_test_case "demo_client_host_resolved" --id 1720 \
     --run demo_client_host_resolved --timeout 30
 case_test_case "demo_client_host_unresolved" --id 1721 \
     --run demo_client_host_unresolved --timeout 30
+case_test_case "demo_client_exit_after_close" --id 1722 \
+    --run demo_client_exit_after_close --timeout 30
+case_test_case "demo_client_close_after_eagain" --id 1723 \
+    --run demo_client_close_after_eagain --timeout 30
 
 h3_request_delayed_fin()
 {
@@ -89,6 +93,99 @@ demo_client_host_unresolved()
     [[ "${status}" -eq 1 ]] || return 1
     grep -q 'get addr info from hostname' stdlog || return 1
     [[ ! -e demo-resolve-dl/f1 ]]
+}
+
+# Download one file with demo_client over the ALPN given (hq or h3), with
+# the client options given, from demo_server, which sends a PING on the
+# connection every <ping-ms> ms unless it is 0. Return 0 when the client
+# exits with status 0, the file arrives whole and the server receives a
+# CONNECTION_CLOSE.
+# usage: demo_client_close_run <alpn> <ping-ms> [client options]
+demo_client_close_run()
+{
+    local alpn="$1"
+    local ping_ms="$2"
+    local build_dir
+    local status=0
+
+    shift 2
+    build_dir="$(case_test_build_dir "${ROOT_DIR}")"
+    rm -rf demo-exit-www demo-exit-dl
+    mkdir -p demo-exit-www demo-exit-dl
+    # fixed content (50000 bytes): every run transfers the same data
+    seq -w 0 9999 > demo-exit-www/resource
+    rm -f session_ticket transport_params token
+    clear_log
+    case_test_start_server \
+        "${CASE_TEST_SERVER_BIN:-${build_dir}/demo/demo_server}" \
+        -p "${CASE_TEST_PORT:-8443}" -D "${CASE_TEST_WORK_DIR}/demo-exit-www" \
+        -I "${ping_ms}" -l d -L slog > /dev/null 2>&1
+
+    "${build_dir}/demo/demo_client" -l d -L clog -D demo-exit-dl -K 10 \
+        -A "${alpn}" "$@" \
+        -U "https://127.0.0.1:${CASE_TEST_PORT:-8443}/resource" \
+        > stdlog 2>&1 || status=1
+
+    # the server logs every packet it reads, with its frames
+    case_test_wait_for_log slog \
+        '|====>|.*|frame:[^|]*CONNECTION_CLOSE' || status=1
+    case_test_stop_server
+    rm -f session_ticket transport_params token
+
+    [[ "${status}" -eq 0 ]] || return 1
+    cmp -s demo-exit-www/resource demo-exit-dl/resource
+}
+
+# demo_client left its event loop while its connection was still in the
+# closing state: xqc_engine_destroy() closed the connection after the loop.
+demo_client_left_closing_state()
+{
+    local exit_line
+    local close_line
+
+    exit_line="$(grep -a -n -m1 'all tasks are finished' stdlog | cut -d: -f1)"
+    close_line="$(grep -a -n -m1 'task finished, total' stdlog | cut -d: -f1)"
+    [[ -n "${exit_line}" && -n "${close_line}" ]] || return 1
+    [[ "${exit_line}" -lt "${close_line}" ]]
+}
+
+# 1722 happy path: once its socket has taken the CONNECTION_CLOSE,
+# demo_client exits without waiting for the end of the closing state
+# (RFC 9000 Section 10.2), over HQ and HTTP/3. The server receives the frame.
+demo_client_exit_after_close()
+{
+    local alpn
+    local status
+
+    for alpn in hq h3; do
+        status=0
+        demo_client_close_run "${alpn}" 0 || status=1
+        case_test_snapshot_case_logs "demo_client_exit_after_close-${alpn}"
+        [[ "${status}" -eq 0 ]] || return 1
+        demo_client_left_closing_state || return 1
+    done
+}
+
+# 1723 abnormal path: the first write of the CONNECTION_CLOSE fails with
+# EAGAIN (--close-eagain). demo_client stays in the closing state until it
+# answers a PING from the server with the frame again (RFC 9000 Section
+# 10.2.1), and then exits, over HQ and HTTP/3: the server receives the frame.
+demo_client_close_after_eagain()
+{
+    local alpn
+    local status
+
+    for alpn in hq h3; do
+        status=0
+        demo_client_close_run "${alpn}" 10 --close-eagain || status=1
+        case_test_snapshot_case_logs "demo_client_close_after_eagain-${alpn}"
+        [[ "${status}" -eq 0 ]] || return 1
+        grep -a -q -- '--close-eagain: EAGAIN' stdlog || return 1
+        grep -a -q 'write_socket error|.*|frame:[^|]*CONNECTION_CLOSE' clog \
+            || return 1
+        grep -a -q '|<==|.*|frame:[^|]*CONNECTION_CLOSE' clog || return 1
+        demo_client_left_closing_state || return 1
+    done
 }
 
 # 1706: demo_client downloads over IPv6. Datagrams arrive in bursts, and

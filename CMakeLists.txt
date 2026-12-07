@@ -510,6 +510,7 @@ else()
         ${SSL_LIB_PATH}
         "-Wl,--no-whole-archive"
         -pthread
+        -lm
         ${XQC_CXX_RUNTIME}
     )
 endif()

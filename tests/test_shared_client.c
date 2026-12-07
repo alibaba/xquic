@@ -2,13 +2,19 @@
  * A client of the shared library, linked with nothing else. It creates an
  * HTTP/3 client engine and, when the compiler sees XQC_COMPAT_DUPLICATE,
  * calls xqc_h3_engine_set_qpack_compat_duplicate(), so it fails to link when
- * libxquic does not export a function that the headers declare.
+ * libxquic does not export a function that the headers declare. Where libxquic
+ * is linked with scripts/xquic.lds (ELF), it also checks that a function the
+ * script does not list stays private.
  */
 
 #include <stdio.h>
 #include <string.h>
 #include <xquic/xquic.h>
 #include <xquic/xqc_http3.h>
+
+#ifdef __ELF__
+#include <dlfcn.h>
+#endif
 
 int
 main(void)
@@ -18,6 +24,24 @@ main(void)
     xqc_engine_callback_t     engine_callbacks;
     xqc_transport_callbacks_t transport_callbacks;
     xqc_h3_callbacks_t        h3_callbacks;
+
+#ifdef __ELF__
+    void *program;
+
+    program = dlopen(NULL, RTLD_NOW);
+    if (program == NULL) {
+        fprintf(stderr, "dlopen failed: %s\n", dlerror());
+        return 1;
+    }
+
+    if (dlsym(program, "xqc_conn_create") != NULL) {
+        fprintf(stderr, "libxquic exports xqc_conn_create\n");
+        dlclose(program);
+        return 1;
+    }
+
+    dlclose(program);
+#endif
 
     memset(&ssl_config, 0, sizeof(ssl_config));
     ssl_config.ciphers = XQC_TLS_CIPHERS;

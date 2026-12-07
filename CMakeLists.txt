@@ -490,21 +490,34 @@ else()
     # scripts/xquic.lds lists the API of every feature. Link with a copy that
     # leaves out XQC_UNBUILT_SYMBOLS: GNU ld ignores a version script entry
     # that names no defined symbol, but lld rejects it.
+    set(XQC_VERSION_SCRIPT_FILE "${CMAKE_CURRENT_BINARY_DIR}/xquic.lds")
     file(READ "${CMAKE_CURRENT_SOURCE_DIR}/scripts/xquic.lds"
          XQC_VERSION_SCRIPT)
     foreach(XQC_SYMBOL IN LISTS XQC_UNBUILT_SYMBOLS)
         string(REGEX REPLACE "\n[ \t]*${XQC_SYMBOL};" ""
                XQC_VERSION_SCRIPT "${XQC_VERSION_SCRIPT}")
     endforeach()
-    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/xquic.lds" "${XQC_VERSION_SCRIPT}")
+    file(WRITE "${XQC_VERSION_SCRIPT_FILE}" "${XQC_VERSION_SCRIPT}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
                  "${CMAKE_CURRENT_SOURCE_DIR}/scripts/xquic.lds")
 
+    # Pass the script to the linker as one argument, which a space in the
+    # build directory must not split, and for libxquic only, not for the
+    # targets linked with it. target_link_options() needs CMake 3.13.
+    if(CMAKE_VERSION VERSION_LESS 3.13)
+        set_property(TARGET xquic APPEND_STRING PROPERTY LINK_FLAGS
+                     " \"-Wl,--version-script=${XQC_VERSION_SCRIPT_FILE}\"")
+    else()
+        target_link_options(xquic PRIVATE
+                            "-Wl,--version-script=${XQC_VERSION_SCRIPT_FILE}")
+    endif()
+
     target_link_libraries(
         xquic
-        "-ldl -Wl,--whole-archive -Wl,--version-script=${CMAKE_CURRENT_BINARY_DIR}/xquic.lds"
+        -ldl
+        -Wl,--whole-archive
         ${SSL_LIB_PATH}
-        "-Wl,--no-whole-archive"
+        -Wl,--no-whole-archive
         -pthread
         -lm
         ${XQC_CXX_RUNTIME}

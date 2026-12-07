@@ -90,7 +90,8 @@ target_link_libraries(test_client ${APP_DEPEND_LIBS})
 # A program that uses libxquic links it alone, without the static TLS libraries
 # that the xquic target passes on to the targets linked with it.
 add_executable(test_shared_client test_shared_client.c)
-target_link_libraries(test_shared_client $<TARGET_LINKER_FILE:xquic>)
+target_link_libraries(test_shared_client $<TARGET_LINKER_FILE:xquic>
+    ${CMAKE_DL_LIBS})
 add_dependencies(test_shared_client xquic)
 add_test(NAME test_shared_client COMMAND test_shared_client)
 

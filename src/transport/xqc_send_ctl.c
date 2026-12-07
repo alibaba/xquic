@@ -153,6 +153,7 @@ xqc_send_ctl_create(xqc_path_ctx_t *path)
            sizeof(send_ctl->ctl_largest_recv_time));
 
     send_ctl->ctl_is_cwnd_limited = 0;
+    send_ctl->ctl_is_pacing_limited = 0;
     send_ctl->ctl_delivered = 0;
     send_ctl->ctl_lost_pkts_number = 0;
     send_ctl->ctl_last_inflight_pkt_sent_time = 0;
@@ -239,6 +240,7 @@ xqc_send_ctl_reset(xqc_send_ctl_t *send_ctl)
            sizeof(send_ctl->ctl_largest_recv_time));
 
     send_ctl->ctl_is_cwnd_limited = 0;
+    send_ctl->ctl_is_pacing_limited = 0;
     send_ctl->ctl_delivered = 0;
     send_ctl->ctl_lost_pkts_number = 0;
     send_ctl->ctl_last_inflight_pkt_sent_time = 0;
@@ -475,6 +477,7 @@ xqc_send_packet_pacer_allows(xqc_send_ctl_t *send_ctl,
     xqc_packet_out_t *packet_out, uint32_t schedule_bytes, xqc_usec_t now)
 {
     xqc_connection_t *conn = send_ctl->ctl_conn;
+    uint64_t          cwnd, queued;
 
     if (XQC_CAN_IN_FLIGHT(packet_out->po_frame_types)) {
 
@@ -486,6 +489,21 @@ xqc_send_packet_pacer_allows(xqc_send_ctl_t *send_ctl,
                 if (packet_out->po_send_pacing_blk_ts == 0) {
                     packet_out->po_send_pacing_blk_ts = now;
                 }
+
+                /*
+                 * RFC 9002 Section 7.8: a sender that would have filled the
+                 * window without the pacing delay is not application
+                 * limited. The window allows this packet; the sender is
+                 * pacing limited when the packets scheduled on the path,
+                 * this one included, would leave no room for another
+                 * full-size packet once sent.
+                 */
+                cwnd = send_ctl->ctl_cong_callback->xqc_cong_ctl_get_cwnd(
+                    send_ctl->ctl_cong);
+                queued = (uint64_t)send_ctl->ctl_bytes_in_flight
+                         + send_ctl->ctl_path->path_schedule_bytes;
+                send_ctl->ctl_is_pacing_limited
+                    = queued + xqc_conn_get_mss(conn) > cwnd;
                 return XQC_FALSE;
             }
         }
@@ -1551,6 +1569,14 @@ xqc_send_ctl_is_app_limited(xqc_send_ctl_t *send_ctl)
 int
 xqc_send_ctl_is_cwnd_limited(xqc_send_ctl_t *send_ctl)
 {
+    /*
+     * RFC 9002 Section 7.8: the window is underutilized only when sending
+     * is not pacing limited, in slow start and congestion avoidance alike.
+     */
+    if (send_ctl->ctl_is_pacing_limited) {
+        return 1;
+    }
+
     if (send_ctl->ctl_cong_callback->xqc_cong_ctl_in_slow_start(send_ctl->ctl_cong)) {
         uint32_t double_cwnd = send_ctl->ctl_max_bytes_in_flight << 1;
         uint32_t cwnd = send_ctl->ctl_cong_callback->xqc_cong_ctl_get_cwnd(send_ctl->ctl_cong);

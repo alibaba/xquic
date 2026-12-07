@@ -871,6 +871,15 @@ main(int argc, char *argv[])
                         xqc_test_cubic_slow_start_app_limited)
         || !CU_add_test(pSuite, "xqc_test_cubic_epoch_skips_app_limited_time",
                         xqc_test_cubic_epoch_skips_app_limited_time)
+        || !CU_add_test(pSuite, "xqc_test_cubic_paced_slow_start_grows",
+                        xqc_test_cubic_paced_slow_start_grows)
+        || !CU_add_test(pSuite, "xqc_test_cubic_paced_backlog_grows",
+                        xqc_test_cubic_paced_backlog_grows)
+        || !CU_add_test(pSuite,
+                        "xqc_test_cubic_paced_short_backlog_app_limited",
+                        xqc_test_cubic_paced_short_backlog_app_limited)
+        || !CU_add_test(pSuite, "xqc_test_cubic_paced_backlog_sent_app_limited",
+                        xqc_test_cubic_paced_backlog_sent_app_limited)
         || !CU_add_test(pSuite, "xqc_test_bbr_init_cwnd",
                         xqc_test_bbr_init_cwnd)
         || !CU_add_test(pSuite, "xqc_test_bbr_init_cwnd_override",

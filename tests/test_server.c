@@ -8,6 +8,7 @@
 #include <memory.h>
 #include <stdlib.h>
 #include <event2/event.h>
+#include <openssl/ssl.h>
 #include <inttypes.h>
 #include <xquic/xquic_typedef.h>
 #include <xquic/xquic.h>
@@ -55,6 +56,7 @@
 #define XQC_TEST_CASE_RESET_0RTT_UPGRADE 910
 #define XQC_TEST_CASE_RESET_0RTT_DISABLED 911
 #define XQC_TEST_CASE_RESET_0RTT_ENABLED 912
+#define XQC_TEST_CASE_RESUME_WITHOUT_EARLY_DATA 947
 int
 printf_null(const char *format, ...)
 {
@@ -1339,6 +1341,12 @@ xqc_server_h3_conn_handshake_finished(xqc_h3_conn_t *h3_conn, void *conn_user_da
     printf("0rtt_flag:%d\n", stats.early_data_flag);
     printf("h3_datagram_mss:%zd\n", xqc_h3_ext_datagram_get_mss(h3_conn));
 
+    if (g_test_case == XQC_TEST_CASE_RESUME_WITHOUT_EARLY_DATA) {
+        SSL *ssl = xqc_conn_get_ssl(xqc_h3_conn_get_xqc_conn(h3_conn));
+        printf("session_reused:%d\n", SSL_session_reused(ssl));
+        fflush(stdout);
+    }
+
     if (g_test_case >= XQC_TEST_CASE_RESET_0RTT_DOWNGRADE
         && g_test_case <= XQC_TEST_CASE_RESET_0RTT_ENABLED)
     {
@@ -2380,6 +2388,17 @@ int
 xqc_server_accept(xqc_engine_t *engine, xqc_connection_t *conn, const xqc_cid_t *cid, void *user_data)
 {
     DEBUG;
+    if (g_test_case == XQC_TEST_CASE_RESUME_WITHOUT_EARLY_DATA) {
+        SSL *ssl = xqc_conn_get_ssl(conn);
+#ifdef OPENSSL_IS_BORINGSSL
+        SSL_set_early_data_enabled(ssl, 0);
+#else
+        if (!SSL_set_max_early_data(ssl, 0)) {
+            return -1;
+        }
+#endif
+    }
+
     user_conn_t *user_conn = calloc(1, sizeof(*user_conn));
     xqc_conn_set_transport_user_data(conn, user_conn);
 

@@ -1618,7 +1618,6 @@ xqc_test_no_early_data_ticket_handshake(xqc_tls_test_buff_t *saved)
     xqc_tls_config_t cfg = {0};
     xqc_cid_t odcid = {1};
     uint8_t data[XQC_TEST_MAX_CRYPTO_DATA_BUF];
-    size_t len;
     xqc_tls_test_buff_t *client = xqc_create_tls_test_buffer();
     xqc_tls_test_buff_t *server = xqc_create_tls_test_buffer();
 
@@ -1650,22 +1649,31 @@ xqc_test_no_early_data_ticket_handshake(xqc_tls_test_buff_t *saved)
     CU_ASSERT(!xqc_tls_is_ready_to_send_early_data(cli));
     CU_ASSERT_EQUAL(xqc_tls_init(svr, XQC_VERSION_V1, &odcid), XQC_OK);
 
-    len = xqc_crypto_data_list_get_buf(&client->initial_crypto_data_list, data);
-    CU_ASSERT(len > 0);
-    CU_ASSERT_EQUAL(xqc_tls_process_crypto_data(svr, XQC_ENC_LEV_INIT,
-                                               data, len), XQC_OK);
-    len = xqc_crypto_data_list_get_buf(&server->initial_crypto_data_list, data);
-    CU_ASSERT(len > 0);
-    CU_ASSERT_EQUAL(xqc_tls_process_crypto_data(cli, XQC_ENC_LEV_INIT,
-                                               data, len), XQC_OK);
-    len = xqc_crypto_data_list_get_buf(&server->hsk_crypto_data_list, data);
-    CU_ASSERT(len > 0);
-    CU_ASSERT_EQUAL(xqc_tls_process_crypto_data(cli, XQC_ENC_LEV_HSK,
-                                               data, len), XQC_OK);
-    len = xqc_crypto_data_list_get_buf(&client->hsk_crypto_data_list, data);
-    CU_ASSERT(len > 0);
-    CU_ASSERT_EQUAL(xqc_tls_process_crypto_data(svr, XQC_ENC_LEV_HSK,
-                                               data, len), XQC_OK);
+    struct {
+        xqc_list_head_t     *list;
+        xqc_tls_t           *peer;
+        xqc_encrypt_level_t  level;
+    } flights[] = {
+        {&client->initial_crypto_data_list, svr, XQC_ENC_LEV_INIT},
+        {&server->initial_crypto_data_list, cli, XQC_ENC_LEV_INIT},
+        {&server->hsk_crypto_data_list, cli, XQC_ENC_LEV_HSK},
+        {&client->hsk_crypto_data_list, svr, XQC_ENC_LEV_HSK},
+        {&server->application_crypto_data_list, cli, XQC_ENC_LEV_1RTT},
+    };
+    for (size_t i = 0; i < sizeof(flights) / sizeof(flights[0]); i++) {
+        size_t len = xqc_crypto_data_list_get_buf(flights[i].list, data);
+        if (len == 0 || len > sizeof(data)) {
+            CU_FAIL("empty or oversized TLS flight");
+            goto end;
+        }
+
+        xqc_int_t ret = xqc_tls_process_crypto_data(
+            flights[i].peer, flights[i].level, data, len);
+        CU_ASSERT_EQUAL(ret, XQC_OK);
+        if (ret != XQC_OK) {
+            goto end;
+        }
+    }
     CU_ASSERT(client->handshake_completed && server->handshake_completed);
 
     /* a resumed handshake sends no Certificate and accepts no 0-RTT */
@@ -1674,11 +1682,6 @@ xqc_test_no_early_data_ticket_handshake(xqc_tls_test_buff_t *saved)
     CU_ASSERT_EQUAL(xqc_tls_is_early_data_accepted(svr),
                     XQC_TLS_EARLY_DATA_REJECT);
 
-    len = xqc_crypto_data_list_get_buf(&server->application_crypto_data_list,
-                                      data);
-    CU_ASSERT(len > 0);
-    CU_ASSERT_EQUAL(xqc_tls_process_crypto_data(cli, XQC_ENC_LEV_1RTT,
-                                               data, len), XQC_OK);
     CU_ASSERT(client->transport_error_code == 0);
 
     /* RFC 8446 Section 4.6.1: the ticket is still good for resumption */

@@ -1419,6 +1419,10 @@ main(int argc, char *argv[])
                         xqc_test_send_ctl_indirect_ack_or_drop_releases)
         || !CU_add_test(pSuite, "xqc_test_send_ctl_indirect_ack_or_drop_keeps",
                         xqc_test_send_ctl_indirect_ack_or_drop_keeps)
+        || !CU_add_test(pSuite, "xqc_test_pto_backoff_doubles",
+                        xqc_test_pto_backoff_doubles)
+        || !CU_add_test(pSuite, "xqc_test_pto_backoff_capped_after_30_ptos",
+                        xqc_test_pto_backoff_capped_after_30_ptos)
         /* RFC 9000 §6.2 Version Negotiation abort suite */
         || !CU_add_test(pSuite, "xqc_test_vn_abort_on_unsupported_version",
                         xqc_test_vn_abort_on_unsupported_version)

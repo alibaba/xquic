@@ -18,6 +18,7 @@
 #include <string.h>
 #include <event2/event.h>
 #include "common.h"
+#include "xqc_demo_event.h"
 #include "xqc_hq.h"
 #ifdef XQC_ENABLE_WEBTRANSPORT
 #include "xqc_wt_echo_client.h"
@@ -42,6 +43,7 @@
 #include <net/if.h>
 #include <unistd.h>
 #include <netdb.h>
+#include <getopt.h>
 #endif
 
 
@@ -165,6 +167,9 @@ typedef struct xqc_demo_cli_quic_config_s {
     int webtransport;
     size_t wt_payload_len;
     const char *wt_origin;
+    const char *wt_header_keys[XQC_WT_CONNECT_HEADERS_MAX_COUNT];
+    const char *wt_header_values[XQC_WT_CONNECT_HEADERS_MAX_COUNT];
+    size_t wt_header_count;
 #ifdef XQC_ENABLE_WEBTRANSPORT_INTEROP
     int wt_draft_version;
     const char *wt_cert_file;
@@ -657,13 +662,7 @@ void
 xqc_demo_cli_set_event_timer(xqc_usec_t wake_after, void *eng_user_data)
 {
     xqc_demo_cli_ctx_t *ctx = (xqc_demo_cli_ctx_t *) eng_user_data;
-    //printf("xqc_engine_wakeup_after %llu us, now %llu\n", wake_after, xqc_now());
-
-    struct timeval tv;
-    tv.tv_sec = wake_after / 1000000;
-    tv.tv_usec = wake_after % 1000000;
-    event_add(ctx->ev_engine, &tv);
-
+    xqc_demo_arm_timer(ctx->ev_engine, wake_after);
 }
 
 
@@ -1440,8 +1439,8 @@ xqc_demo_cli_socket_read_handler(xqc_demo_cli_user_conn_t *user_conn, int fd)
     DEBUG;
     ssize_t recv_size = 0;
     ssize_t recv_sum = 0;
-    struct sockaddr addr;
-    socklen_t addr_len = 0;
+    struct sockaddr_in6       addr;
+    socklen_t                 addr_len;
     unsigned char packet_buf[XQC_PACKET_TMP_BUF_LEN];
     int i;
     xqc_demo_cli_user_path_t *user_path = NULL;
@@ -1466,6 +1465,12 @@ xqc_demo_cli_socket_read_handler(xqc_demo_cli_user_conn_t *user_conn, int fd)
 
 
     do {
+        /*
+         * the size of the whole address buffer on each call: recvfrom()
+         * stores the sender's address only up to it, and an IPv6 one
+         * needs a sockaddr_in6
+         */
+        addr_len = sizeof(addr);
         recv_size = recvfrom(fd, packet_buf, sizeof(packet_buf), 0,
                             (struct sockaddr *)&addr, &addr_len);
         if (recv_size < 0 && get_sys_errno() == EAGAIN) {
@@ -1950,6 +1955,7 @@ xqc_demo_cli_parse_server_addr(char *url, xqc_demo_cli_net_config_t *cfg)
         int rv = getaddrinfo(cfg->host, s_port, &hints, &result);
         if (rv != 0) {
             printf("get addr info from hostname: %s\n", gai_strerror(rv));
+            exit(1);
         }
         memcpy(&cfg->addr, result->ai_addr, result->ai_addrlen);
         cfg->addr_len = result->ai_addrlen;
@@ -2009,60 +2015,62 @@ xqc_demo_cli_usage(int argc, char *argv[])
         "Usage: %s [Options]\n"
         "\n"
         "Options:\n"
+        "   --help          Show this help.\n"
 #ifdef XQC_ENABLE_WEBTRANSPORT
-        "   -W    Enable WebTransport draft-16/07 echo at /wt.\n"
-        "   -H    With -W, send a framed text message (1..16777216 bytes).\n"
-        "   -j    WebTransport Origin (default http://127.0.0.1:8080).\n"
+        "   -W              Enable WebTransport draft-16/07 echo at /wt.\n"
+        "   -h key value    Add one WT CONNECT header; repeatable with -W.\n"
+        "   -H length       Send a framed WT message (1..16777216 bytes).\n"
+        "   -j              WebTransport Origin (default http://127.0.0.1:8080).\n"
 #ifdef XQC_ENABLE_WEBTRANSPORT_INTEROP
         "   -v    WebTransport interop maximum draft: 7 or 16 (default).\n"
         "   -J    PEM certificate to trust for a WT interop peer.\n"
 #endif
 #endif
-        "   -a    Server addr.\n"
-        "   -p    Server port.\n"
-        "   -c    Congestion Control Algorithm. r:reno b:bbr c:cubic P:copa\n"
-        "   -C    Pacing on.\n"
-        "   -t    Connection timeout. Default 3 seconds.\n"
-        "   -S    cipher suites\n"
-        "   -0    use 0-RTT\n"
-        "   -A    alpn selection: h3/h3-29/hq\n"
-        "   -D    save request body directory\n"
-        "   -l    Log level. e:error d:debug.\n"
-        "   -L    xquic log directory.\n"
-        "   -U    Url. \n"
-        "   -k    key out path\n"
-        "   -K    Client's life circle time\n"
-        "   -u    key update packet threshold\n"
-        "   -d    do not save responses to files\n"
-        "   -M    enable multipath\n"
-        "   -o    use interop mode\n"
-        "   -i    interface to create a path. For instance, we can use '-i lo -i lo' to create two paths via lo.\n"
-        "   -w    waiting N ms to start the first request.\n"
-        "   -P    enable MPQUIC to return ACK_MPs on any paths.\n"
-        "   -s    multipath scheduler (interop, minrtt, backup), default: interop\n"
-        "   -b    set the second path as a backup path\n"
-        "   -Z    close one path after X ms\n"
-        "   -z    path id to be closed\n"
-        "   -q    create path x if closed\n"
-        "   -N    No encryption (default disabled)\n"
-        "   -Q    Send requests one by one (default disabled)\n"
-        "   -T    Throttle recving rate (Bps)\n"
-        "   -R    Reinjection (1,2,4) \n"
-        "   -V    Multipath Version\n"
-        "   -B    Set initial path standby after recvd first application data, and set initial path available after X ms\n"
-        "   -I    Idle interval between requests (ms)\n"
-        "   -n    Throttling the {1,2,...}xn-th requests\n"
-        "   -e    NAT rebinding on path 0 after x ms\n"
-        "   -E    NAT rebinding on path 1 after x ms\n"
-        "   -O    Also read packets from old sockets after rebinding\n"
-        "   -F    MTU size (default: 1200)\n"
-        "   -G    Google connection options (e.g. CBBR,TBBR)\n"
-        "   -x    Extend the number of requests to X\n"
-        "   -r    Send X requests per batch\n"
-        "   -y    cid rotation after x ms\n"
-        "   -Y    cid retirement after x ms\n"
-        "   -f    max path id\n"
-        "   -5    use X25519 group as the first choice\n"
+        "   -a              Server addr.\n"
+        "   -p              Server port.\n"
+        "   -c              Congestion Control Algorithm. r:reno b:bbr c:cubic P:copa\n"
+        "   -C              Pacing on.\n"
+        "   -t              Connection timeout. Default 3 seconds.\n"
+        "   -S              cipher suites\n"
+        "   -0              use 0-RTT\n"
+        "   -A              alpn selection: h3/h3-29/hq\n"
+        "   -D              save request body directory\n"
+        "   -l              Log level. e:error d:debug.\n"
+        "   -L              xquic log directory.\n"
+        "   -U              Url. \n"
+        "   -k              key out path\n"
+        "   -K              Client's life circle time\n"
+        "   -u              key update packet threshold\n"
+        "   -d              do not save responses to files\n"
+        "   -M              enable multipath\n"
+        "   -o              use interop mode\n"
+        "   -i              interface to create a path. For instance, we can use '-i lo -i lo' to create two paths via lo.\n"
+        "   -w              waiting N ms to start the first request.\n"
+        "   -P              enable MPQUIC to return ACK_MPs on any paths.\n"
+        "   -s              multipath scheduler (interop, minrtt, backup), default: interop\n"
+        "   -b              set the second path as a backup path\n"
+        "   -Z              close one path after X ms\n"
+        "   -z              path id to be closed\n"
+        "   -q              create path x if closed\n"
+        "   -N              No encryption (default disabled)\n"
+        "   -Q              Send requests one by one (default disabled)\n"
+        "   -T              Throttle recving rate (Bps)\n"
+        "   -R              Reinjection (1,2,4) \n"
+        "   -V              Multipath Version\n"
+        "   -B              Set initial path standby after recvd first application data, and set initial path available after X ms\n"
+        "   -I              Idle interval between requests (ms)\n"
+        "   -n              Throttling the {1,2,...}xn-th requests\n"
+        "   -e              NAT rebinding on path 0 after x ms\n"
+        "   -E              NAT rebinding on path 1 after x ms\n"
+        "   -O              Also read packets from old sockets after rebinding\n"
+        "   -F              MTU size (default: 1200)\n"
+        "   -G              Google connection options (e.g. CBBR,TBBR)\n"
+        "   -x              Extend the number of requests to X\n"
+        "   -r              Send X requests per batch\n"
+        "   -y              cid rotation after x ms\n"
+        "   -Y              cid retirement after x ms\n"
+        "   -f              max path id\n"
+        "   -5              use X25519 group as the first choice\n"
         , prog);
 }
 
@@ -2070,23 +2078,43 @@ int
 xqc_demo_cli_parse_args(int argc, char *argv[],
     xqc_demo_cli_client_args_t *args)
 {
+    static const struct option long_options[] = {
+        { "help", no_argument, NULL, 0 },
+        { NULL, 0, NULL, 0 }
+    };
     int ch = 0;
-    while ((ch = getopt(argc, argv,
+    while ((ch = getopt_long(argc, argv,
                         "a:p:c:Ct:S:0m:A:D:l:L:k:K:U:u:dMoi:w:Ps:b:Z:NQT:"
                         "R:V:B:I:n:e:E:F:G:r:x:y:Y:f:z:q65O"
 #ifdef XQC_ENABLE_WEBTRANSPORT
-                        "WH:j:"
+                        "Wh:H:j:"
 #ifdef XQC_ENABLE_WEBTRANSPORT_INTEROP
                         "v:J:"
 #endif
 #endif
-                        )) != -1)
+                        , long_options, NULL)) != -1)
     {
         switch (ch) {
 #ifdef XQC_ENABLE_WEBTRANSPORT
         case 'W':
             args->quic_cfg.webtransport = 1;
             break;
+
+        case 'h': {
+            if (optind >= argc) {
+                fprintf(stderr, "WebTransport header requires key value\n");
+                exit(1);
+            }
+            size_t count = args->quic_cfg.wt_header_count;
+            if (count == XQC_WT_CONNECT_HEADERS_MAX_COUNT) {
+                fprintf(stderr, "too many WebTransport headers\n");
+                exit(1);
+            }
+            args->quic_cfg.wt_header_keys[count] = optarg;
+            args->quic_cfg.wt_header_values[count] = argv[optind++];
+            args->quic_cfg.wt_header_count++;
+            break;
+        }
 
         case 'H': {
             char *end;
@@ -2414,8 +2442,8 @@ xqc_demo_cli_parse_args(int argc, char *argv[],
             args->quic_cfg.use_x25519 = 1;
             break;
 
+        case 0:
         default:
-            printf("other option :%c\n", ch);
             xqc_demo_cli_usage(argc, argv);
             exit(0);
         }
@@ -2438,8 +2466,11 @@ xqc_demo_cli_parse_args(int argc, char *argv[],
 #endif
 
 #ifdef XQC_ENABLE_WEBTRANSPORT
-    if (args->quic_cfg.wt_payload_len && !args->quic_cfg.webtransport) {
-        fprintf(stderr, "-H requires -W\n");
+    if ((args->quic_cfg.wt_payload_len || args->quic_cfg.wt_header_count)
+        && !args->quic_cfg.webtransport)
+    {
+        fprintf(stderr, "%s requires -W\n",
+                args->quic_cfg.wt_header_count ? "-h" : "-H");
         exit(1);
     }
     if (args->quic_cfg.webtransport) {
@@ -2790,17 +2821,22 @@ xqc_demo_cli_h3_conn_handshake_finished(xqc_h3_conn_t *h3_conn, void *user_data)
     printf("0rtt_flag:%d\n", stats.early_data_flag);
 
 #ifdef XQC_ENABLE_WEBTRANSPORT
-    if (user_conn->ctx->args->quic_cfg.webtransport) {
-        xqc_demo_cli_client_args_t *args = user_conn->ctx->args;
-        xqc_int_t (*open_session)(xqc_h3_conn_t *, const char *,
-            const char *, const char *) = xqc_wt_echo_client_open;
+    xqc_demo_cli_client_args_t *args = user_conn->ctx->args;
+    if (args->quic_cfg.webtransport) {
 #ifdef XQC_ENABLE_WEBTRANSPORT_INTEROP
         if (xqc_demo_wt_app_is_interop()) {
-            open_session = xqc_wt_interop_client_open;
+            xqc_wt_interop_client_open(h3_conn, args->req_cfg.reqs[0].auth,
+                args->req_cfg.reqs[0].path, args->quic_cfg.wt_origin);
+            return;
         }
 #endif
-        open_session(h3_conn, args->req_cfg.reqs[0].auth,
-                     args->req_cfg.reqs[0].path, args->quic_cfg.wt_origin);
+        int ret = xqc_wt_echo_client_open(h3_conn, args->req_cfg.reqs[0].auth,
+            args->req_cfg.reqs[0].path, args->quic_cfg.wt_origin,
+            args->quic_cfg.wt_header_keys, args->quic_cfg.wt_header_values,
+            args->quic_cfg.wt_header_count);
+        if (ret != XQC_OK) {
+            xqc_h3_conn_close(user_conn->ctx->engine, &user_conn->cid);
+        }
     }
 #endif
 

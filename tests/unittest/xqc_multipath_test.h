@@ -1,0 +1,11 @@
+/**
+ * @copyright Copyright (c) 2022, Alibaba Group Holding Limited
+ */
+
+#ifndef XQC_MULTIPATH_TEST_H
+#define XQC_MULTIPATH_TEST_H
+
+void xqc_test_multipath_mark_path_wakes_conn(void);
+void xqc_test_multipath_mark_path_refused_no_wakeup(void);
+
+#endif

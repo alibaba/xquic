@@ -1606,6 +1606,30 @@ xqc_set_application_path_status(xqc_path_ctx_t *path, xqc_app_path_status_t stat
 }
 
 
+/*
+ * Apply the status that the application marks on an active path, then
+ * process the connection: the status frame, and the packets that a frozen
+ * path hands over for retransmission, leave now. Otherwise they wait for
+ * the next packet or timer, and an idle connection may have neither.
+ */
+static xqc_int_t
+xqc_conn_apply_marked_path_status(xqc_engine_t *engine, xqc_connection_t *conn,
+                                  xqc_path_ctx_t *path)
+{
+    xqc_int_t ret;
+
+    ret = xqc_set_application_path_status(path, path->next_app_path_state,
+                                          XQC_TRUE);
+    if (ret != XQC_OK) {
+        return ret;
+    }
+
+    xqc_engine_remove_wakeup_queue(engine, conn);
+    xqc_engine_add_active_queue(engine, conn);
+
+    xqc_engine_conn_logic(engine, conn);
+    return XQC_OK;
+}
 
 xqc_int_t
 xqc_conn_mark_path_standby(xqc_engine_t *engine, const xqc_cid_t *cid, uint64_t path_id)
@@ -1645,7 +1669,7 @@ xqc_conn_mark_path_standby(xqc_engine_t *engine, const xqc_cid_t *cid, uint64_t 
         return XQC_OK;
     }
 
-    return xqc_set_application_path_status(path, path->next_app_path_state, XQC_TRUE);
+    return xqc_conn_apply_marked_path_status(engine, conn, path);
 }
 
 xqc_int_t 
@@ -1695,7 +1719,7 @@ xqc_conn_mark_path_frozen(xqc_engine_t *engine, const xqc_cid_t *cid, uint64_t p
         return XQC_OK;
     }
 
-    return xqc_set_application_path_status(path, path->next_app_path_state, XQC_TRUE);
+    return xqc_conn_apply_marked_path_status(engine, conn, path);
 }
 
 
@@ -1737,7 +1761,7 @@ xqc_conn_mark_path_available(xqc_engine_t *engine, const xqc_cid_t *cid, uint64_
         return XQC_OK;
     }
 
-    return xqc_set_application_path_status(path, path->next_app_path_state, XQC_TRUE);
+    return xqc_conn_apply_marked_path_status(engine, conn, path);
 }
 
 

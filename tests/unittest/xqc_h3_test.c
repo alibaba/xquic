@@ -28,7 +28,6 @@
 #include "xqc_alloc_wrap.h"
 #include "xqc_test_clock.h"
 
-
 ssize_t xqc_h3_stream_write_data_to_buffer(xqc_h3_stream_t *h3s, unsigned char *data, uint64_t data_size, uint8_t fin);
 xqc_int_t xqc_decoder_copy_header(xqc_http_header_t *hdr, xqc_var_buf_t *name, xqc_var_buf_t *value);
 /* not exposed in xqc_h3_stream.h, but stable file-scope entry used by tests */
@@ -3752,11 +3751,11 @@ xqc_test_h3_settings_frame_size_limit()
  * fails (xqc_alloc_wrap.h): counting starts in h3_conn_create_notify and
  * ends when the h3 ALPN's conn_create_notify returns.
  */
-static unsigned char    g_h3c_initial[XQC_PACKET_OUT_BUF_CAP];
-static size_t           g_h3c_initial_len;
-static int              g_h3c_created, g_h3c_closed, g_h3c_refused;
-static xqc_h3_conn_t   *g_h3c_last;
-static long             g_h3c_fail_at;
+static unsigned char  g_h3c_initial[XQC_PACKET_OUT_BUF_CAP];
+static size_t         g_h3c_initial_len;
+static int            g_h3c_created, g_h3c_closed, g_h3c_refused;
+static xqc_h3_conn_t *g_h3c_last;
+static long           g_h3c_fail_at;
 
 #ifdef XQC_ENABLE_WEBTRANSPORT
 #define XQC_TEST_H3C_WT 1
@@ -3766,7 +3765,8 @@ static long             g_h3c_fail_at;
 
 static ssize_t
 xqc_test_h3c_write(const unsigned char *buf, size_t size,
-    const struct sockaddr *peer_addr, socklen_t peer_addrlen, void *user_data)
+                   const struct sockaddr *peer_addr, socklen_t peer_addrlen,
+                   void *user_data)
 {
     if (g_h3c_initial_len == 0 && size <= sizeof(g_h3c_initial)) {
         memcpy(g_h3c_initial, buf, size);
@@ -3782,21 +3782,21 @@ xqc_test_h3c_set_timer(xqc_msec_t wake_after, void *user_data)
 
 static int
 xqc_test_h3c_accept(xqc_engine_t *engine, xqc_connection_t *conn,
-    const xqc_cid_t *cid, void *user_data)
+                    const xqc_cid_t *cid, void *user_data)
 {
     return 0;
 }
 
 static void
 xqc_test_h3c_refuse(xqc_engine_t *engine, xqc_connection_t *conn,
-    const xqc_cid_t *cid, void *user_data)
+                    const xqc_cid_t *cid, void *user_data)
 {
     g_h3c_refused++;
 }
 
 static int
 xqc_test_h3c_create_notify(xqc_h3_conn_t *h3_conn, const xqc_cid_t *cid,
-    void *h3c_user_data)
+                           void *h3c_user_data)
 {
     g_h3c_created++;
     g_h3c_last = h3_conn;
@@ -3812,7 +3812,7 @@ xqc_test_h3c_create_notify(xqc_h3_conn_t *h3_conn, const xqc_cid_t *cid,
 
 static int
 xqc_test_h3c_close_notify(xqc_h3_conn_t *h3_conn, const xqc_cid_t *cid,
-    void *h3c_user_data)
+                          void *h3c_user_data)
 {
     g_h3c_closed++;
     return 0;
@@ -3821,7 +3821,7 @@ xqc_test_h3c_close_notify(xqc_h3_conn_t *h3_conn, const xqc_cid_t *cid,
 /* the h3 ALPN's conn_create_notify, after which counting ends */
 static int
 xqc_test_h3c_conn_create_notify(xqc_connection_t *conn, const xqc_cid_t *cid,
-    void *conn_user_data, void *conn_proto_data)
+                                void *conn_user_data, void *conn_proto_data)
 {
     int ret;
 
@@ -3836,15 +3836,15 @@ xqc_test_h3c_conn_create_notify(xqc_connection_t *conn, const xqc_cid_t *cid,
 static xqc_engine_t *
 xqc_test_h3c_engine(xqc_engine_type_t type, int wt)
 {
-    xqc_engine_t               *engine;
-    xqc_h3_callbacks_t          h3_cbs;
-    xqc_app_proto_callbacks_t   ap_cbs;
-    xqc_engine_ssl_config_t     ssl;
-    xqc_engine_callback_t       cb = {
-        .log_callbacks = xqc_null_log_cb,
-        .set_event_timer = xqc_test_h3c_set_timer,
+    xqc_engine_t             *engine;
+    xqc_h3_callbacks_t        h3_cbs;
+    xqc_app_proto_callbacks_t ap_cbs;
+    xqc_engine_ssl_config_t   ssl;
+    xqc_engine_callback_t     cb = {
+            .log_callbacks = xqc_null_log_cb,
+            .set_event_timer = xqc_test_h3c_set_timer,
     };
-    xqc_transport_callbacks_t   tcbs = {
+    xqc_transport_callbacks_t tcbs = {
         .write_socket = xqc_test_h3c_write,
         .server_accept = xqc_test_h3c_accept,
         .server_refuse = xqc_test_h3c_refuse,
@@ -3876,22 +3876,23 @@ xqc_test_h3c_engine(xqc_engine_type_t type, int wt)
     ap_cbs.conn_cbs = h3_conn_callbacks;
     ap_cbs.conn_cbs.conn_create_notify = xqc_test_h3c_conn_create_notify;
     ap_cbs.stream_cbs = h3_stream_callbacks;
-    CU_ASSERT_FATAL(xqc_engine_register_alpn(engine, XQC_ALPN_H3,
-        strlen(XQC_ALPN_H3), &ap_cbs,
-        xqc_engine_get_alpn_ctx(engine, XQC_ALPN_H3, strlen(XQC_ALPN_H3)))
+    CU_ASSERT_FATAL(
+        xqc_engine_register_alpn(
+            engine, XQC_ALPN_H3, strlen(XQC_ALPN_H3), &ap_cbs,
+            xqc_engine_get_alpn_ctx(engine, XQC_ALPN_H3, strlen(XQC_ALPN_H3)))
         == XQC_OK);
     return engine;
 }
 
 static xqc_connection_t *
 xqc_test_h3c_server_conn(uint64_t uni_limit, long fail_at, int wt,
-    xqc_engine_t **client, xqc_engine_t **server)
+                         xqc_engine_t **client, xqc_engine_t **server)
 {
-    const xqc_cid_t        *cid;
-    xqc_connection_t       *client_conn;
-    xqc_conn_settings_t     settings;
-    xqc_conn_ssl_config_t   conn_ssl;
-    struct sockaddr_in      local, peer;
+    const xqc_cid_t      *cid;
+    xqc_connection_t     *client_conn;
+    xqc_conn_settings_t   settings;
+    xqc_conn_ssl_config_t conn_ssl;
+    struct sockaddr_in    local, peer;
 
     memset(&local, 0, sizeof(local));
     local.sin_family = AF_INET;
@@ -3929,19 +3930,19 @@ xqc_test_h3c_server_conn(uint64_t uni_limit, long fail_at, int wt,
     xqc_engine_main_logic(*server);
 
     return xqc_engine_conns_hash_find(*server,
-                                      &client_conn->dcid_set.current_dcid,
-                                      's');
+                                      &client_conn->dcid_set.current_dcid, 's');
 }
 
 /* the uni streams of conn that belong to an h3 connection */
 static int
 xqc_test_h3c_uni_streams(xqc_connection_t *conn)
 {
-    int                 n = 0;
-    xqc_stream_t       *stream;
-    xqc_list_head_t    *pos;
+    int              n = 0;
+    xqc_stream_t    *stream;
+    xqc_list_head_t *pos;
 
-    xqc_list_for_each(pos, &conn->conn_all_streams) {
+    xqc_list_for_each(pos, &conn->conn_all_streams)
+    {
         stream = xqc_list_entry(pos, xqc_stream_t, all_stream_list);
         if (stream->stream_flag & XQC_STREAM_FLAG_HAS_H3) {
             n++;
@@ -3954,10 +3955,11 @@ xqc_test_h3c_uni_streams(xqc_connection_t *conn)
 static int
 xqc_test_h3c_streams(xqc_connection_t *conn)
 {
-    int                 n = 0;
-    xqc_list_head_t    *pos;
+    int              n = 0;
+    xqc_list_head_t *pos;
 
-    xqc_list_for_each(pos, &conn->conn_all_streams) {
+    xqc_list_for_each(pos, &conn->conn_all_streams)
+    {
         n++;
     }
     return n;
@@ -3971,8 +3973,8 @@ xqc_test_h3c_streams(xqc_connection_t *conn)
 void
 xqc_test_h3_conn_create_three_uni_streams(void)
 {
-    xqc_engine_t       *client, *server;
-    xqc_connection_t   *conn;
+    xqc_engine_t     *client, *server;
+    xqc_connection_t *conn;
 
     xqc_test_clock_start();
     conn = xqc_test_h3c_server_conn(3, 0, 0, &client, &server);
@@ -4002,10 +4004,10 @@ xqc_test_h3_conn_create_three_uni_streams(void)
 void
 xqc_test_h3_conn_create_fails_without_uni_streams(void)
 {
-    int                 wt;
-    uint64_t            limit;
-    xqc_engine_t       *client, *server;
-    xqc_connection_t   *conn;
+    int               wt;
+    uint64_t          limit;
+    xqc_engine_t     *client, *server;
+    xqc_connection_t *conn;
 
     xqc_test_clock_start();
     for (wt = 0; wt <= XQC_TEST_H3C_WT; wt++) {
@@ -4034,7 +4036,6 @@ xqc_test_h3_conn_create_fails_without_uni_streams(void)
     xqc_test_clock_stop();
 }
 
-
 #ifdef XQC_TEST_ALLOC_WRAP
 
 /*
@@ -4052,14 +4053,14 @@ xqc_test_h3_conn_create_fails_without_uni_streams(void)
 void
 xqc_test_h3_conn_create_alloc_failures(void)
 {
-    long                    n;
-    int                     failed;
-    const xqc_cid_t        *cid;
-    xqc_engine_t           *client, *server;
-    xqc_connection_t       *conn;
-    xqc_conn_settings_t     settings;
-    xqc_conn_ssl_config_t   conn_ssl;
-    struct sockaddr_in      peer;
+    long                  n;
+    int                   failed;
+    const xqc_cid_t      *cid;
+    xqc_engine_t         *client, *server;
+    xqc_connection_t     *conn;
+    xqc_conn_settings_t   settings;
+    xqc_conn_ssl_config_t conn_ssl;
+    struct sockaddr_in    peer;
 
     xqc_test_clock_start();
 
@@ -4078,8 +4079,7 @@ xqc_test_h3_conn_create_alloc_failures(void)
         CU_ASSERT_FATAL(conn != NULL);
         failed = xqc_test_alloc_failed;
         CU_ASSERT(conn->proto_data == g_h3c_last);
-        CU_ASSERT(xqc_test_h3c_uni_streams(conn)
-                  == xqc_test_h3c_streams(conn));
+        CU_ASSERT(xqc_test_h3c_uni_streams(conn) == xqc_test_h3c_streams(conn));
         CU_ASSERT(failed || xqc_test_h3c_uni_streams(conn) == 3);
         CU_ASSERT(g_h3c_created == 1);
 
@@ -4144,13 +4144,13 @@ xqc_test_h3_conn_create_alloc_failures(void)
 void
 xqc_test_h3_stream_create_alloc_failures(void)
 {
-    long                n;
-    xqc_int_t           ret;
-    xqc_stream_t       *stream;
-    xqc_h3_conn_t      *h3c;
-    xqc_h3_stream_t    *h3s;
-    xqc_connection_t   *conn;
-    unsigned char       buf[sizeof(xqc_h3_msgerr_valid_headers)];
+    long              n;
+    xqc_int_t         ret;
+    xqc_stream_t     *stream;
+    xqc_h3_conn_t    *h3c;
+    xqc_h3_stream_t  *h3s;
+    xqc_connection_t *conn;
+    unsigned char     buf[sizeof(xqc_h3_msgerr_valid_headers)];
 
     conn = test_engine_connect();
     CU_ASSERT_FATAL(conn != NULL);

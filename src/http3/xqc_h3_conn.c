@@ -808,7 +808,6 @@ xqc_h3_conn_destroy_uni_stream(xqc_h3_stream_t *h3s)
     xqc_destroy_stream(stream);
 }
 
-
 xqc_h3_stream_t *
 xqc_h3_conn_create_uni_stream(xqc_h3_conn_t *h3c, xqc_h3_stream_type_t h3s_type)
 {

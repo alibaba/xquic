@@ -1282,9 +1282,17 @@ xqc_path_send_buffer_append(xqc_path_ctx_t *path, xqc_packet_out_t *packet_out, 
             path->path_schedule_copies++;
         }
 
-        packet_out->po_cc_size = packet_out->po_used_size;
+        /*
+         * The scheduled bytes count the ack-eliciting packets with the size
+         * that they are sent with; po_cc_size is read for those only.
+         */
         if (XQC_IS_ACK_ELICITING(packet_out->po_frame_types)) {
+            packet_out->po_cc_size
+                = xqc_conn_padded_size(path->parent_conn, packet_out);
             path->path_schedule_bytes += packet_out->po_cc_size;
+
+        } else {
+            packet_out->po_cc_size = packet_out->po_used_size;
         }
     }
 }

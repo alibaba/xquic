@@ -2549,38 +2549,11 @@ xqc_conn_send_packets(xqc_connection_t *conn)
 
 }
 
+/* xqc_conn_need_padding() out of line, also for the unit tests */
 xqc_int_t
 xqc_need_padding(xqc_connection_t *conn, xqc_packet_out_t *packet_out)
 {
-    xqc_int_t ret = XQC_FALSE;
-    if (packet_out->po_pkt.pkt_pns == XQC_PNS_INIT) {
-        if (conn->engine->eng_type == XQC_ENGINE_CLIENT) {
-            /*
-             * client MUST expand the payload of all UDP datagrams carrying
-             * Initial packets to at least the smallest allowed maximum datagram
-             * size of 1200 bytes
-             */
-            ret = XQC_TRUE;
-
-        } else {
-            /*
-             * server MUST expand the payload of all UDP datagrams carrying ack-
-             * eliciting Initial packets to at least the smallest allowed maximum
-             * datagram size of 1200 bytes
-             */
-            if (XQC_IS_ACK_ELICITING(packet_out->po_frame_types)) {
-                ret = XQC_TRUE;
-            }
-        }
-
-    } else if ((packet_out->po_frame_types & XQC_FRAME_BIT_PATH_CHALLENGE)
-               || (packet_out->po_frame_types & XQC_FRAME_BIT_PATH_RESPONSE)
-               || (packet_out->po_flag & XQC_POF_PMTUD_PROBING))
-    {
-        return (packet_out->po_flag & XQC_POF_NO_PATH_PADDING) ? XQC_FALSE : XQC_TRUE;
-    }
-
-    return ret;
+    return xqc_conn_need_padding(conn, packet_out);
 }
 
 xqc_int_t

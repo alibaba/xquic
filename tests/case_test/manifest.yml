@@ -134,6 +134,19 @@ groups:
   runner: tests/case_test/moq/core.sh
   execution: implemented
   port_offset: 150
+- id: moq.demo
+  module: moq
+  submodule: demo
+  feature: moq
+  requires_cmake:
+  - XQC_ENABLE_MOQ
+  estimated_seconds: 5
+  source_paths:
+  - moq/demo/*
+  - scripts/moq_scripts/moq_stop_test.py
+  runner: tests/case_test/moq/demo.sh
+  execution: implemented
+  port_offset: 160
 - id: webtransport.core
   feature: webtransport
   requires_cmake: [XQC_ENABLE_WEBTRANSPORT]

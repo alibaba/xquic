@@ -133,6 +133,13 @@ xqc_server_socket_write_handler(xqc_app_ctx_t *ctx)
     DEBUG
 }
 
+/*
+ * the most datagrams that one readable event processes: the event loop runs
+ * its other events, such as stop() on SIGINT and SIGTERM, between two
+ * batches, and the persistent read event reads the rest of a busy queue
+ */
+#define XQC_RECV_BATCH_MAX 256
+
 int g_recv_total = 0;
 void
 xqc_server_socket_read_handler(xqc_app_ctx_t *ctx)
@@ -146,7 +153,7 @@ xqc_server_socket_read_handler(xqc_app_ctx_t *ctx)
     uint64_t recv_time;
     xqc_int_t ret;
 
-    do {
+    for (int recv_cnt = 0; recv_cnt < XQC_RECV_BATCH_MAX; recv_cnt++) {
         recv_size = recvfrom(ctx->listen_fd, packet_buf, sizeof(packet_buf), 0, (struct sockaddr *) &peer_addr,
                              &peer_addrlen);
         if (recv_size < 0 && get_sys_errno() == EAGAIN) {
@@ -172,9 +179,9 @@ xqc_server_socket_read_handler(xqc_app_ctx_t *ctx)
         if (ret != XQC_OK)
         {
             printf("xqc_server_read_handler: packet process err: %d\n", ret);
-            return;
+            break;
         }
-    } while (recv_size > 0);
+    }
 
 finish_recv:
     // mpshell

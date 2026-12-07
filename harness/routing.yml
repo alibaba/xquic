@@ -397,6 +397,8 @@ modules:
           - moq/tests/video_jitter_buffer_test.c
           - scripts/moq_scripts/moq_alpn_test.py
           - scripts/moq_scripts/moq_case_test.sh
+          - scripts/moq_scripts/moq_stop_test.py
+          - tests/case_test/moq/demo.sh
           - moq/demo/xqc_moq_demo_client.c
           - moq/demo/xqc_moq_demo_server.c
         read: [harness/spec/moq/legacy-video.md]

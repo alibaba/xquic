@@ -114,6 +114,8 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite, "xqc_test_client_trust_store_failure",
                         xqc_test_client_trust_store_failure)
 #endif
+        || !CU_add_test(pSuite, "xqc_test_conn_create_recv_ts_alloc_failures",
+                        xqc_test_conn_create_recv_ts_alloc_failures)
         || !CU_add_test(pSuite, "xqc_test_conn_destroy_frees_crypto_data",
                         xqc_test_conn_destroy_frees_crypto_data)
         || !CU_add_test(pSuite, "xqc_test_client_connect_active_queue_full",
@@ -1326,6 +1328,14 @@ main(int argc, char *argv[])
                         xqc_test_qpack_dtable_cap_above_max)
         || !CU_add_test(pSuite, "xqc_test_qpack_h3_conn_create_alloc_failures",
                         xqc_test_qpack_h3_conn_create_alloc_failures)
+        || !CU_add_test(pSuite, "xqc_test_qpack_decoder_ins_log",
+                        xqc_test_qpack_decoder_ins_log)
+        || !CU_add_test(pSuite, "xqc_test_qpack_encoder_ins_log",
+                        xqc_test_qpack_encoder_ins_log)
+        || !CU_add_test(pSuite, "xqc_test_qpack_state_updated_log",
+                        xqc_test_qpack_state_updated_log)
+        || !CU_add_test(pSuite, "xqc_test_qpack_dtable_duplicate_log",
+                        xqc_test_qpack_dtable_duplicate_log)
         || !CU_add_test(pSuite, "xqc_test_prefixed_str", xqc_test_prefixed_str)
         || !CU_add_test(pSuite, "xqc_test_id_hash", xqc_test_id_hash)
         || !CU_add_test(pSuite, "xqc_test_retry", xqc_test_retry)
@@ -1419,6 +1429,10 @@ main(int argc, char *argv[])
                         xqc_test_send_ctl_indirect_ack_or_drop_releases)
         || !CU_add_test(pSuite, "xqc_test_send_ctl_indirect_ack_or_drop_keeps",
                         xqc_test_send_ctl_indirect_ack_or_drop_keeps)
+        || !CU_add_test(pSuite, "xqc_test_pto_backoff_doubles",
+                        xqc_test_pto_backoff_doubles)
+        || !CU_add_test(pSuite, "xqc_test_pto_backoff_capped_after_30_ptos",
+                        xqc_test_pto_backoff_capped_after_30_ptos)
         /* RFC 9000 §6.2 Version Negotiation abort suite */
         || !CU_add_test(pSuite, "xqc_test_vn_abort_on_unsupported_version",
                         xqc_test_vn_abort_on_unsupported_version)

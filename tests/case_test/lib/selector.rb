@@ -142,13 +142,27 @@ def path_matches?(path, pattern)
   File.fnmatch?(pattern, path, File::FNM_PATHNAME | File::FNM_EXTGLOB)
 end
 
+# The cases of a group that a --case value selects: the case of that name, or
+# the cases registered with that ID. "native" marks a case without an ID.
+def case_names_for(group, wanted)
+  group.fetch("native_cases", []).select do |native_case|
+    id = native_case.fetch("id")
+    native_case.fetch("name") == wanted || (id != "native" && id == wanted)
+  end.map { |native_case| native_case.fetch("name") }
+end
+
+def case_selected?(group, wanted)
+  wanted == group.fetch("id").to_s || !case_names_for(group, wanted).empty?
+end
+
 def selected_case_names(group, options)
   case_names = group.fetch("case_names", [])
   wanted_cases = options.fetch(:cases)
   return case_names if wanted_cases.empty?
   return case_names if wanted_cases.include?(group.fetch("id").to_s)
 
-  case_names.select { |name| wanted_cases.include?(name) }
+  wanted_names = wanted_cases.flat_map { |wanted| case_names_for(group, wanted) }
+  case_names.select { |name| wanted_names.include?(name) }
 end
 
 selected = groups
@@ -167,9 +181,7 @@ end
 
 unless options[:cases].empty?
   selected = selected.select do |group|
-    options[:cases].any? do |wanted|
-      wanted == group["id"] || group.fetch("case_names", []).include?(wanted)
-    end
+    options[:cases].any? { |wanted| case_selected?(group, wanted) }
   end
 end
 
@@ -201,10 +213,8 @@ if selected.empty? && !options[:list]
 end
 
 unless options[:cases].empty?
-  matched_cases = selected.flat_map { |group| group.fetch("case_names", []) }.uniq
   missing_cases = options[:cases].reject do |wanted|
-    selected.any? { |group| wanted == group.fetch("id").to_s } ||
-      matched_cases.include?(wanted)
+    selected.any? { |group| case_selected?(group, wanted) }
   end
 
   unless missing_cases.empty?

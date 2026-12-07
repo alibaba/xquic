@@ -14,6 +14,8 @@ case_test_case "demo_server_stop_idle" --id native \
     --run demo_server_stop_idle --timeout 20
 case_test_case "demo_server_stop_busy" --id native \
     --run demo_server_stop_busy --timeout 20
+case_test_case "demo_server_stop_selftest" --id native \
+    --run demo_server_stop_selftest --timeout 60
 
 h3_request_delayed_fin()
 {
@@ -96,19 +98,31 @@ demo_client_host_unresolved()
 }
 
 # SIGTERM stops a demo_server that waits for datagrams: it exits with status
-# 0 and destroys its engine once.
+# 0 and destroys its engine once. The server is CASE_TEST_SERVER_BIN, as in
+# the cases above, or the build's demo_server.
 demo_server_stop_idle()
 {
     python3 "${ROOT_DIR}/tests/case_test/demo/demo_server_stop.py" \
         "$(case_test_build_dir "${ROOT_DIR}")" idle
 }
 
-# SIGTERM also stops a demo_server whose receive queue a datagram flood keeps
-# full, within 5 s and with the same exit.
+# SIGTERM also stops a demo_server whose read loop a datagram flood keeps
+# busy, within 5 s and with the same exit.
 demo_server_stop_busy()
 {
     python3 "${ROOT_DIR}/tests/case_test/demo/demo_server_stop.py" \
         "$(case_test_build_dir "${ROOT_DIR}")" busy
+}
+
+# The stop cases fail where they prove no stop: the busy one, before the
+# signal, with flood processes that send nothing or too little to keep the
+# read loop busy, and the idle one with a CASE_TEST_SERVER_BIN that exits
+# before serving.
+demo_server_stop_selftest()
+{
+    # -B: no bytecode cache for the imported case in the source tree
+    python3 -B "${ROOT_DIR}/tests/case_test/demo/demo_server_stop_test.py" \
+        "$(case_test_build_dir "${ROOT_DIR}")"
 }
 
 # 1706: demo_client downloads over IPv6. Datagrams arrive in bursts, and

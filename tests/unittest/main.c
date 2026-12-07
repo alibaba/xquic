@@ -1547,6 +1547,10 @@ main(int argc, char *argv[])
                         xqc_test_ack_timestamps_limits)
         || !CU_add_test(pSuite, "xqc_test_ack_timestamps_errors",
                         xqc_test_ack_timestamps_errors)
+        || !CU_add_test(pSuite, "xqc_test_ack_ext_advertised_features",
+                        xqc_test_ack_ext_advertised_features)
+        || !CU_add_test(pSuite, "xqc_test_ack_ext_unadvertised_features",
+                        xqc_test_ack_ext_unadvertised_features)
         || !CU_add_test(pSuite, "xqc_test_pto_uses_remote_max_ack_delay",
                         xqc_test_pto_uses_remote_max_ack_delay)
         || !CU_add_test(pSuite, "xqc_test_pto_remote_default_when_unset",

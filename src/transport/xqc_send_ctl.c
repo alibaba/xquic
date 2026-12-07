@@ -76,19 +76,22 @@ int
 xqc_send_ctl_indirectly_ack_or_drop_po(xqc_connection_t *conn, xqc_packet_out_t *packet_out)
 {
     xqc_packet_out_t *origin = packet_out->po_origin;
-    xqc_bool_t acked, dropped;
+    xqc_bool_t        acked, split, dropped;
 
     /*
      * Loss detection calls this for every unacked packet of every path. Only
-     * a packet acknowledged, itself or through its original, and a dropped
-     * datagram have something to do here: look the path up, which walks the
-     * path list, for them alone.
+     * a packet acknowledged, itself or through its original, a packet split
+     * into packets that fit the path MTU, and a dropped datagram have
+     * something to do here: look the path up, which walks the path list, for
+     * them alone.
      */
     acked = packet_out->po_acked || (origin && origin->po_acked);
+    split = (packet_out->po_flag & XQC_POF_SPLIT)
+            || (origin && (origin->po_flag & XQC_POF_SPLIT));
     dropped = (packet_out->po_frame_types & XQC_FRAME_BIT_DATAGRAM)
               && ((packet_out->po_flag & XQC_POF_DROPPED_DGRAM)
                   || (origin && (origin->po_flag & XQC_POF_DROPPED_DGRAM)));
-    if (!acked && !dropped) {
+    if (!acked && !split && !dropped) {
         return XQC_FALSE;
     }
 
@@ -105,6 +108,17 @@ xqc_send_ctl_indirectly_ack_or_drop_po(xqc_connection_t *conn, xqc_packet_out_t 
             /* We should not do congestion control here. */
             xqc_send_ctl_on_packet_acked(send_ctl, packet_out, 0, 0);
         }
+        xqc_send_queue_maybe_remove_unacked(packet_out, send_queue, path);
+        return XQC_TRUE;
+    }
+
+    /*
+     * Its frames were resent in packets that fit the path MTU
+     * (xqc_send_queue_split_lost()): drop it, and every copy of it, without
+     * taking its frames as acknowledged, which the new packets are not yet.
+     */
+    if (split) {
+        xqc_send_ctl_decrease_inflight(conn, packet_out);
         xqc_send_queue_maybe_remove_unacked(packet_out, send_queue, path);
         return XQC_TRUE;
     }

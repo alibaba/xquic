@@ -264,7 +264,7 @@ xqc_qpack_test_basic()
 
 
 void
-xqc_qpack_test_duplicate()
+xqc_qpack_test_duplicate(size_t fallback_capacity)
 {
     xqc_int_t ret = XQC_OK;
     xqc_var_buf_t *efs_buf_client = xqc_var_buf_create(32*1024);
@@ -382,15 +382,36 @@ xqc_qpack_test_duplicate()
     CU_ASSERT(read == dec_ins_buf_server->data_len);
     xqc_var_buf_clear(dec_ins_buf_server);
 
-    /* encode header_draining, duplicate instruction generated */
+    if (fallback_capacity) {
+        /*
+         * The capacity instruction fills the three-byte buffer. The two
+         * acknowledged entries use 454 bytes and the duplicate needs 42.
+         */
+        xqc_var_buf_free(enc_ins_buf_client);
+        enc_ins_buf_client = xqc_var_buf_create_with_limit(3, 3);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(enc_ins_buf_client);
+        buf_client.enc_ins = enc_ins_buf_client;
+        ret = xqc_qpack_set_dtable_cap(qpk_client, fallback_capacity);
+        CU_ASSERT_EQUAL_FATAL(ret, XQC_OK);
+        CU_ASSERT_EQUAL_FATAL(enc_ins_buf_client->data_len, 3);
+    }
+
+    /* encode the draining entry (RFC 9204, Section 4.3.4) */
     hdrs_in.headers = (xqc_http_header_t *)&header_draining;
     hdrs_in.count = 1;
     ret = xqc_qpack_enc_headers(qpk_client, 1, &hdrs_in, efs_buf_client);
-    CU_ASSERT(ret == XQC_OK && efs_buf_client->data_len > 0 && enc_ins_buf_client->data_len > 0);
+    CU_ASSERT_EQUAL_FATAL(ret, XQC_OK);
+    CU_ASSERT_FATAL(efs_buf_client->data_len > 0);
+    if (fallback_capacity) {
+        CU_ASSERT_EQUAL(enc_ins_buf_client->data_len, 3);
+        CU_ASSERT_EQUAL(efs_buf_client->data[0] == 0, fallback_capacity == 454);
+    }
 
-    /* process duplicate instruction */
+    /* process the pending encoder instructions */
     read = xqc_qpack_process_encoder(qpk_server, enc_ins_buf_client->data, enc_ins_buf_client->data_len);
-    CU_ASSERT(read == enc_ins_buf_client->data_len && dec_ins_buf_server->data_len > 0);
+    CU_ASSERT_EQUAL(read, enc_ins_buf_client->data_len);
+    CU_ASSERT_EQUAL(xqc_qpack_get_dec_insert_count(qpk_server),
+                    fallback_capacity ? 2 : 3);
     xqc_var_buf_clear(enc_ins_buf_client);
 
 
@@ -398,7 +419,9 @@ xqc_qpack_test_duplicate()
     void *req_ctx_1 = xqc_qpack_create_req_ctx(1);
     read = xqc_qpack_dec_headers(qpk_server, req_ctx_1, efs_buf_client->data + efs_buf_client->consumed_len, efs_buf_client->data_len - efs_buf_client->consumed_len, &hdrs_out_draining, XQC_H3_MAX_FIELD_SECTION_SIZE, 1,
                                  &blocked);
-    CU_ASSERT(read == efs_buf_client->data_len && hdrs_out_draining.count == 1);
+    CU_ASSERT_EQUAL(read, efs_buf_client->data_len);
+    CU_ASSERT_FALSE(blocked);
+    CU_ASSERT_EQUAL_FATAL(hdrs_out_draining.count, 1);
     efs_buf_client->consumed_len += read;
     CU_ASSERT(memcmp(header_in[0].name.iov_base, hdrs_out_draining.headers[0].name.iov_base,
                         header_in[0].name.iov_len) == 0);
@@ -1042,7 +1065,9 @@ void
 xqc_qpack_test()
 {
     xqc_qpack_test_basic();
-    xqc_qpack_test_duplicate();
+    xqc_qpack_test_duplicate(0);
+    xqc_qpack_test_duplicate(512);
+    xqc_qpack_test_duplicate(454);
     xqc_qpack_test_robust();
     xqc_test_min_ref();
     xqc_qpack_test_name_only_insert();

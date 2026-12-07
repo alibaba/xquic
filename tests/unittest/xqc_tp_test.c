@@ -872,3 +872,28 @@ xqc_test_max_receive_timestamps_per_ack_large(void)
     CU_ASSERT_EQUAL(params.extended_ack_features, 2);
     CU_ASSERT_EQUAL(params.max_receive_timestamps_per_ack, 256);
 }
+
+/*
+ * draft-smith-quic-receive-ts-01 Section 6: max_receive_timestamps_per_ack
+ * is one variable-length integer. The 256 above followed by one more byte
+ * of the declared length is refused with TRANSPORT_PARAMETER_ERROR instead
+ * of being read as 256 with that byte skipped.
+ */
+void
+xqc_test_max_receive_timestamps_per_ack_trailing_byte(void)
+{
+    uint8_t tp[] = {
+        0x8f, 0xf0, 0xa0, 0x04, 0x01, 0x02, /* extended_ack_features: 2 */
+        0x8f, 0xf0, 0xa0, 0x02, 0x03, 0x41,
+        0x00, /* max_receive_timestamps_per_ack: 256 */
+        0x00  /* a trailing byte within the declared length */
+    };
+    xqc_transport_params_t params;
+    xqc_int_t              ret;
+
+    memset(&params, 0, sizeof(params));
+    ret = xqc_decode_transport_params(&params, XQC_TP_TYPE_ENCRYPTED_EXTENSIONS,
+                                      tp, sizeof(tp));
+
+    CU_ASSERT_EQUAL(ret, -XQC_TLS_MALFORMED_TRANSPORT_PARAM);
+}

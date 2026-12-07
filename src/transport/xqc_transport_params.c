@@ -928,9 +928,10 @@ static xqc_int_t xqc_decode_max_receive_timestamps_per_ack(xqc_transport_params_
     /*
      * draft-smith-quic-receive-ts-01 Section 6 puts no upper bound on the
      * timestamps that a peer can ask for: frames carry fewer when the
-     * sender cannot write that many.
+     * sender cannot write that many. The value is one variable-length
+     * integer, so bytes after it in the parameter are malformed.
      */
-    if (nread < 0) {
+    if (nread < 0 || (uint64_t)nread != param_len) {
         return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
     }
     return XQC_OK;

@@ -262,7 +262,9 @@ if(HAVE_CUNIT)
     # allocations made inside it.
     if(CMAKE_SYSTEM_NAME MATCHES "Linux" AND ${SSL_TYPE} MATCHES "boringssl")
         target_compile_definitions(run_tests PRIVATE XQC_TEST_ALLOC_SWEEP)
-        target_link_libraries(run_tests "-Wl,--wrap=xqc_gen_reset_token")
+        target_link_libraries(run_tests
+            "-Wl,--wrap=xqc_gen_reset_token"
+            "-Wl,--wrap=xqc_recv_timestamps_info_create")
     endif()
 
     if(CMAKE_SYSTEM_NAME MATCHES "Linux" AND SSL_TYPE MATCHES "boringssl")

@@ -4,10 +4,8 @@ This document is a navigation aid and boundary description. Detailed behavior
 belongs in module documentation, public headers, tests, and the protocol
 specifications that XQUIC implements.
 
-See the
-[project instructions](PROJECT_INSTRUCTIONS.md) for related project contracts
-and the [development pipeline](../pipelines/dev-pipeline.md) for the execution
-order.
+See the [development gates](../development/README.md) for requirements that
+apply to repository changes.
 
 ## Repository Map
 
@@ -20,7 +18,7 @@ order.
 - `src/http3/`: HTTP/3 connection and stream behavior.
 - `src/http3/frame/`: HTTP/3 frame encoding and parsing.
 - `src/http3/qpack/`: QPACK state, encoding, and decoding.
-- `src/webtransport/`: WebTransport over HTTP/3 draft-16 and draft-07 sessions
+- `src/webtransport/`: WebTransport over HTTP/3 draft-16, draft-07 and draft-02 sessions
   and streams.
 - `src/congestion_control/`: congestion-control implementations.
 - `tests/unittest/`: CUnit regression and unit tests.
@@ -55,6 +53,11 @@ core transport          QUIC Transport, Recovery, QUIC DATAGRAM, Multipath
 network                 UDP/IP
 ```
 
+The [LOC/MSF minimum profile](loc-msf/spec.md) provides optional application
+format codecs in `moq/loc/` and `moq/msf/`. They reuse MoQT KVP/vi64 and cJSON
+without changing Session, Relay, transport, or legacy draft-05 media policy.
+Public `xqc_loc_*`/`xqc_msf_*` APIs do not decode or display media.
+
 These views describe protocol relationships, not compile-time dependency
 direction. The published standards below map only to capabilities represented
 in the repository; they do not imply support for every RFC produced by the
@@ -81,10 +84,10 @@ revision when a dependent protocol targets that exact version.
 
 | Protocol or capability | Governing draft | Primary implementation |
 |------------------------|-----------------|------------------------|
-| Reliable Stream Reset | [Reliable Stream Resets `-09`](https://datatracker.ietf.org/doc/html/draft-ietf-quic-reliable-stream-reset-09) | `src/transport/xqc_stream.*`, frame and recovery paths; see the [capability specification](reliable-stream-reset/spec.md) |
-| WebTransport over HTTP/3 | [WebTransport over HTTP/3 `-16`](https://www.ietf.org/archive/id/draft-ietf-webtrans-http3-16.html), [`-07`](https://www.ietf.org/archive/id/draft-ietf-webtrans-http3-07.html) | `src/webtransport/`; see the [capability specification](webtransport/spec.md) |
-| Multipath QUIC | [Managing multiple paths for a QUIC connection](https://datatracker.ietf.org/doc/draft-ietf-quic-multipath/) | `src/transport/xqc_multipath.*`, `src/transport/scheduler/`, and `src/transport/reinjection_control/` |
-| MoQT | [Media over QUIC Transport](https://datatracker.ietf.org/doc/draft-ietf-moq-transport/) | Optional `moq/` and `include/moq/`, enabled with `XQC_ENABLE_MOQ` |
+| Reliable Stream Reset | [Implemented draft and applicable sections](transport/reliable-stream-reset.md#scope-and-authority) | `src/transport/xqc_stream.*`, frame and recovery paths |
+| WebTransport over HTTP/3 | [Native and compatibility draft bindings](webtransport/protocol.md#scope-and-authority) | `src/webtransport/` |
+| Multipath QUIC | [Draft `-10` for the negotiated XQUIC version](https://datatracker.ietf.org/doc/html/draft-ietf-quic-multipath-10) | `src/transport/xqc_multipath.*`, `src/transport/scheduler/`, and `src/transport/reinjection_control/` |
+| MoQ Transport | [Draft-22 endpoint contract](moq/moqt-protocol.md) and [draft-05 media compatibility](moq/legacy-video.md#version-and-media-selection) | Optional `moq/` and `include/moq/`, enabled with `XQC_ENABLE_MOQ` |
 
 ## Dependency Direction
 
@@ -106,14 +109,34 @@ Public headers must not depend on test or demo code. Core QUIC and HTTP/3 code
 must not depend on the optional MoQ module. Backend-specific TLS behavior stays
 behind the TLS integration layer.
 
+The optional MoQT endpoint module uses `moq/moqt/`,
+`include/moq/xqc_moqt.h`, and `xqc_moqt_*` symbols. Its
+[protocol specification](moq/moqt-protocol.md) defines the
+draft-22 contract and remaining capability gaps. Session owns transport
+state; Request is embedded in its request stream. Track/Group/Subgroup share
+bounded content summaries. Object is an incrementally borrowed view.
+Subscription and Fetch delivery can outlive their request streams. Common
+containers, buffers, and allocation are reused. The MoQT codec owns draft-22
+vi64. Legacy `moq/moq_transport/` retains its draft-05 behavior. The separate
+`moq/moqt_relay/` module consumes public endpoint APIs and shared MoQT codecs,
+owning cross-session routes and delivery mappings without accessing private
+Session state. Its public API is `include/moq/xqc_moqt_relay.h`. See the
+[Relay specification](moq/moqt-relay.md).
+
+Optional MoQT-over-WebTransport binds to an established WT session through a
+protocol-independent private WT callback binding. Stream/datagram operations
+reuse the existing WT framing and reset mapping; shared MoQT protocol state
+does not duplicate them. WT and HTTP/3 retain connection-level context and
+have no dependency on MoQT types. Native QUIC retains its separate ALPN path.
+
 QUIC transport owns Reliable Stream Reset negotiation, state, and recovery.
 Applications consume this capability through the public stream API.
 TLS integration binds only its reset flag through the backend's native context
 or ticket callbacks; see the
-[ticket contract](reliable-stream-reset/spec.md#0-rtt-session-tickets).
+[ticket contract](transport/reliable-stream-reset.md#0-rtt-session-tickets).
 
 HTTP/3 owns the generic local SETTINGS registry and receive dispatch described
-in the [SETTINGS registration specification](http3-settings-registration/spec.md).
+in the [SETTINGS registration specification](http3/settings-registration.md).
 A consuming extension owns its setting identifiers, values, and negotiation
 policy. Optional WebTransport (`XQC_ENABLE_WEBTRANSPORT`, default OFF)
 consumes both foundations through an HTTP/3 adapter.

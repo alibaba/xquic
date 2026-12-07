@@ -531,8 +531,10 @@ xqc_encoder_write_insert_ins(xqc_encoder_t *enc, xqc_var_buf_t *ins, xqc_hdr_enc
     case XQC_INSERT_NAME:
         /* insert only name will help to reduce the cost of dtable capacity */
         ret = xqc_ins_write_insert_literal_name(ins, name->iov_base, name->iov_len, NULL, 0);
-        xqc_log_event(enc->log, QPACK_INSTRUCTION_CREATED, XQC_LOG_ENCODER_EVENT,
-                      XQC_INS_TYPE_ENC_INSERT_LITERAL, name->iov_len, name->iov_base, 0, NULL);
+        /* the event reads each length as a size_t, the value as a char * */
+        xqc_log_event(enc->log, QPACK_INSTRUCTION_CREATED,
+                      XQC_LOG_ENCODER_EVENT, XQC_INS_TYPE_ENC_INSERT_LITERAL,
+                      name->iov_len, name->iov_base, (size_t)0, (char *)NULL);
         break;
 
     case XQC_INSERT_NAME_REF_VALUE: {
@@ -569,6 +571,7 @@ xqc_encoder_insert(xqc_encoder_t *enc, xqc_hdr_enc_rule_t *info, xqc_var_buf_t *
 {
     uint64_t idx = XQC_INVALID_INDEX;
     uint64_t base_idx = xqc_dtable_get_insert_cnt(enc->dtable);
+    size_t ins_len = ins->data_len;
     xqc_int_t ret = XQC_OK;
 
     switch (info->insertion) {
@@ -597,6 +600,14 @@ xqc_encoder_insert(xqc_encoder_t *enc, xqc_hdr_enc_rule_t *info, xqc_var_buf_t *
     ret = xqc_encoder_write_insert_ins(enc, ins, info, base_idx);
     if (ret != XQC_OK) {
         xqc_log(enc->log, XQC_LOG_ERROR, "|write insertion ins failed|ret:%d|", ret);
+
+        /*
+         * the decoder will not insert the entry: take it back, with any part
+         * of its instruction, so that both tables keep the same absolute
+         * indices (RFC 9204 3.2.4)
+         */
+        ins->data_len = ins_len;
+        xqc_dtable_pop_back(enc->dtable);
         return ret;
     }
 
@@ -649,6 +660,9 @@ xqc_encoder_try_duplicate(xqc_encoder_t *enc, xqc_hdr_enc_rule_t *info, xqc_var_
         ret = xqc_ins_write_dup(ins, xqc_abs2brel(base_index, info->index));
         if (ret != XQC_OK) {
             xqc_log(enc->log, XQC_LOG_ERROR, "|write duplicate instruction error|ret:%d|", ret);
+
+            /* the decoder will not insert the copy: take it back */
+            xqc_dtable_pop_back(enc->dtable);
             return ret;
         }
         xqc_log_event(enc->log, QPACK_INSTRUCTION_CREATED, XQC_LOG_ENCODER_EVENT,
@@ -719,10 +733,18 @@ xqc_encoder_prepare(xqc_encoder_t *enc, xqc_http_headers_t *hdrs, xqc_field_sect
             if (limited == XQC_FALSE && info->ref != XQC_NV_REF_NONE
                 && info->ref_table == XQC_DTABLE_FLAG)
             {
-                /* check and do duplicate, if it fails, send as lookup result */
                 ret = xqc_encoder_try_duplicate(enc, info, ins);
                 if (ret != XQC_OK) {
                     xqc_log(enc->log, XQC_LOG_DEBUG, "|try duplicate failed|");
+                    /* Making room for the copy can evict its source. */
+                    size_t entry_size;
+                    if (xqc_dtable_get_entry_size(enc->dtable, info->index,
+                                                  &entry_size)
+                        != XQC_OK)
+                    {
+                        info->ref = XQC_NV_REF_NONE;
+                        info->index = XQC_INVALID_INDEX;
+                    }
                 }
             }
         }
@@ -798,7 +820,8 @@ xqc_encoder_write_efs(xqc_encoder_t *enc, xqc_field_section_t *fs, xqc_var_buf_t
         xqc_log(enc->log, XQC_LOG_ERROR, "|write field section prefix error|ret:%d|", ret);
         return ret;
     }
-    xqc_log(enc->log, XQC_LOG_DEBUG, "|write field section prefix|ricnt:%d|base:%d|",
+    xqc_log(enc->log, XQC_LOG_DEBUG,
+            "|write field section prefix|ricnt:%ui|base:%ui|",
             fs->rqrd_insert_cnt, fs->base);
     xqc_log_event(enc->log, QPACK_HEADERS_ENCODED, XQC_LOG_BLOCK_PREFIX,
                   fs->rqrd_insert_cnt, fs->base);
@@ -839,7 +862,8 @@ xqc_encoder_write_efs(xqc_encoder_t *enc, xqc_field_section_t *fs, xqc_var_buf_t
                 ret = xqc_rep_write_literal_with_pb_name_ref(buf, info->never, idx,
                                                              info->hdr->value.iov_len,
                                                              info->hdr->value.iov_base);
-                xqc_log(enc->log, XQC_LOG_DEBUG, "|write literal_with_pb_name_ref|index:%d|", idx);
+                xqc_log(enc->log, XQC_LOG_DEBUG,
+                        "|write literal_with_pb_name_ref|index:%ui|", idx);
                 xqc_log_event(enc->log, QPACK_HEADERS_ENCODED, XQC_LOG_HEADER_BLOCK,
                               XQC_REP_TYPE_POST_BASE_NAME_REFERENCE, info, idx);
 
@@ -847,7 +871,8 @@ xqc_encoder_write_efs(xqc_encoder_t *enc, xqc_field_section_t *fs, xqc_var_buf_t
                 ret = xqc_rep_write_literal_with_name_ref(buf, info->never, info->ref_table, idx,
                                                           info->hdr->value.iov_len,
                                                           info->hdr->value.iov_base);
-                xqc_log(enc->log, XQC_LOG_DEBUG, "|write literal_with_name_ref|index:%d|", idx);
+                xqc_log(enc->log, XQC_LOG_DEBUG,
+                        "|write literal_with_name_ref|index:%ui|", idx);
                 xqc_log_event(enc->log, QPACK_HEADERS_ENCODED, XQC_LOG_HEADER_BLOCK,
                               XQC_REP_TYPE_NAME_REFERENCE, info, idx);
             }
@@ -855,13 +880,15 @@ xqc_encoder_write_efs(xqc_encoder_t *enc, xqc_field_section_t *fs, xqc_var_buf_t
         } else {
             if (pb == XQC_TRUE) {
                 ret = xqc_rep_write_indexed_pb(buf, idx);
-                xqc_log(enc->log, XQC_LOG_DEBUG, "|write indexed_pb|index:%d|", idx);
+                xqc_log(enc->log, XQC_LOG_DEBUG, "|write indexed_pb|index:%ui|",
+                        idx);
                 xqc_log_event(enc->log, QPACK_HEADERS_ENCODED, XQC_LOG_HEADER_BLOCK,
                               XQC_REP_TYPE_POST_BASE_INDEXED, info, idx);
 
             } else {
                 ret = xqc_rep_write_indexed(buf, info->ref_table, idx);
-                xqc_log(enc->log, XQC_LOG_DEBUG, "|write indexed|index:%d|", idx);
+                xqc_log(enc->log, XQC_LOG_DEBUG, "|write indexed|index:%ui|",
+                        idx);
                 xqc_log_event(enc->log, QPACK_HEADERS_ENCODED, XQC_LOG_HEADER_BLOCK,
                               XQC_REP_TYPE_INDEXED, info, idx);
             }
@@ -956,7 +983,8 @@ fail:
 xqc_int_t
 xqc_encoder_section_ack(xqc_encoder_t *enc, uint64_t stream_id)
 {
-    xqc_log(enc->log, XQC_LOG_DEBUG, "|on section ack|stream_id:%d|", stream_id);
+    xqc_log(enc->log, XQC_LOG_DEBUG, "|on section ack|stream_id:%ui|",
+            stream_id);
 
     xqc_list_head_t *pos, *next;
     xqc_encoder_unack_section_t *section;
@@ -1018,7 +1046,8 @@ xqc_encoder_section_ack(xqc_encoder_t *enc, uint64_t stream_id)
 xqc_int_t
 xqc_encoder_cancel_stream(xqc_encoder_t *enc, uint64_t stream_id)
 {
-    xqc_log(enc->log, XQC_LOG_DEBUG, "|on stream cancel|stream_id:%d|", stream_id);
+    xqc_log(enc->log, XQC_LOG_DEBUG, "|on stream cancel|stream_id:%ui|",
+            stream_id);
 
     xqc_list_head_t *pos, *next;
     enc->min_unack_index = XQC_INVALID_INDEX;
@@ -1076,7 +1105,8 @@ xqc_encoder_cancel_stream(xqc_encoder_t *enc, uint64_t stream_id)
 xqc_int_t
 xqc_encoder_increase_known_rcvd_count(xqc_encoder_t *enc, uint64_t increment)
 {
-    xqc_log(enc->log, XQC_LOG_DEBUG, "|on insert count increment|increment:%d|", increment);
+    xqc_log(enc->log, XQC_LOG_DEBUG,
+            "|on insert count increment|increment:%ui|", increment);
 
     if (increment == 0) {
         xqc_log(enc->log, XQC_LOG_ERROR, "|increment equal 0||");
@@ -1114,7 +1144,8 @@ xqc_encoder_set_dtable_cap(xqc_encoder_t *enc, size_t cap)
         xqc_encoder_update_insert_len_limit(enc);
 
     } else {
-        xqc_log(enc->log, XQC_LOG_ERROR, "|set dtable cap error|ret:%d|cap:%ui|", ret, cap);
+        xqc_log(enc->log, XQC_LOG_ERROR,
+                "|set dtable cap error|ret:%d|cap:%uz|", ret, cap);
     }
 
     return ret;

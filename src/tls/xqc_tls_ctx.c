@@ -65,6 +65,13 @@ xqc_create_client_ssl_ctx(xqc_tls_ctx_t *ctx)
     /* set the lifetime of session */
     xqc_ssl_ctx_set_timeout(ssl_ctx, ctx->cfg.session_timeout);
 
+    /* Use the backend's default trust anchors (RFC 9001, Section 4.4). */
+    if (SSL_CTX_set_default_verify_paths(ssl_ctx) != XQC_SSL_SUCCESS) {
+        xqc_log(ctx->log, XQC_LOG_ERROR, "|load default CA paths failed|%s",
+                ERR_error_string(ERR_get_error(), NULL));
+        goto fail;
+    }
+
     ctx->ssl_ctx = ssl_ctx;
     return XQC_OK;
 
@@ -454,7 +461,8 @@ xqc_tls_ctx_register_alpn(xqc_tls_ctx_t *ctx, const char *alpn, size_t alpn_len)
         return -XQC_EPARAM;
     }
 
-    if (alpn_len + 1 > ctx->alpn_list_sz - ctx->alpn_list_len) {
+    /* Reserve the NUL terminator as well as the length-prefixed name. */
+    if (alpn_len + 1 >= ctx->alpn_list_sz - ctx->alpn_list_len) {
         /* realloc buffer */
         size_t new_alpn_list_sz = 2 * (ctx->alpn_list_sz + alpn_len) + 1;
         char *alpn_list_new = xqc_malloc(new_alpn_list_sz);
@@ -464,8 +472,10 @@ xqc_tls_ctx_register_alpn(xqc_tls_ctx_t *ctx, const char *alpn, size_t alpn_len)
         }
         ctx->alpn_list_sz = new_alpn_list_sz;
 
-        /* copy alpn_list */
-        xqc_memcpy(alpn_list_new, ctx->alpn_list, ctx->alpn_list_len);
+        /* copy alpn_list, which is NULL before the first registration */
+        if (ctx->alpn_list_len > 0) {
+            xqc_memcpy(alpn_list_new, ctx->alpn_list, ctx->alpn_list_len);
+        }
         alpn_list_new[ctx->alpn_list_len] = '\0';
 
         /* replace */

@@ -207,6 +207,7 @@ xqc_test_ack_with_timestamp_partial_writing()
     xqc_recv_timestamps_info_destroy(recv_timestamp_info);
     xqc_free(packet_in);
     xqc_free(path->path_pn_ctl);
+    xqc_free(path->path_send_ctl);
     xqc_free(path);
 }
 

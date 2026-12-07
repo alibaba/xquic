@@ -48,6 +48,8 @@
 #define XQC_TEST_CASE_RELIABLE_RESET_DIRECTION_ERROR 744
 #define XQC_TEST_CASE_RELIABLE_RESET_ZERO_FIN 745
 #define XQC_TEST_CASE_RELIABLE_RESET_ZERO_CLOSE 746
+#define XQC_TEST_CASE_PATH_RESPONSE_COALESCED 747
+#define XQC_TEST_CASE_PATH_RESPONSE_BUDGET_DROP 748
 #define XQC_TEST_CASE_KEY_UPDATE_STALE_DEADLINE 905
 #define XQC_TEST_CASE_RESET_0RTT_DOWNGRADE 909
 #define XQC_TEST_CASE_RESET_0RTT_UPGRADE 910
@@ -1270,6 +1272,13 @@ xqc_server_h3_conn_close_notify(xqc_h3_conn_t *h3_conn, const xqc_cid_t *cid, vo
                || g_test_case == XQC_TEST_CASE_H3_H2_RESERVED_CONTROL_FRAME)
     {
         printf("[h3-control-frame-test]|case:%d|conn_err:%d|\n",
+               g_test_case, stats.conn_err);
+        fflush(stdout);
+
+    } else if (g_test_case == XQC_TEST_CASE_PATH_RESPONSE_COALESCED
+               || g_test_case == XQC_TEST_CASE_PATH_RESPONSE_BUDGET_DROP)
+    {
+        printf("[path-response-flood]|server_conn_close|case:%d|conn_err:%d|\n",
                g_test_case, stats.conn_err);
         fflush(stdout);
     }
@@ -3238,6 +3247,15 @@ int main(int argc, char *argv[]) {
         conn_settings.receive_timestamps_exponent = 0;
     }
 
+    /*
+     * Shrink the per-connection send queue budget so a PATH_CHALLENGE flood
+     * exhausts it within one burst, which is what makes the drop path in
+     * xqc_write_path_response_frame_to_packet observable.
+     */
+    if (g_test_case == XQC_TEST_CASE_PATH_RESPONSE_BUDGET_DROP) {
+        conn_settings.sndq_packets_used_max = 64;
+    }
+
     /* Set larger blocked buffer limits for QPACK to avoid triggering limits in tests */
     conn_settings.max_blocked_buf_per_stream = 10 * 1024 * 1024;  /* 10 MB per stream */
     conn_settings.max_blocked_buf_per_conn = 50 * 1024 * 1024;    /* 50 MB per connection */
@@ -3250,7 +3268,7 @@ int main(int argc, char *argv[]) {
 
     if (g_test_case == 452) {
         conn_settings.extended_ack_features = 2;
-        /* negotiation fail test, because max_receive_timestamps_per_ack > 63 */
+        /* clamp test: max_receive_timestamps_per_ack > 63 is clamped to 63 */
         conn_settings.max_receive_timestamps_per_ack = 64;
         conn_settings.receive_timestamps_exponent = 0;
     }
@@ -3346,6 +3364,15 @@ int main(int argc, char *argv[]) {
         return -1;
     }
 
+    /*
+     * XQ-02 case 727: budget below the cumulative 3x2000 sparse frames but
+     * above two fully in-flight rounds, delivered via
+     * xqc_server_set_conn_settings; the connection survives only if
+     * RESET_STREAM returns the per-stream budget
+     */
+    if (g_test_case == 727) {
+        conn_settings.max_buffered_stream_frames = 5000;
+    }
     g_conn_settings = conn_settings;
     xqc_server_set_conn_settings(ctx.engine, &conn_settings);
 

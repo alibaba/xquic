@@ -21,6 +21,29 @@
 #define XQC_PACKET_OUT_EXT_SPACE (XQC_TLS_AEAD_OVERHEAD_MAX_LEN + XQC_ACK_SPACE)
 #define XQC_PACKET_OUT_BUF_CAP   (XQC_MAX_PACKET_OUT_SIZE + XQC_PACKET_OUT_EXT_SPACE)
 
+/*
+ * RFC 9000 Section 8.2.2 expands every datagram carrying a PATH_RESPONSE to
+ * at least the smallest allowed maximum datagram size. This is the payload
+ * size that expansion targets, i.e. the same value xqc_gen_padding_frame()
+ * pads a path validation packet to. Coalesced PATH_RESPONSE frames are capped
+ * here so a coalesced datagram is exactly as large on the wire as a single
+ * response one, and a path validated only for 1200 bytes is never probed with
+ * a larger datagram.
+ */
+#define XQC_PATH_RESPONSE_COALESCE_LIMIT                                       \
+    (XQC_PACKET_INITIAL_MIN_LENGTH - XQC_TLS_AEAD_OVERHEAD_MAX_LEN)
+
+/*
+ * Upper bound on the reverse scan for a reusable PATH_RESPONSE packet,
+ * counted in queue entries examined whether or not they match. The send
+ * queue budget bounds the number of queued packets, but under a mixed flood
+ * the queue can fill with non-matching packets, which would make every
+ * PATH_CHALLENGE walk the whole budgeted queue. Past the limit the response
+ * takes the ordinary new-packet/drop path, so endpoint-visible behavior is
+ * unchanged; only the per-challenge worst-case scan cost is bounded.
+ */
+#define XQC_PATH_RESPONSE_REUSE_SCAN_LIMIT 16
+
 #define XQC_MAX_STREAM_FRAME_IN_PO  3
 
 typedef enum {

@@ -5,6 +5,7 @@
 #include <CUnit/CUnit.h>
 #include <xquic/xquic.h>
 #include <xquic/xqc_http3.h>
+#include "src/common/xqc_time.h"
 #include "src/http3/frame/xqc_h3_frame.h"
 #include "src/http3/xqc_h3_conn.h"
 #include "src/http3/xqc_h3_stream.h"
@@ -12,7 +13,6 @@
 
 #include "xqc_alloc_wrap.h"
 #include "xqc_common_test.h"
-#include "xqc_test_clock.h"
 
 
 ssize_t
@@ -125,7 +125,7 @@ xqc_test_h3_ext_bytestream_queue_msg(xqc_h3_ext_bytestream_t *bs,
         CU_ASSERT(xqc_h3_ext_bytestream_save_data_to_buf(buf,
             (const uint8_t *)segs[i], strlen(segs[i])) == XQC_OK);
     }
-    buf->end_time = xqc_test_clock_now();
+    buf->end_time = xqc_monotonic_timestamp();
 }
 
 /*
@@ -206,8 +206,6 @@ xqc_test_h3_ext_bytestream_read_frees_message(void)
 {
     int fail;
 
-    xqc_test_clock_start();
-
     /* the first run makes the allocations made once per process */
     xqc_test_h3_ext_bytestream_read_run(0);
 
@@ -222,6 +220,4 @@ xqc_test_h3_ext_bytestream_read_frees_message(void)
         CU_ASSERT(xqc_test_alloc_live == 0);
 #endif
     }
-
-    xqc_test_clock_stop();
 }

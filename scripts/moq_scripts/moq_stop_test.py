@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Stop the legacy MoQ demo servers with SIGINT and SIGTERM.
+"""Stop the legacy MoQ demo servers with SIGINT and SIGTERM."""
 
-In idle mode the server is waiting for datagrams when the signal arrives. In
-busy mode flood processes keep its receive queue full before and after the
-signal, so a read callback that drains the queue until it is empty never
-returns to the event loop that dispatches the signal. Each stop must end the
-server with status 0 within EXIT_TIMEOUT seconds and destroy its engine once.
-"""
+# In idle mode the server is waiting for datagrams when the signal arrives. In
+# busy mode flood processes keep its receive queue full before and after the
+# signal, so a read callback that drains the queue until it is empty never
+# returns to the event loop that dispatches the signal. Each stop must end the
+# server with status 0 within EXIT_TIMEOUT seconds and destroy its engine once.
 
 import multiprocessing
 import os
@@ -14,7 +13,8 @@ from pathlib import Path
 import shutil
 import signal
 import socket
-import subprocess
+# Runs the demo servers of the build under test, without a shell.
+import subprocess  # nosec B404
 import sys
 import time
 
@@ -30,12 +30,10 @@ ENGINE_DESTROYED = b"|xqc_engine_destroy|begin|"
 
 
 def undersized_initial():
-    """Return a QUIC version 1 Initial packet in a 64-byte datagram.
-
-    RFC 9000 section 14.1: a server MUST discard an Initial packet carried in
-    a datagram smaller than 1200 bytes. The server drops it before creating
-    connection state, and its packet processing succeeds.
-    """
+    """Return a QUIC version 1 Initial packet in a 64-byte datagram."""
+    # RFC 9000 section 14.1: a server MUST discard an Initial packet carried
+    # in a datagram smaller than 1200 bytes. The server drops it before
+    # creating connection state, and its packet processing succeeds.
     dcid = os.urandom(8)
     header = b"\xc0\x00\x00\x00\x01" + bytes([len(dcid)]) + dcid + b"\x00"
     return header.ljust(64, b"\x00")
@@ -52,10 +50,8 @@ def listen_port():
 
 
 def udp_drops(port):
-    """Return the datagrams dropped at the full queue of the port's socket.
-
-    Return None where the kernel has no /proc/net/udp table.
-    """
+    """Return the datagrams dropped at the full queue of the port's socket."""
+    # None where the kernel has no /proc/net/udp table
     try:
         rows = Path("/proc/net/udp").read_text().splitlines()[1:]
     except FileNotFoundError:
@@ -79,11 +75,9 @@ def flood(port, datagram):
 
 
 def wait_until_serving(server, port, slog):
-    """Probe until the server logs a probe datagram.
-
-    The read event runs only inside the event loop, which starts after
-    stop() is registered for SIGINT and SIGTERM.
-    """
+    """Probe until the server logs a probe datagram."""
+    # The read event runs only inside the event loop, which starts after
+    # stop() is registered for SIGINT and SIGTERM.
     probe = undersized_initial()
     deadline = time.monotonic() + READY_TIMEOUT
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -121,7 +115,7 @@ def stop(build, binary, signum, busy):
     note = ""
     floods = []
     with (work / "server.stdout").open("w") as stdout:
-        server = subprocess.Popen(
+        server = subprocess.Popen(  # nosec B603
             [build / "moq/demo" / binary, "-p", str(port), "-l", "d"],
             cwd=work, stdout=stdout, stderr=subprocess.STDOUT)
     try:

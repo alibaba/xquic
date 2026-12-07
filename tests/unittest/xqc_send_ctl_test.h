@@ -109,4 +109,14 @@ void xqc_test_pto_backoff_capped_after_30_ptos(void);
 void xqc_test_send_ctl_small_clock_marks_at_loss_delay(void);
 void xqc_test_send_ctl_small_clock_defers_before_loss_delay(void);
 
+/*
+ * A clock that goes backwards (gettimeofday() stepped back) gives no RTT
+ * sample, no persistent congestion and an ACK Delay of 0.
+ */
+void xqc_test_send_ctl_rtt_sample(void);
+void xqc_test_send_ctl_rtt_clock_backwards(void);
+void xqc_test_send_ctl_persistent_congestion_clock_backwards(void);
+void xqc_test_ack_delay(void);
+void xqc_test_ack_delay_clock_backwards(void);
+
 #endif

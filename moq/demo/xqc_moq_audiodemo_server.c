@@ -595,8 +595,21 @@ int main(int argc, char *argv[])
     /* SIGINT and SIGTERM leave the event loop through stop() */
     struct event *ev_sigint = evsignal_new(eb, SIGINT, stop, NULL);
     struct event *ev_sigterm = evsignal_new(eb, SIGTERM, stop, NULL);
-    event_add(ev_sigint, NULL);
-    event_add(ev_sigterm, NULL);
+    if (ev_sigint == NULL || ev_sigterm == NULL
+        || event_add(ev_sigint, NULL) != 0 || event_add(ev_sigterm, NULL) != 0)
+    {
+        printf("error add SIGINT and SIGTERM events\n");
+        if (ev_sigint != NULL) {
+            event_free(ev_sigint);
+        }
+
+        if (ev_sigterm != NULL) {
+            event_free(ev_sigterm);
+        }
+
+        xqc_engine_destroy(ctx.engine);
+        return -1;
+    }
 
     event_base_dispatch(eb);
 

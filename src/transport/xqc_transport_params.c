@@ -1352,17 +1352,6 @@ xqc_read_transport_params(char *tp_data, size_t tp_data_len, xqc_transport_param
             ret = xqc_remembered_tp_parse_decimal(p, line_end - p,
                 &params->initial_max_data);
 
-        } else if (line_len >= xqc_lengthof("max_ack_delay=")
-                   && strncmp(p, "max_ack_delay=",
-                              xqc_lengthof("max_ack_delay=")) == 0)
-        {
-            p += xqc_lengthof("max_ack_delay=");
-            ret = xqc_remembered_tp_parse_decimal(p, line_end - p,
-                &params->max_ack_delay);
-            if (ret == XQC_OK && params->max_ack_delay >= XQC_MAX_ACK_DELAY) {
-                return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
-            }
-
         } else if (line_len >= xqc_lengthof("max_datagram_frame_size=")
                    && strncmp(p, "max_datagram_frame_size=",
                               xqc_lengthof("max_datagram_frame_size=")) == 0)

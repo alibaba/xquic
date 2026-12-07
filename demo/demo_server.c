@@ -48,7 +48,12 @@
 
 #define XQC_PACKET_TMP_BUF_LEN 1500
 #define MAX_BUF_SIZE (100*1024*1024)
-
+/*
+ * the most datagrams that one readable event processes: the event loop acts
+ * on a SIGTERM and runs its other events between two batches, and the
+ * persistent read event reads the rest of a busy queue
+ */
+#define XQC_DEMO_SVR_RECV_BATCH 256
 
 /**
  * ============================================================================
@@ -1103,6 +1108,7 @@ xqc_demo_svr_socket_read_handler(xqc_demo_svr_ctx_t *ctx, int fd)
     socklen_t peer_addrlen = sizeof(peer_addr);
     ssize_t recv_size = 0;
     unsigned char packet_buf[XQC_PACKET_TMP_BUF_LEN];
+    int                 recv_cnt = 0;
 
     ctx->current_fd = fd;
 
@@ -1128,7 +1134,7 @@ xqc_demo_svr_socket_read_handler(xqc_demo_svr_ctx_t *ctx, int fd)
             printf("server_read_handler: packet process err, ret: %d\n", ret);
             return;
         }
-    } while (recv_size > 0);
+    } while (recv_size > 0 && ++recv_cnt < XQC_DEMO_SVR_RECV_BATCH);
 
 finish_recv:
     // printf("recvfrom size:%zu\n", recv_sum);

@@ -10,6 +10,10 @@ case_test_case "demo_client_host_resolved" --id 1720 \
     --run demo_client_host_resolved --timeout 30
 case_test_case "demo_client_host_unresolved" --id 1721 \
     --run demo_client_host_unresolved --timeout 30
+case_test_case "demo_server_stop_idle" --id native \
+    --run demo_server_stop_idle --timeout 20
+case_test_case "demo_server_stop_busy" --id native \
+    --run demo_server_stop_busy --timeout 20
 
 h3_request_delayed_fin()
 {
@@ -89,6 +93,22 @@ demo_client_host_unresolved()
     [[ "${status}" -eq 1 ]] || return 1
     grep -q 'get addr info from hostname' stdlog || return 1
     [[ ! -e demo-resolve-dl/f1 ]]
+}
+
+# SIGTERM stops a demo_server that waits for datagrams: it exits with status
+# 0 and destroys its engine once.
+demo_server_stop_idle()
+{
+    python3 "${ROOT_DIR}/tests/case_test/demo/demo_server_stop.py" \
+        "$(case_test_build_dir "${ROOT_DIR}")" idle
+}
+
+# SIGTERM also stops a demo_server whose receive queue a datagram flood keeps
+# full, within 5 s and with the same exit.
+demo_server_stop_busy()
+{
+    python3 "${ROOT_DIR}/tests/case_test/demo/demo_server_stop.py" \
+        "$(case_test_build_dir "${ROOT_DIR}")" busy
 }
 
 # 1706: demo_client downloads over IPv6. Datagrams arrive in bursts, and

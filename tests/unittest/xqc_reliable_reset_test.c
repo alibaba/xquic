@@ -247,12 +247,11 @@ xqc_test_reliable_reset_transport_params(void)
     char *cached = xqc_malloc((size_t)n);
     CU_ASSERT_FATAL(cached != NULL);
     xqc_memcpy(cached, stored, (size_t)n);
-    CU_ASSERT(xqc_read_transport_params(cached, (size_t)n, &decoded)
-        == XQC_OK);
+    CU_ASSERT(xqc_read_transport_params(cached, (size_t)n, &decoded) == XQC_OK);
     xqc_free(cached);
     CU_ASSERT(decoded.reset_stream_at == XQC_TRUE);
     CU_ASSERT(decoded.max_datagram_frame_size
-        == params.max_datagram_frame_size);
+              == params.max_datagram_frame_size);
     xqc_connection_t *conn = xqc_reset_test_conn();
     CU_ASSERT_FATAL(conn != NULL);
     CU_ASSERT(xqc_conn_set_early_remote_transport_params(conn, &decoded)
@@ -275,7 +274,7 @@ xqc_test_reliable_reset_transport_params(void)
     CU_ASSERT_FATAL(reset_value != NULL);
     reset_value[xqc_lengthof("reset_stream_at=")] = '2';
     CU_ASSERT(xqc_read_transport_params(stored, n + appended, &decoded)
-        == -XQC_TLS_MALFORMED_TRANSPORT_PARAM);
+              == -XQC_TLS_MALFORMED_TRANSPORT_PARAM);
 
     const char *valid_reset = "reset_stream_at=0001\n";
     strcpy(stored + n, valid_reset);
@@ -308,10 +307,10 @@ xqc_test_reliable_reset_transport_params(void)
                            "initial_max_streams_bidi=1152921504606846976\n"
                            "active_connection_id_limit=2\n"
                            "initial_max_data=4611686018427387903";
-    char bounded[sizeof(records) - 1];
+    char       bounded[sizeof(records) - 1];
     xqc_memcpy(bounded, records, sizeof(bounded));
     CU_ASSERT(xqc_read_transport_params(bounded, sizeof(bounded), &decoded)
-        == XQC_OK);
+              == XQC_OK);
     CU_ASSERT(decoded.initial_max_stream_data_uni == 25);
     CU_ASSERT(decoded.max_ack_delay == XQC_DEFAULT_MAX_ACK_DELAY);
     CU_ASSERT(decoded.initial_max_streams_uni == XQC_MAX_STREAMS);
@@ -321,49 +320,51 @@ xqc_test_reliable_reset_transport_params(void)
 
     char short_key[] = {'m', 'a', 'x', '_'};
     CU_ASSERT(xqc_read_transport_params(short_key, sizeof(short_key), &decoded)
-        == -XQC_TLS_MALFORMED_TRANSPORT_PARAM);
+              == -XQC_TLS_MALFORMED_TRANSPORT_PARAM);
 
     char terminated[] = "reset_stream_at=1";
-    CU_ASSERT(xqc_read_transport_params(terminated, sizeof(terminated),
-        &decoded) == XQC_OK);
+    CU_ASSERT(
+        xqc_read_transport_params(terminated, sizeof(terminated), &decoded)
+        == XQC_OK);
     CU_ASSERT(decoded.reset_stream_at == XQC_TRUE);
     CU_ASSERT(xqc_read_transport_params(NULL, 0, &decoded) == XQC_OK);
     CU_ASSERT(decoded.reset_stream_at == XQC_FALSE);
     CU_ASSERT(xqc_read_transport_params(NULL, 1, &decoded)
-        == -XQC_TLS_MALFORMED_TRANSPORT_PARAM);
+              == -XQC_TLS_MALFORMED_TRANSPORT_PARAM);
 
     char embedded_nul[] = "initial_max_streams_uni=25\0x\ninitial_max_data=1";
-    CU_ASSERT(xqc_read_transport_params(embedded_nul,
-        sizeof(embedded_nul) - 1, &decoded)
-        == -XQC_TLS_MALFORMED_TRANSPORT_PARAM);
+    CU_ASSERT(xqc_read_transport_params(embedded_nul, sizeof(embedded_nul) - 1,
+                                        &decoded)
+              == -XQC_TLS_MALFORMED_TRANSPORT_PARAM);
 
     char invalid_decimal[][48] = {
-        "initial_max_streams_uni=25x\ninitial_max_data=100", "initial_max_data=",
+        "initial_max_streams_uni=25x\ninitial_max_data=100",
+        "initial_max_data=",
         "initial_max_data=4611686018427387904",
         "initial_max_streams_uni=25x",
         "initial_max_streams_uni=1152921504606846977",
         "initial_max_streams_bidi=1152921504606846977",
         "active_connection_id_limit=1",
     };
-    for (size_t i = 0;
-         i < sizeof(invalid_decimal) / sizeof(invalid_decimal[0]); i++)
+    for (size_t i = 0; i < sizeof(invalid_decimal) / sizeof(invalid_decimal[0]);
+         i++)
     {
-        CU_ASSERT(xqc_read_transport_params(invalid_decimal[i],
-            strlen(invalid_decimal[i]), &decoded)
-            == -XQC_TLS_MALFORMED_TRANSPORT_PARAM);
+        CU_ASSERT(xqc_read_transport_params(
+                      invalid_decimal[i], strlen(invalid_decimal[i]), &decoded)
+                  == -XQC_TLS_MALFORMED_TRANSPORT_PARAM);
     }
 
     xqc_engine_t *engine = test_create_engine();
     CU_ASSERT_PTR_NOT_NULL_FATAL(engine);
-    xqc_conn_settings_t settings = { .proto_version = XQC_VERSION_V1 };
-    char cached_streams[] = "initial_max_streams_bidi=1\n"
-                            "initial_max_streams_uni=25x";
+    xqc_conn_settings_t   settings = {.proto_version = XQC_VERSION_V1};
+    char                  cached_streams[] = "initial_max_streams_bidi=1\n"
+                                             "initial_max_streams_uni=25x";
     xqc_conn_ssl_config_t ssl = {
         .transport_parameter_data = cached_streams,
         .transport_parameter_data_len = sizeof(cached_streams) - 1,
     };
-    const xqc_cid_t *cid = xqc_connect(engine, &settings, NULL, 0, "", 0,
-                                       &ssl, NULL, 0, "transport", NULL);
+    const xqc_cid_t *cid = xqc_connect(engine, &settings, NULL, 0, "", 0, &ssl,
+                                       NULL, 0, "transport", NULL);
     CU_ASSERT_PTR_NOT_NULL_FATAL(cid);
     conn = xqc_engine_get_conn_by_scid(engine, cid);
     CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
@@ -372,8 +373,8 @@ xqc_test_reliable_reset_transport_params(void)
 
     /* Exclude the trailing 'x' to supply a valid cache without a ticket. */
     ssl.transport_parameter_data_len--;
-    cid = xqc_connect(engine, &settings, NULL, 0, "", 0,
-                      &ssl, NULL, 0, "transport", NULL);
+    cid = xqc_connect(engine, &settings, NULL, 0, "", 0, &ssl, NULL, 0,
+                      "transport", NULL);
     CU_ASSERT_PTR_NOT_NULL_FATAL(cid);
     conn = xqc_engine_get_conn_by_scid(engine, cid);
     CU_ASSERT_PTR_NOT_NULL_FATAL(conn);

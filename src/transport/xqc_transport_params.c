@@ -1403,12 +1403,6 @@ xqc_read_transport_params(char *tp_data, size_t tp_data_len, xqc_transport_param
             if (ret == XQC_OK && params->active_connection_id_limit < 2) {
                 return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
             }
-
-        } else {
-            const char *equals = memchr(p, '=', line_len);
-            if (equals == NULL || equals == p || memchr(p, '\0', line_len)) {
-                return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
-            }
         }
 
         if (ret != XQC_OK) {

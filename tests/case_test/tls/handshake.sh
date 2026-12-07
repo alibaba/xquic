@@ -576,7 +576,7 @@ reset_0rtt_check_connection()
 {
     local phase="$1" cached="$2" current="$3" early="$4" reused="$5"
     local ready=1 packets_ok=1
-    [[ "${phase}" = warmup ]] && ready=0
+    [[ "${early}" = 0 ]] && ready=0
 
     if [[ "${ready}" = 1 ]] && ! grep -Eq \
         'xqc_send_ctl_on_packet_sent.*pkt_type:0RTT\|frame:.*STREAM' clog; then
@@ -684,10 +684,45 @@ case_tls_reset_0rtt_enabled()
     case_tls_reset_0rtt_transition 912 1 1 1
 }
 
+case_tls_reset_0rtt_invalid_cached_params()
+{
+    local failed=0
+
+    # Use the existing RESET_STREAM_AT-enabled client and server mode.
+    case_test_stop_server
+    clear_log
+    rm -f test_session xqc_token tp_localhost
+    case_test_start_server ${SERVER_BIN} -l d -e -x 912 > server.log
+    ${CLIENT_BIN} -s 4096 -l d -t 1 -E -x 912 > warmup.log || failed=1
+    reset_0rtt_check_connection warmup 0 1 0 0 || failed=1
+    test -s test_session || failed=1
+
+    case_test_replace_in_file '^reset_stream_at=1$' 'reset_stream_at=2' tp_localhost
+    grep -Fxq 'reset_stream_at=2' tp_localhost || failed=1
+    clear_log
+    ${CLIENT_BIN} -s 4096 -l d -t 1 -E -x 912 > resume.log || failed=1
+    reset_0rtt_check_connection resume 0 1 0 1 || failed=1
+    if grep -aEq 'xqc_send_ctl_on_packet_sent.*pkt_type:0RTT\|' clog \
+        || ! grep -aEq \
+            'xqc_send_ctl_on_packet_sent.*pkt_type:SHORT_HEADER\|frame:.*STREAM' clog; then
+        echo 'expected STREAM in 1-RTT and no 0-RTT packets'
+        failed=1
+    fi
+
+    # Unrecognized records in the refreshed cache must not disable 0-RTT.
+    printf '\nignored line\n' >> tp_localhost
+    clear_log
+    ${CLIENT_BIN} -s 4096 -l d -t 1 -E -x 912 > refreshed.log || failed=1
+    reset_0rtt_check_connection refreshed 1 1 1 1 || failed=1
+    case_test_stop_server
+    return "${failed}"
+}
+
 case_test_case "reset_0RTT_downgrade" --id 909 --run case_tls_reset_0rtt_downgrade
 case_test_case "reset_0RTT_upgrade" --id 910 --run case_tls_reset_0rtt_upgrade
 case_test_case "reset_0RTT_disabled" --id 911 --run case_tls_reset_0rtt_disabled
 case_test_case "reset_0RTT_enabled" --id 912 --run case_tls_reset_0rtt_enabled
+case_test_case "reset_0RTT_invalid_cached_params" --id native --run case_tls_reset_0rtt_invalid_cached_params
 
 case_test_case "cert_verify" --id native --mode self-reporting --run case_tls_handshake_cert_verify
 case_test_case "1RTT" --id native --mode self-reporting --run case_tls_handshake__1RTT

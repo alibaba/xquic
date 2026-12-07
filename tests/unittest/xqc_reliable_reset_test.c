@@ -300,6 +300,8 @@ xqc_test_reliable_reset_transport_params(void)
     }
 
     const char records[] = "initial_max_stream_data_uni=20\n"
+                           "\n"
+                           "ignored line\n"
                            " initial_max_stream_data_uni=25\n"
                            "initial_max_data_extra=invalid\n"
                            "max_ack_delay=16384\n"
@@ -320,7 +322,7 @@ xqc_test_reliable_reset_transport_params(void)
 
     char short_key[] = {'m', 'a', 'x', '_'};
     CU_ASSERT(xqc_read_transport_params(short_key, sizeof(short_key), &decoded)
-              == -XQC_TLS_MALFORMED_TRANSPORT_PARAM);
+              == XQC_OK);
 
     char terminated[] = "reset_stream_at=1";
     CU_ASSERT(

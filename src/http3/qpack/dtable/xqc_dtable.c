@@ -230,6 +230,7 @@ xqc_dtable_enqueue_nv(xqc_dtable_t *dt, xqc_dtable_entry_t *entry,
         ret = xqc_ring_mem_enqueue(dt->rmem, value, vlen, &entry->nv.vidx);
         if (ret != XQC_OK) {
             xqc_log(dt->log, XQC_LOG_ERROR, "|enqueue value error|ret:%d|", ret);
+            xqc_ring_mem_undo(dt->rmem, entry->nv.nidx, nlen);
             return ret;
         }
     }
@@ -238,6 +239,23 @@ xqc_dtable_enqueue_nv(xqc_dtable_t *dt, xqc_dtable_entry_t *entry,
     entry->nv.vlen = vlen;
 
     return XQC_OK;
+}
+
+
+/*
+ * Undo the enqueue of the name and value of the newest entry, value first:
+ * only the newest block in ring memory can be undone.
+ */
+static void
+xqc_dtable_undo_enqueue_nv(xqc_dtable_t *dt, xqc_dtable_entry_t *entry)
+{
+    if (entry->nv.vlen > 0) {
+        xqc_ring_mem_undo(dt->rmem, entry->nv.vidx, entry->nv.vlen);
+    }
+
+    if (entry->nv.nlen > 0) {
+        xqc_ring_mem_undo(dt->rmem, entry->nv.nidx, entry->nv.nlen);
+    }
 }
 
 
@@ -298,7 +316,7 @@ xqc_dtable_pop_entry(xqc_dtable_t *dt)
 
     /* remove from 2d hash table */
     if (dt->ht2d) {
-        ret = xqc_2d_hash_table_remove(dt->ht2d, entry->nv.nidx, entry->nv.vidx, entry);
+        ret = xqc_2d_hash_table_remove(dt->ht2d, entry->nhash, entry->vhash, entry);
         if (ret != XQC_OK) {
             xqc_log(dt->log, XQC_LOG_ERROR, "|remove from 2d hash error|ret:%d|", ret);
             return ret;
@@ -438,10 +456,15 @@ xqc_dtable_add(xqc_dtable_t *dt, unsigned char *name, uint64_t nlen, unsigned ch
     memset(entry, 0, sizeof(xqc_dtable_entry_t));
     entry->abs_index = dt->insert_cnt;
 
-    /* store name-value into ring memory */
+    /*
+     * store name-value into ring memory. an insertion that fails from here
+     * on takes the entry back, or the next entry would take its index while
+     * the entry keeps its place in ring array and ring memory.
+     */
     ret = xqc_dtable_enqueue_nv(dt, entry, name, nlen, value, vlen);
     if (ret != XQC_OK) {
         xqc_log(dt->log, XQC_LOG_ERROR, "|enqueue entry error|ret:%d|", ret);
+        xqc_rarray_pop_back(dt->entries);
         return ret;
     }
 
@@ -452,6 +475,8 @@ xqc_dtable_add(xqc_dtable_t *dt, unsigned char *name, uint64_t nlen, unsigned ch
         ret = xqc_2d_hash_table_add(dt->ht2d, nhash, vhash, entry);
         if (ret != XQC_OK) {
             xqc_log(dt->log, XQC_LOG_ERROR, "|add entry to 2dht error|ret:%d|", ret);
+            xqc_dtable_undo_enqueue_nv(dt, entry);
+            xqc_rarray_pop_back(dt->entries);
             return ret;
         }
     }
@@ -595,6 +620,30 @@ xqc_dtable_set_min_ref(xqc_dtable_t *dt, uint64_t ref)
 }
 
 
+/* rebuild the 2d hash table from the entries in the ring array */
+static void
+xqc_dtable_rehash(xqc_dtable_t *dt)
+{
+    xqc_dtable_entry_t *entry;
+    uint64_t idx;
+
+    xqc_2d_hash_table_clear(dt->ht2d);
+
+    for (idx = dt->first_idx; idx < dt->insert_cnt; idx++) {
+        entry = xqc_rarray_get(dt->entries, idx - dt->first_idx);
+        if (entry == NULL
+            || xqc_2d_hash_table_add(dt->ht2d, entry->nhash, entry->vhash,
+                                     entry)
+                   != XQC_OK)
+        {
+            /* an entry left out is only not found by lookups */
+            xqc_log(dt->log, XQC_LOG_ERROR, "|rehash entry error|idx:%ui|",
+                    idx);
+        }
+    }
+}
+
+
 xqc_int_t
 xqc_dtable_set_capacity(xqc_dtable_t *dt, uint64_t capacity)
 {
@@ -623,6 +672,14 @@ xqc_dtable_set_capacity(xqc_dtable_t *dt, uint64_t capacity)
     if (ret != XQC_OK) {
         xqc_log(dt->log, XQC_LOG_ERROR, "|resize rarray error|ret:%d|", ret);
         return ret;
+    }
+
+    /*
+     * a larger ring array moves the entries, which the 2d hash table points
+     * at: point it at the moved entries
+     */
+    if (dt->ht2d) {
+        xqc_dtable_rehash(dt);
     }
 
     dt->capacity = capacity;
@@ -701,11 +758,12 @@ xqc_dtable_duplicate_compat(xqc_dtable_t *dt, uint64_t idx, uint64_t *new_idx)
     new_entry->abs_index = dt->insert_cnt;
     new_entry->sum = dt->byte_sum;
 
-    /* duplicate name first */
+    /* duplicate name first. a failure takes the new entry back */
     ret = xqc_ring_mem_duplicate(
         dt->rmem, entry->nv.nidx, entry->nv.nlen, &new_entry->nv.nidx);
     if (XQC_OK != ret) {
         xqc_log(dt->log, XQC_LOG_ERROR, "|duplicate name error|ret:%d", ret);
+        xqc_rarray_pop_back(dt->entries);
         return ret;
     }
     new_entry->nv.nlen = entry->nv.nlen;
@@ -716,6 +774,8 @@ xqc_dtable_duplicate_compat(xqc_dtable_t *dt, uint64_t idx, uint64_t *new_idx)
         dt->rmem, entry->nv.vidx, entry->nv.vlen, &new_entry->nv.vidx);
     if (XQC_OK != ret) {
         xqc_log(dt->log, XQC_LOG_ERROR, "|duplicate value error|ret:%d", ret);
+        xqc_dtable_undo_enqueue_nv(dt, new_entry);
+        xqc_rarray_pop_back(dt->entries);
         return ret;
     }
     new_entry->nv.vlen = entry->nv.vlen;
@@ -725,6 +785,8 @@ xqc_dtable_duplicate_compat(xqc_dtable_t *dt, uint64_t idx, uint64_t *new_idx)
     ret = xqc_2d_hash_table_add(dt->ht2d, new_entry->nhash, new_entry->vhash, new_entry);
     if (XQC_OK != ret) {
         xqc_log(dt->log, XQC_LOG_ERROR, "|duplicate 2dht error|ret:%d", ret);
+        xqc_dtable_undo_enqueue_nv(dt, new_entry);
+        xqc_rarray_pop_back(dt->entries);
         return ret;
     }
 

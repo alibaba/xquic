@@ -124,7 +124,8 @@ xqc_conn_settings_t internal_default_conn_settings = {
     .disable_pn_skipping               = 0,
     
     .specify_client_scid        = 0,
-    .specify_client_dcid        = 0
+    .specify_client_dcid        = 0,
+    .max_buffered_stream_frames = XQC_DEFAULT_CONN_STREAM_FRAME_BUFFERED_COUNT
 };
 
 
@@ -396,6 +397,14 @@ xqc_server_set_conn_settings(xqc_engine_t *engine, const xqc_conn_settings_t *se
         engine->default_conn_settings.max_blocked_buf_per_conn = settings->max_blocked_buf_per_conn;
     } else {
         engine->default_conn_settings.max_blocked_buf_per_conn = XQC_H3_CONN_MAX_BLOCKED_BUF_SIZE_DEFAULT;
+    }
+
+    if (settings->max_buffered_stream_frames > 0) {
+        engine->default_conn_settings.max_buffered_stream_frames
+            = settings->max_buffered_stream_frames;
+    } else {
+        engine->default_conn_settings.max_buffered_stream_frames
+            = XQC_DEFAULT_CONN_STREAM_FRAME_BUFFERED_COUNT;
     }
 }
 
@@ -689,7 +698,14 @@ xqc_conn_set_ack_ext_local_settings(xqc_trans_settings_t *local_settings, const 
 {
     if (settings->extended_ack_features & XQC_ACK_EXT_FEATURE_BIT_RECV_TS) {
         local_settings->extended_ack_features = 2;
-        local_settings->max_receive_timestamps_per_ack = settings->max_receive_timestamps_per_ack;
+        /*
+         * Clamp to the fixed report array capacity. The clamped value is
+         * also what the local transport parameters advertise, so the
+         * advertised limit always matches the enforced limit.
+         */
+        local_settings->max_receive_timestamps_per_ack
+            = xqc_min(settings->max_receive_timestamps_per_ack,
+                      XQC_MAX_RECEIVE_TIMESTAMPS_PER_ACK);
         local_settings->receive_timestamps_exponent = settings->receive_timestamps_exponent;
     }
 }
@@ -766,6 +782,11 @@ xqc_conn_create(xqc_engine_t *engine, xqc_cid_t *dcid, xqc_cid_t *scid,
         xc->conn_settings.max_ack_delay = XQC_DEFAULT_MAX_ACK_DELAY;
     }
     xc->conn_settings.max_ack_delay = xqc_min(xc->conn_settings.max_ack_delay, XQC_DEFAULT_MAX_ACK_DELAY);
+
+    if (xc->conn_settings.max_buffered_stream_frames == 0) {
+        xc->conn_settings.max_buffered_stream_frames
+            = engine->default_conn_settings.max_buffered_stream_frames;
+    }
 
     if (xc->conn_settings.datagram_redundant_probe) {
         xc->conn_settings.datagram_redundant_probe = xqc_max(xc->conn_settings.datagram_redundant_probe,                    
@@ -3999,16 +4020,18 @@ xqc_conn_check_token(xqc_connection_t *conn, const unsigned char *enc_data, unsi
         pos += sizeof(struct in6_addr);
 
     } else {
-        struct in_addr *in4 = (struct in_addr *)pos;
         struct sockaddr_in *sa4 = (struct sockaddr_in *)sa;
+        char addr_str[INET_ADDRSTRLEN];
         if (token_len != 9) {
             xqc_log(conn->log, XQC_LOG_ERROR, "|token_len error|token_len:%ui|", token_len);
             return XQC_ERROR;
         }
-        xqc_log(conn->log, XQC_LOG_DEBUG, "|peer_addr:%s|", inet_ntoa(sa4->sin_addr));
+        xqc_log(conn->log, XQC_LOG_DEBUG, "|peer_addr:%s|",
+                inet_ntop(AF_INET, &sa4->sin_addr, addr_str, sizeof(addr_str)));
 
         if (memcmp(&sa4->sin_addr, pos, sizeof(struct in_addr)) != 0) {
-            xqc_log(conn->log, XQC_LOG_INFO, "|ipv4 not match|token_addr:%s|", inet_ntoa(*in4));
+            xqc_log(conn->log, XQC_LOG_INFO, "|ipv4 not match|token_addr:%s|",
+                    inet_ntop(AF_INET, pos, addr_str, sizeof(addr_str)));
             return XQC_ERROR;
         }
         pos += sizeof(struct in_addr);
@@ -4728,9 +4751,6 @@ xqc_conn_next_wakeup_time(xqc_connection_t *conn)
     return wakeup_time;
 }
 
-static char g_local_addr_str[INET6_ADDRSTRLEN];
-static char g_peer_addr_str[INET6_ADDRSTRLEN];
-
 char *
 xqc_local_addr_str(xqc_engine_t *engine, const struct sockaddr *local_addr, socklen_t local_addrlen)
 {
@@ -4741,13 +4761,18 @@ xqc_local_addr_str(xqc_engine_t *engine, const struct sockaddr *local_addr, sock
 
     struct sockaddr_in *sa_local = (struct sockaddr_in *)local_addr;
     if (sa_local->sin_family == AF_INET) {
-        if (inet_ntop(sa_local->sin_family, &sa_local->sin_addr, engine->local_addr_str, local_addrlen) == NULL) {
+        if (inet_ntop(sa_local->sin_family, &sa_local->sin_addr,
+                      engine->local_addr_str, sizeof(engine->local_addr_str))
+            == NULL)
+        {
             engine->local_addr_str[0] = '\0';
         }
 
     } else {
-        if (inet_ntop(sa_local->sin_family, &((struct sockaddr_in6*)sa_local)->sin6_addr,
-                      engine->local_addr_str, local_addrlen) == NULL)
+        if (inet_ntop(sa_local->sin_family,
+                      &((struct sockaddr_in6 *)sa_local)->sin6_addr,
+                      engine->local_addr_str, sizeof(engine->local_addr_str))
+            == NULL)
         {
             engine->local_addr_str[0] = '\0';
         }
@@ -4767,13 +4792,18 @@ xqc_peer_addr_str(xqc_engine_t *engine, const struct sockaddr *peer_addr, sockle
 
     struct sockaddr_in *sa_peer = (struct sockaddr_in *)peer_addr;
     if (sa_peer->sin_family == AF_INET) {
-        if (inet_ntop(sa_peer->sin_family, &sa_peer->sin_addr, engine->peer_addr_str, peer_addrlen) == NULL) {
+        if (inet_ntop(sa_peer->sin_family, &sa_peer->sin_addr,
+                      engine->peer_addr_str, sizeof(engine->peer_addr_str))
+            == NULL)
+        {
             engine->peer_addr_str[0] = '\0';
         }
 
     } else {
-        if (inet_ntop(sa_peer->sin_family, &((struct sockaddr_in6*)sa_peer)->sin6_addr,
-                      engine->peer_addr_str, peer_addrlen) == NULL)
+        if (inet_ntop(sa_peer->sin_family,
+                      &((struct sockaddr_in6 *)sa_peer)->sin6_addr,
+                      engine->peer_addr_str, sizeof(engine->peer_addr_str))
+            == NULL)
         {
             engine->peer_addr_str[0] = '\0';
         }

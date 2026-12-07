@@ -154,11 +154,10 @@ xqc_connect(xqc_engine_t *engine, const xqc_conn_settings_t *conn_settings,
     return NULL;
 }
 
-static xqc_int_t
-xqc_client_create_tls(xqc_connection_t            *conn,
-                      const xqc_conn_ssl_config_t *conn_ssl_config,
-                      const char *hostname, int no_crypto_flag,
-                      const char *alpn, xqc_bool_t disable_early_data)
+
+xqc_int_t
+xqc_client_create_tls(xqc_connection_t *conn, const xqc_conn_ssl_config_t *conn_ssl_config,
+    const char *hostname, int no_crypto_flag, const char *alpn)
 {
     xqc_int_t           ret;
     xqc_tls_config_t    cfg = {0};
@@ -173,7 +172,6 @@ xqc_client_create_tls(xqc_connection_t            *conn,
     /* init tls config */
     cfg.cert_verify_flag = conn_ssl_config->cert_verify_flag;
     cfg.no_crypto_flag = no_crypto_flag;
-    cfg.disable_early_data = disable_early_data;
     cfg.tls_groups = NULL;
 
     if (conn_ssl_config->tls_groups > 0 && conn_ssl_config->tls_groups < XQC_TLS_GROUP_MAX) {
@@ -270,6 +268,7 @@ xqc_client_create_connection(xqc_engine_t *engine, xqc_cid_t dcid, xqc_cid_t sci
     const xqc_conn_settings_t *settings, const char *server_host, int no_crypto_flag,
     const xqc_conn_ssl_config_t *conn_ssl_config, const char *alpn, void *user_data)
 {
+    xqc_int_t               ret;
     xqc_transport_params_t  tp;
     xqc_trans_settings_t   *local_settings;
 
@@ -297,29 +296,28 @@ xqc_client_create_connection(xqc_engine_t *engine, xqc_cid_t dcid, xqc_cid_t sci
         local_settings->no_crypto = XQC_FALSE;
     }
 
-    xqc_bool_t has_cached_tp
-        = conn_ssl_config->transport_parameter_data_len > 0;
-    xqc_int_t cache_result = XQC_OK;
-    if (has_cached_tp) {
-        xqc_init_transport_params(&tp);
-        cache_result = xqc_read_transport_params(
-            conn_ssl_config->transport_parameter_data,
-            conn_ssl_config->transport_parameter_data_len, &tp);
-    }
-
-    /* Keep the ticket for 1-RTT resumption if the cached parameters fail. */
-    if (xqc_client_create_tls(xc, conn_ssl_config, server_host, no_crypto_flag,
-                              alpn, cache_result != XQC_OK)
-        != XQC_OK)
-    {
+    /* create and init tls, startup ClientHello */
+    if (xqc_client_create_tls(xc, conn_ssl_config, server_host, no_crypto_flag, alpn) != XQC_OK) {
         goto fail;
     }
 
-    if (has_cached_tp && cache_result == XQC_OK) {
-        xqc_conn_set_early_remote_transport_params(xc, &tp);
-        xqc_log(xc->log, XQC_LOG_DEBUG,
-                "|0RTT_transport_params|max_datagram_frame_size:%ui|",
-                xc->remote_settings.max_datagram_frame_size);
+    /* recover server's transport parameter */
+    if (conn_ssl_config->transport_parameter_data_len > 0) {
+        xqc_init_transport_params(&tp);
+        ret = xqc_read_transport_params(
+            conn_ssl_config->transport_parameter_data,
+            conn_ssl_config->transport_parameter_data_len, &tp);
+        if (ret == XQC_OK) {
+            xqc_conn_set_early_remote_transport_params(xc, &tp);
+            xqc_log(xc->log, XQC_LOG_DEBUG,
+                    "|0RTT_transport_params|max_datagram_frame_size:%ui|",
+                    xc->remote_settings.max_datagram_frame_size);
+
+        } else if (xqc_conn_is_ready_to_send_early_data(xc)) {
+            xqc_log(xc->log, XQC_LOG_ERROR,
+                    "|invalid cached transport parameters|ret:%d|", ret);
+            goto fail;
+        }
     }
 
     if (xqc_conn_client_on_alpn(xc, alpn, strlen(alpn)) != XQC_OK) {

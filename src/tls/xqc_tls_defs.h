@@ -66,7 +66,6 @@ typedef struct xqc_tls_config_s {
     /* session ticket, only for client */
     unsigned char          *session_ticket;
     size_t                  session_ticket_len;
-    xqc_bool_t              disable_early_data;
 
     /* bit-map flag defined in xqc_cert_verify_flag_e, only for client */
     uint8_t                 cert_verify_flag;

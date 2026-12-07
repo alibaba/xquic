@@ -699,9 +699,22 @@ case_tls_reset_0rtt_invalid_cached_params()
 
     case_test_replace_in_file '^reset_stream_at=1$' 'reset_stream_at=2' tp_localhost
     grep -Fxq 'reset_stream_at=2' tp_localhost || failed=1
+    cp tp_localhost invalid.tp
     clear_log
     ${CLIENT_BIN} -s 4096 -l d -t 1 -E -x 912 > resume.log || failed=1
-    reset_0rtt_check_connection resume 0 1 0 1 || failed=1
+    if ! grep -Fxq 'xqc_connect error' resume.log \
+        || ! grep -aFq '|invalid cached transport parameters|' clog \
+        || grep -aFq 'xqc_send_ctl_on_packet_sent' clog; then
+        echo 'expected a local connection error before sending any packet'
+        failed=1
+    fi
+
+    # Use the same bad cache with a ticket that TLS cannot deserialize.
+    cp invalid.tp tp_localhost
+    printf '%s\n' 'unusable session ticket' > test_session
+    clear_log
+    ${CLIENT_BIN} -s 4096 -l d -t 1 -E -x 912 > full.log || failed=1
+    reset_0rtt_check_connection full 0 1 0 0 || failed=1
     if grep -aEq 'xqc_send_ctl_on_packet_sent.*pkt_type:0RTT\|' clog \
         || ! grep -aEq \
             'xqc_send_ctl_on_packet_sent.*pkt_type:SHORT_HEADER\|frame:.*STREAM' clog; then

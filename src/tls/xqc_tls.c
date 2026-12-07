@@ -253,9 +253,7 @@ xqc_tls_init_client_ssl(xqc_tls_t *tls, xqc_tls_config_t *cfg)
                                          cfg->session_ticket_len) == XQC_OK)
         {
             tls->resumption = XQC_TRUE;
-            if (!cfg->disable_early_data) {
-                xqc_ssl_enable_max_early_data(ssl);
-            }
+            xqc_ssl_enable_max_early_data(ssl);
         }
     }
 

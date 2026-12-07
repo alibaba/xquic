@@ -8,6 +8,7 @@
 #include "src/transport/xqc_defs.h"
 #include "src/transport/xqc_cid.h"
 #include "src/transport/xqc_fec.h"
+#include "src/transport/xqc_recv_timestamps_info.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <inttypes.h>
@@ -26,7 +27,6 @@
 
 /* draft-smith-quic-receive-ts-01: receive_timestamps_exponent above 20 is invalid */
 #define XQC_MAX_RECEIVE_TIMESTAMPS_EXPONENT     20
-#define XQC_MAX_RECEIVE_TIMESTAMPS_PER_ACK      63
 
 static inline uint16_t
 xqc_get_uint16(const uint8_t *p)

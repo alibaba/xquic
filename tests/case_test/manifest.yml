@@ -27,6 +27,7 @@ groups:
   submodule: stream
   source_paths:
   - src/transport/xqc_stream*
+  - tests/complex_case/test_transport_recv.c
   runner: tests/case_test/transport/stream.sh
   execution: implemented
   port_offset: 10
@@ -38,6 +39,7 @@ groups:
   - src/transport/xqc_frame*
   - src/transport/xqc_packet_parser*
   - src/transport/xqc_frame_parser*
+  - tests/complex_case/test_transport_recv.c
   runner: tests/case_test/transport/packet.sh
   execution: implemented
   port_offset: 20
@@ -121,6 +123,17 @@ groups:
   - scripts/qlog_parser.py
   runner: tests/case_test/observability/qlog.sh
   port_offset: 110
+- id: moq.core
+  module: moq
+  feature: moq
+  requires_cmake:
+  - XQC_ENABLE_MOQ
+  source_paths:
+  - moq/*
+  - include/moq/*
+  runner: tests/case_test/moq/core.sh
+  execution: implemented
+  port_offset: 150
 - id: webtransport.core
   feature: webtransport
   requires_cmake: [XQC_ENABLE_WEBTRANSPORT]

@@ -48,8 +48,12 @@ Selected execution is opt-in:
 bash scripts/case_test.sh --execute --from-path src/transport/xqc_stream.c
 bash scripts/case_test.sh --execute --group transport.datagram
 bash scripts/case_test.sh --execute --parallel --jobs auto --module transport
+bash scripts/case_test.sh --execute --case 1702
 bash scripts/case_test.sh --execution-plan
 ```
+
+`--case` selects a case by its name or by the ID that it registers with
+`--id`. `native`, the ID of the cases registered without one, selects none.
 
 Only groups marked `execution: implemented` in `manifest.yml` are scheduled.
 Groups with `requires_cmake` are scheduled only when the current

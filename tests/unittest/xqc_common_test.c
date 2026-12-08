@@ -933,9 +933,9 @@ xqc_test_sprintf_counted_string(void)
 #define XQC_TEST_PAIR_MAX_ROUNDS 32
 
 static ssize_t
-xqc_test_pair_write(const unsigned char *buf, size_t size,
-                    const struct sockaddr *peer_addr, socklen_t peer_addrlen,
-                    void *conn_user_data)
+xqc_test_pair_write_ex(uint64_t path_id, const unsigned char *buf, size_t size,
+                       const struct sockaddr *peer_addr, socklen_t peer_addrlen,
+                       void *conn_user_data)
 {
     xqc_test_endpoint_t *ep = conn_user_data;
     xqc_test_dgram_t    *dgram;
@@ -948,16 +948,17 @@ xqc_test_pair_write(const unsigned char *buf, size_t size,
     dgram = &ep->out[ep->out_cnt++];
     memcpy(dgram->buf, buf, size);
     dgram->len = size;
+    dgram->path_id = path_id;
     return size;
 }
 
 static ssize_t
-xqc_test_pair_write_ex(uint64_t path_id, const unsigned char *buf, size_t size,
-                       const struct sockaddr *peer_addr, socklen_t peer_addrlen,
-                       void *conn_user_data)
+xqc_test_pair_write(const unsigned char *buf, size_t size,
+                    const struct sockaddr *peer_addr, socklen_t peer_addrlen,
+                    void *conn_user_data)
 {
-    return xqc_test_pair_write(buf, size, peer_addr, peer_addrlen,
-                               conn_user_data);
+    return xqc_test_pair_write_ex(XQC_INITIAL_PATH_ID, buf, size, peer_addr,
+                                  peer_addrlen, conn_user_data);
 }
 
 static void
@@ -1010,6 +1011,16 @@ xqc_test_pair_conn_close(xqc_connection_t *conn, const xqc_cid_t *cid,
     return 0;
 }
 
+static void
+xqc_test_pair_ping_acked(xqc_connection_t *conn, const xqc_cid_t *cid,
+                         void *ping_user_data, void *conn_user_data,
+                         void *conn_proto_data)
+{
+    xqc_test_endpoint_t *ep = conn_user_data;
+
+    ep->ping_acked = ping_user_data;
+}
+
 static xqc_engine_t *
 xqc_test_pair_engine(xqc_engine_type_t type, xqc_test_endpoint_t *ep)
 {
@@ -1029,6 +1040,7 @@ xqc_test_pair_engine(xqc_engine_type_t type, xqc_test_endpoint_t *ep)
         .conn_cbs = {
             .conn_create_notify = xqc_test_pair_conn_create,
             .conn_close_notify = xqc_test_pair_conn_close,
+            .conn_ping_acked = xqc_test_pair_ping_acked,
         },
     };
     xqc_engine_t *engine;
@@ -1109,16 +1121,23 @@ fail:
 void
 xqc_test_pair_deliver(xqc_test_endpoint_t *from, xqc_test_endpoint_t *to)
 {
-    size_t cnt = from->out_cnt;
-    size_t i;
+    size_t             cnt = from->out_cnt;
+    size_t             i;
+    struct sockaddr_in src;
 
     from->out_cnt = 0;
     for (i = 0; i < cnt; i++) {
-        xqc_engine_packet_process(
-            to->engine, from->out[i].buf, from->out[i].len,
-            (struct sockaddr *)&to->addr, sizeof(to->addr),
-            (struct sockaddr *)&from->addr, sizeof(from->addr),
-            xqc_monotonic_timestamp(), to);
+        /* each path of the client sends from its own port */
+        src = from->addr;
+        if (from->engine->eng_type == XQC_ENGINE_CLIENT) {
+            src.sin_port
+                = htons(ntohs(src.sin_port) + (uint16_t)from->out[i].path_id);
+        }
+        xqc_engine_packet_process(to->engine, from->out[i].buf,
+                                  from->out[i].len,
+                                  (struct sockaddr *)&to->addr,
+                                  sizeof(to->addr), (struct sockaddr *)&src,
+                                  sizeof(src), xqc_monotonic_timestamp(), to);
     }
 
     if (cnt > 0) {

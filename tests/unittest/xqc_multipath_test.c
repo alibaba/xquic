@@ -211,11 +211,12 @@ xqc_test_multipath_mark_path_refused_no_wakeup(void)
 }
 
 /*
- * The mark that the scheduler of the test pair makes at the end of the
- * next round of a connection, once, and what the mark returned.
+ * The mark that the scheduler of the test pair makes on a path at the end
+ * of the next round of a connection, once, and what the mark returned.
  */
 static xqc_connection_t          *xqc_test_mp_round_end_conn;
 static xqc_test_multipath_mark_pt xqc_test_mp_round_end_mark;
+static uint64_t                   xqc_test_mp_round_end_path_id;
 static xqc_int_t                  xqc_test_mp_round_end_ret;
 
 static void
@@ -232,18 +233,28 @@ xqc_test_multipath_mark_at_round_end(void *scheduler, xqc_connection_t *conn,
     }
 
     xqc_test_mp_round_end_mark = NULL;
-    xqc_test_mp_round_end_ret
-        = mark(conn->engine, &conn->scid_set.user_scid, XQC_INITIAL_PATH_ID);
+    xqc_test_mp_round_end_ret = mark(conn->engine, &conn->scid_set.user_scid,
+                                     xqc_test_mp_round_end_path_id);
 }
 
-/* arms the mark of the next round end of conn */
+/* arms the mark of path_id at the next round end of conn */
+static void
+xqc_test_multipath_arm_round_end_on_path(xqc_connection_t          *conn,
+                                         xqc_test_multipath_mark_pt mark,
+                                         uint64_t                   path_id)
+{
+    xqc_test_mp_round_end_conn = conn;
+    xqc_test_mp_round_end_mark = mark;
+    xqc_test_mp_round_end_path_id = path_id;
+    xqc_test_mp_round_end_ret = XQC_ERROR;
+}
+
+/* arms the mark of path 0 at the next round end of conn */
 static void
 xqc_test_multipath_arm_round_end(xqc_connection_t          *conn,
                                  xqc_test_multipath_mark_pt mark)
 {
-    xqc_test_mp_round_end_conn = conn;
-    xqc_test_mp_round_end_mark = mark;
-    xqc_test_mp_round_end_ret = XQC_ERROR;
+    xqc_test_multipath_arm_round_end_on_path(conn, mark, XQC_INITIAL_PATH_ID);
 }
 
 /*
@@ -261,6 +272,8 @@ xqc_test_multipath_pair(void)
     settings.enable_multipath = 1;
     settings.multipath_version = XQC_MULTIPATH_10;
     settings.init_max_path_id = XQC_TEST_MP_MAX_PATH_ID;
+    /* no acknowledgment waits for a timer: those of the pair never fire */
+    settings.ack_frequency = 1;
     settings.scheduler_callback = xqc_minrtt_scheduler_cb;
     settings.scheduler_callback.xqc_scheduler_handle_conn_event
         = xqc_test_multipath_mark_at_round_end;
@@ -383,5 +396,170 @@ xqc_test_multipath_mark_in_destroy_refused(void)
     CU_ASSERT_FATAL(xqc_pq_empty(engine->conns_active_pq));
     CU_ASSERT_FATAL(xqc_pq_empty(engine->conns_wait_wakeup_pq));
 
+    xqc_test_pair_destroy(pair);
+}
+
+/*
+ * Path 1 of the test pair, which the client creates and both sides
+ * validate: the client has two active paths.
+ */
+static uint64_t
+xqc_test_multipath_pair_add_path(xqc_test_pair_t *pair)
+{
+    xqc_connection_t *conn = pair->client.conn;
+    xqc_path_ctx_t   *path;
+    uint64_t          path_id;
+
+    CU_ASSERT_FATAL(xqc_conn_create_path(pair->client.engine,
+                                         &conn->scid_set.user_scid, &path_id,
+                                         XQC_APP_PATH_STATUS_AVAILABLE)
+                    == XQC_OK);
+    /* the event timer that the call sets goes off: PATH_CHALLENGE leaves */
+    xqc_engine_main_logic(pair->client.engine);
+    xqc_test_pair_exchange(pair);
+
+    path = xqc_conn_find_path_by_path_id(conn, path_id);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(path);
+    CU_ASSERT_FATAL(path->path_state == XQC_PATH_STATE_ACTIVE);
+    CU_ASSERT_FATAL(conn->active_path_count == 2);
+    path = xqc_conn_find_path_by_path_id(pair->server.conn, path_id);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(path);
+    CU_ASSERT_FATAL(path->path_state == XQC_PATH_STATE_ACTIVE);
+    return path_id;
+}
+
+/*
+ * A path that the application closes from the scheduler at the end of a
+ * round is closed after the round scheduled its packets. The engine sets
+ * its event timer to go off at once, for another pass that sends
+ * PATH_ABANDON: the server closes the path, with no packet from it and no
+ * timer of the connection. Before, the frame waited for the next one.
+ */
+void
+xqc_test_multipath_close_path_at_round_end_sent(void)
+{
+    xqc_test_pair_t  *pair = xqc_test_multipath_pair();
+    xqc_connection_t *conn = pair->client.conn;
+    uint64_t          path_id = xqc_test_multipath_pair_add_path(pair);
+    xqc_path_ctx_t   *peer_path;
+
+    xqc_test_multipath_arm_round_end_on_path(conn, xqc_conn_close_path,
+                                             path_id);
+    CU_ASSERT(
+        xqc_conn_continue_send(pair->client.engine, &conn->scid_set.user_scid)
+        == XQC_OK);
+    CU_ASSERT(xqc_test_mp_round_end_mark == NULL);
+    CU_ASSERT(xqc_test_mp_round_end_ret == XQC_OK);
+    CU_ASSERT(pair->client.wake_after == XQC_TEST_MP_AT_ONCE);
+
+    /* the event timer goes off */
+    xqc_engine_main_logic(pair->client.engine);
+    xqc_test_pair_deliver(&pair->client, &pair->server);
+    peer_path = xqc_conn_find_path_by_path_id(pair->server.conn, path_id);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(peer_path);
+    CU_ASSERT(peer_path->path_state >= XQC_PATH_STATE_CLOSING);
+
+    xqc_test_mp_round_end_conn = NULL;
+    xqc_test_pair_destroy(pair);
+}
+
+/*
+ * Closing at the end of a round a path that is closing already queues
+ * nothing and asks for no other pass, so that a scheduler closing it at
+ * each round end does not keep the engine running.
+ */
+void
+xqc_test_multipath_close_path_at_round_end_closing(void)
+{
+    xqc_test_pair_t  *pair = xqc_test_multipath_pair();
+    xqc_connection_t *conn = pair->client.conn;
+    const xqc_cid_t  *cid = &conn->scid_set.user_scid;
+    uint64_t          path_id = xqc_test_multipath_pair_add_path(pair);
+
+    /* closed outside the engine, the path sends PATH_ABANDON at once */
+    CU_ASSERT(xqc_conn_close_path(pair->client.engine, cid, path_id) == XQC_OK);
+    CU_ASSERT(
+        (xqc_test_multipath_queued_frames(conn) & XQC_FRAME_BIT_PATH_ABANDON)
+        == 0);
+
+    xqc_test_multipath_arm_round_end_on_path(conn, xqc_conn_close_path,
+                                             path_id);
+    CU_ASSERT(xqc_conn_continue_send(pair->client.engine, cid) == XQC_OK);
+    CU_ASSERT(xqc_test_mp_round_end_mark == NULL);
+    CU_ASSERT(xqc_test_mp_round_end_ret == XQC_OK);
+    CU_ASSERT(
+        (xqc_test_multipath_queued_frames(conn) & XQC_FRAME_BIT_PATH_ABANDON)
+        == 0);
+    CU_ASSERT(!(conn->conn_flag & XQC_CONN_FLAG_NEED_RUN));
+
+    xqc_test_mp_round_end_conn = NULL;
+    xqc_test_pair_destroy(pair);
+}
+
+/* the user data of the PING that a test sends */
+static int xqc_test_mp_ping;
+
+/* sends the PING of the test, as a mark: a PING takes no path ID */
+static xqc_int_t
+xqc_test_multipath_send_ping(xqc_engine_t *engine, const xqc_cid_t *cid,
+                             uint64_t path_id)
+{
+    return xqc_conn_send_ping(engine, cid, &xqc_test_mp_ping);
+}
+
+/*
+ * A PING that the application sends from the scheduler at the end of a
+ * round is queued after the round scheduled its packets. The engine sets
+ * its event timer to go off at once, for another pass that sends the
+ * PING, with no packet from the server and no timer of the connection:
+ * the server acknowledges it. Before, the PING waited for the next one.
+ */
+void
+xqc_test_multipath_ping_at_round_end_sent(void)
+{
+    xqc_test_pair_t  *pair = xqc_test_multipath_pair();
+    xqc_connection_t *conn = pair->client.conn;
+
+    xqc_test_multipath_arm_round_end(conn, xqc_test_multipath_send_ping);
+    CU_ASSERT(
+        xqc_conn_continue_send(pair->client.engine, &conn->scid_set.user_scid)
+        == XQC_OK);
+    CU_ASSERT(xqc_test_mp_round_end_mark == NULL);
+    CU_ASSERT(xqc_test_mp_round_end_ret == XQC_OK);
+    CU_ASSERT(pair->client.wake_after == XQC_TEST_MP_AT_ONCE);
+
+    /* the event timer goes off */
+    xqc_engine_main_logic(pair->client.engine);
+    xqc_test_pair_exchange(pair);
+    CU_ASSERT(pair->client.ping_acked == &xqc_test_mp_ping);
+
+    xqc_test_mp_round_end_conn = NULL;
+    xqc_test_pair_destroy(pair);
+}
+
+/*
+ * A closing connection sends no PING: one that the application sends at
+ * the end of a round of the connection is not queued, and asks for no
+ * other pass.
+ */
+void
+xqc_test_multipath_ping_at_round_end_conn_closing(void)
+{
+    xqc_test_pair_t  *pair = xqc_test_multipath_pair();
+    xqc_connection_t *conn = pair->client.conn;
+
+    xqc_test_multipath_arm_round_end(conn, xqc_test_multipath_send_ping);
+    CU_ASSERT(xqc_conn_close(pair->client.engine, &conn->scid_set.user_scid)
+              == XQC_OK);
+    CU_ASSERT(conn->conn_state == XQC_CONN_STATE_CLOSING);
+
+    /* the event timer that the close sets goes off */
+    xqc_engine_main_logic(pair->client.engine);
+    CU_ASSERT(xqc_test_mp_round_end_mark == NULL);
+    CU_ASSERT((xqc_test_multipath_queued_frames(conn) & XQC_FRAME_BIT_PING)
+              == 0);
+    CU_ASSERT(!(conn->conn_flag & XQC_CONN_FLAG_NEED_RUN));
+
+    xqc_test_mp_round_end_conn = NULL;
     xqc_test_pair_destroy(pair);
 }

@@ -1398,6 +1398,17 @@ main(int argc, char *argv[])
                         xqc_test_multipath_mark_at_round_end_unchanged)
         || !CU_add_test(pSuite, "xqc_test_multipath_mark_in_destroy_refused",
                         xqc_test_multipath_mark_in_destroy_refused)
+        || !CU_add_test(pSuite,
+                        "xqc_test_multipath_close_path_at_round_end_sent",
+                        xqc_test_multipath_close_path_at_round_end_sent)
+        || !CU_add_test(pSuite,
+                        "xqc_test_multipath_close_path_at_round_end_closing",
+                        xqc_test_multipath_close_path_at_round_end_closing)
+        || !CU_add_test(pSuite, "xqc_test_multipath_ping_at_round_end_sent",
+                        xqc_test_multipath_ping_at_round_end_sent)
+        || !CU_add_test(pSuite,
+                        "xqc_test_multipath_ping_at_round_end_conn_closing",
+                        xqc_test_multipath_ping_at_round_end_conn_closing)
         || !CU_add_test(pSuite, "xqc_test_send_ctl_update_rtt_ack_delay_cap",
                         xqc_test_send_ctl_update_rtt_ack_delay_cap)
         || !CU_add_test(pSuite,

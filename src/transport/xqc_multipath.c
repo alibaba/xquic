@@ -857,6 +857,8 @@ xqc_conn_close_path(xqc_engine_t *engine, const xqc_cid_t *scid, uint64_t closed
         return -XQC_EMP_PATH_NOT_FOUND;
     }
 
+    xqc_path_state_t state = path->path_state;
+
     /* don't close the only active path */
     if (conn->active_path_count < 2 && path->path_state == XQC_PATH_STATE_ACTIVE) {
         xqc_log(engine->log, XQC_LOG_WARN,
@@ -869,6 +871,18 @@ xqc_conn_close_path(xqc_engine_t *engine, const xqc_cid_t *scid, uint64_t closed
     if (ret != XQC_OK) {
         xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_path_immediate_close error|%d|", ret);
         return ret;
+    }
+
+    /*
+     * The PATH_ABANDON frame, and the packets that the path hands over to
+     * the other paths, leave in a pass of the connection. Closed from an
+     * engine callback once the pass has scheduled its packets, as from the
+     * scheduler's XQC_SCHED_EVENT_CONN_ROUND_FIN, the path needs another
+     * pass: XQC_CONN_FLAG_NEED_RUN asks for it. A path that was closing
+     * already queues nothing and asks for none.
+     */
+    if (state < XQC_PATH_STATE_CLOSING) {
+        conn->conn_flag |= XQC_CONN_FLAG_NEED_RUN;
     }
 
     xqc_engine_remove_wakeup_queue(engine, conn);

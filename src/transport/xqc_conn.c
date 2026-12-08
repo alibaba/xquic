@@ -1913,6 +1913,14 @@ xqc_conn_send_ping_internal(xqc_connection_t *conn, void *ping_user_data, xqc_bo
         return ret;
     }
 
+    /*
+     * Queued from an engine callback once the pass of the connection has
+     * scheduled its packets, as from the scheduler's
+     * XQC_SCHED_EVENT_CONN_ROUND_FIN, the PING needs another pass:
+     * XQC_CONN_FLAG_NEED_RUN asks for it. xqc_engine_process_conn() clears
+     * the flag, so that the keep-alive PING that it queues asks for none.
+     */
+    conn->conn_flag |= XQC_CONN_FLAG_NEED_RUN;
     return XQC_OK;
 }
 

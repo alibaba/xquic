@@ -296,10 +296,16 @@ xqc_test_reliable_reset_transport_params(void)
             == -XQC_TLS_MALFORMED_TRANSPORT_PARAM);
     }
 
-    char records[] = "initial_max_streams_uni=25x\ninitial_max_data=1234";
+    char records[] = "initial_max_streams_uni=25x\nmax_ack_delay= +16384\n"
+                     "initial_max_streams_bidi=-1\n"
+                     "initial_max_stream_data_uni=999999999999999999999999\n"
+                     "initial_max_data=1234";
     CU_ASSERT(xqc_read_transport_params(records, sizeof(records) - 2, &decoded)
               == XQC_OK);
     CU_ASSERT(decoded.initial_max_streams_uni == 25);
+    CU_ASSERT(decoded.max_ack_delay == 16384);
+    CU_ASSERT(decoded.initial_max_streams_bidi == ULONG_MAX);
+    CU_ASSERT(decoded.initial_max_stream_data_uni == ULONG_MAX);
     CU_ASSERT(decoded.initial_max_data == 123);
 }
 

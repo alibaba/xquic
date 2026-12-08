@@ -4104,3 +4104,101 @@ xqc_test_h3_request_create_failure_keeps_stream_id(void)
 }
 
 #endif
+
+/* an h3 client connection, with the h3 extension if h3_ext is set */
+static xqc_connection_t *
+xqc_test_h3bs_connect(xqc_bool_t h3_ext, const xqc_cid_t **cid)
+{
+    xqc_engine_t         *engine;
+    xqc_connection_t     *conn;
+    xqc_conn_settings_t   settings;
+    xqc_conn_ssl_config_t conn_ssl;
+
+    engine = test_create_engine();
+    CU_ASSERT_FATAL(engine != NULL);
+    /* an h3 connection takes enable_h3_ext from its engine's config */
+    engine->config->enable_h3_ext = h3_ext;
+
+    memset(&settings, 0, sizeof(settings));
+    settings.proto_version = XQC_VERSION_V1;
+    memset(&conn_ssl, 0, sizeof(conn_ssl));
+    *cid = xqc_h3_connect(engine, &settings, NULL, 0, "", 0, &conn_ssl, NULL, 0,
+                          NULL);
+    CU_ASSERT_FATAL(*cid != NULL);
+    conn = xqc_engine_conns_hash_find(engine, *cid, 's');
+    CU_ASSERT_FATAL(conn != NULL);
+    return conn;
+}
+
+/*
+ * A byte stream refused on a connection without the h3 extension leaves
+ * its stream ID to the next stream: nothing was sent on its stream (RFC
+ * 9000 Section 3.1), and the peer's stream limit (Section 4.6) is not used
+ * up. On a connection that allows one bidirectional stream, the request
+ * after the refused byte stream is created on stream 0, and the limit
+ * refuses one more.
+ */
+void
+xqc_test_h3_ext_bytestream_refused_keeps_stream_id(void)
+{
+    const xqc_cid_t  *cid;
+    xqc_connection_t *conn;
+    xqc_h3_request_t *h3r;
+
+    conn = xqc_test_h3bs_connect(XQC_FALSE, &cid);
+    conn->conn_flow_ctl.fc_max_streams_bidi_can_send = 1;
+
+    CU_ASSERT(xqc_h3_ext_bytestream_create(conn->engine, cid, NULL) == NULL);
+    h3r = xqc_h3_request_create(conn->engine, cid, NULL, NULL);
+    CU_ASSERT(h3r != NULL && xqc_h3_stream_id(h3r) == 0);
+    CU_ASSERT(xqc_h3_request_create(conn->engine, cid, NULL, NULL) == NULL);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+#ifdef XQC_TEST_ALLOC_WRAP
+
+/*
+ * A byte stream whose creation fails leaves its stream ID to the next
+ * stream. Each allocation that xqc_h3_ext_bytestream_create() makes fails
+ * in turn, on a new connection with the h3 extension that allows one
+ * bidirectional stream. After a failure, the next byte stream is created on
+ * stream 0, and the limit refuses one more.
+ */
+void
+xqc_test_h3_ext_bytestream_create_failure_keeps_stream_id(void)
+{
+    long                     n;
+    int                      created;
+    const xqc_cid_t         *cid;
+    xqc_connection_t        *conn;
+    xqc_h3_ext_bytestream_t *bs;
+
+    for (n = 1; n < 1000; n++) {
+        conn = xqc_test_h3bs_connect(XQC_TRUE, &cid);
+        conn->conn_flow_ctl.fc_max_streams_bidi_can_send = 1;
+
+        xqc_test_alloc_failed = 0;
+        xqc_test_alloc_fail_at = n;
+        xqc_test_alloc_count = 0;
+        bs = xqc_h3_ext_bytestream_create(conn->engine, cid, NULL);
+        xqc_test_alloc_count = -1;
+        created = bs != NULL && !xqc_test_alloc_failed;
+
+        if (bs == NULL) {
+            bs = xqc_h3_ext_bytestream_create(conn->engine, cid, NULL);
+            CU_ASSERT(bs != NULL && xqc_h3_ext_bytestream_id(bs) == 0);
+            CU_ASSERT(xqc_h3_ext_bytestream_create(conn->engine, cid, NULL)
+                      == NULL);
+        }
+
+        xqc_engine_destroy(conn->engine);
+        if (created) {
+            /* nothing failed: the sweep is over */
+            break;
+        }
+    }
+    CU_ASSERT(n > 1 && n < 1000);
+}
+
+#endif

@@ -500,6 +500,11 @@ main(int argc, char *argv[])
                         xqc_test_conn_closed_path_perf_class)
         || !CU_add_test(pSuite, "xqc_test_conn_open_path_perf_class",
                         xqc_test_conn_open_path_perf_class)
+        || !CU_add_test(pSuite, "xqc_test_conn_sched_min_srtt_of_active_paths",
+                        xqc_test_conn_sched_min_srtt_of_active_paths)
+        || !CU_add_test(pSuite,
+                        "xqc_test_conn_sched_min_srtt_skips_inactive_paths",
+                        xqc_test_conn_sched_min_srtt_skips_inactive_paths)
         /* RFC 9000 §20.1 CRYPTO_ERROR dynamic construction */
         || !CU_add_test(pSuite,
                         "xqc_test_conn_tls_error_cb_constructs_crypto_error",

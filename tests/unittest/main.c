@@ -460,6 +460,11 @@ main(int argc, char *argv[])
                         xqc_test_conn_client_peer_addr_too_long)
         || !CU_add_test(pSuite, "xqc_test_datagram_transport_param_65536",
                         xqc_test_datagram_transport_param_65536)
+        || !CU_add_test(pSuite, "xqc_test_conn_public_local_trans_settings",
+                        xqc_test_conn_public_local_trans_settings)
+        || !CU_add_test(pSuite,
+                        "xqc_test_conn_public_local_trans_settings_no_conn",
+                        xqc_test_conn_public_local_trans_settings_no_conn)
         || !CU_add_test(pSuite, "xqc_test_datagram_transport_param_varint_max",
                         xqc_test_datagram_transport_param_varint_max)
         || !CU_add_test(pSuite, "xqc_test_conn_idle_timeout",

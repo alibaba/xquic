@@ -1833,7 +1833,7 @@ xqc_client_bind_to_interface(int fd, const char *interface_name)
     }
     memset(&ifr, 0x00, sizeof(ifr));
     memcpy(ifr.ifr_name, interface_name, name_len + 1);
-#ifdef SO_BINDTODEVICE
+#if defined(SO_BINDTODEVICE) && !defined(__APPLE__)
     printf("fd: %d. bind to nic: %s\n", fd, interface_name);
     if (setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, (char *)&ifr, sizeof(ifr)) < 0) {
         printf("bind to nic error: %d, try use sudo\n", errno);

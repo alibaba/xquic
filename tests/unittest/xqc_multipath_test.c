@@ -5,6 +5,7 @@
 #include "xqc_multipath_test.h"
 #include <CUnit/CUnit.h>
 #include <string.h>
+#include "src/common/xqc_priority_q.h"
 #include "src/transport/xqc_cid.h"
 #include "src/transport/xqc_conn.h"
 #include "src/transport/xqc_engine.h"
@@ -205,4 +206,79 @@ xqc_test_multipath_mark_path_refused_no_wakeup(void)
     engine->eng_flag &= ~XQC_ENG_FLAG_RUNNING;
 
     xqc_engine_destroy(engine);
+}
+
+/* a client connected to a server in memory, multipath negotiated */
+static xqc_test_pair_t *
+xqc_test_multipath_pair(void)
+{
+    xqc_conn_settings_t settings;
+    xqc_test_pair_t    *pair;
+
+    memset(&settings, 0, sizeof(settings));
+    settings.proto_version = XQC_VERSION_V1;
+    settings.enable_multipath = 1;
+    settings.multipath_version = XQC_MULTIPATH_10;
+    settings.init_max_path_id = XQC_TEST_MP_MAX_PATH_ID;
+
+    pair = xqc_test_pair_connect(&settings);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(pair);
+    CU_ASSERT_FATAL(pair->client.conn->enable_multipath == XQC_CONN_MP_ENABLED
+                    && pair->server.conn->enable_multipath
+                           == XQC_CONN_MP_ENABLED);
+    return pair;
+}
+
+static int       xqc_test_mp_closes;
+static xqc_int_t xqc_test_mp_close_rets[XQC_TEST_MP_MARKS];
+
+/* the application marks each status of path 0 when its connection closes */
+static void
+xqc_test_multipath_mark_on_close(xqc_test_endpoint_t *ep)
+{
+    xqc_connection_t *conn = ep->conn;
+    size_t            i;
+
+    xqc_test_mp_closes++;
+    for (i = 0; i < XQC_TEST_MP_MARKS; i++) {
+        xqc_test_mp_close_rets[i] = xqc_test_multipath_marks[i].mark(
+            conn->engine, &conn->scid_set.user_scid, XQC_INITIAL_PATH_ID);
+    }
+}
+
+/*
+ * xqc_engine_destroy() takes each connection out of its queues and destroys
+ * it, open or not, and the application learns of it while the connection
+ * ID still finds the connection. A path status that it marks then is
+ * refused: the connection is closed already. Neither engine queue takes
+ * the connection back, which the engine would keep once it is freed, and
+ * nothing is sent from it.
+ */
+void
+xqc_test_multipath_mark_in_destroy_refused(void)
+{
+    xqc_test_pair_t  *pair = xqc_test_multipath_pair();
+    xqc_engine_t     *engine = pair->client.engine;
+    xqc_connection_t *conn = pair->client.conn;
+    size_t            i;
+
+    CU_ASSERT(conn->conn_state < XQC_CONN_STATE_CLOSING);
+    CU_ASSERT_FATAL(conn->conn_flag & XQC_CONN_FLAG_WAIT_WAKEUP);
+    xqc_test_mp_closes = 0;
+    pair->client.on_close = xqc_test_multipath_mark_on_close;
+    pair->client.out_cnt = 0;
+
+    /* as xqc_engine_destroy() destroys a connection of its wakeup queue */
+    xqc_engine_remove_wakeup_queue(engine, conn);
+    xqc_conn_destroy(conn);
+
+    CU_ASSERT(xqc_test_mp_closes == 1);
+    for (i = 0; i < XQC_TEST_MP_MARKS; i++) {
+        CU_ASSERT(xqc_test_mp_close_rets[i] == -XQC_CLOSING);
+    }
+    CU_ASSERT(pair->client.out_cnt == 0);
+    CU_ASSERT_FATAL(xqc_pq_empty(engine->conns_active_pq));
+    CU_ASSERT_FATAL(xqc_pq_empty(engine->conns_wait_wakeup_pq));
+
+    xqc_test_pair_destroy(pair);
 }

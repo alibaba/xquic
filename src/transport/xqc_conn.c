@@ -4759,6 +4759,16 @@ xqc_conn_next_wakeup_time(xqc_connection_t *conn)
 
     wakeup_time = min_time == XQC_MAX_UINT64_VALUE ? 0 : min_time;
 
+    /*
+     * xqc_engine_process_conn() clears XQC_CONN_FLAG_NEED_RUN. Set again
+     * later in the pass, as when the application marks a path status once
+     * the packets are scheduled, it asks for another pass: the connection
+     * is due at once, or what it queued would wait for its next timer.
+     */
+    if (wakeup_time != 0 && (conn->conn_flag & XQC_CONN_FLAG_NEED_RUN)) {
+        wakeup_time = xqc_min(wakeup_time, xqc_monotonic_timestamp());
+    }
+
     xqc_log(conn->log, XQC_LOG_DEBUG, "|wakeup_time:%ui|", wakeup_time);
     return wakeup_time;
 }

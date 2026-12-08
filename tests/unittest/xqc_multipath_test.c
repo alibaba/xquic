@@ -23,6 +23,8 @@
 #define XQC_TEST_MP_IDLE_WAKEUP ((xqc_usec_t)1 << 62)
 /* the engine queues a connection can be in */
 #define XQC_TEST_MP_QUEUES (XQC_CONN_FLAG_TICKING | XQC_CONN_FLAG_WAIT_WAKEUP)
+/* the event timer that an engine sets for a connection due at once, in us */
+#define XQC_TEST_MP_AT_ONCE 1
 
 #define XQC_TEST_MP_STATUS_FRAMES                                              \
     (XQC_FRAME_BIT_PATH_STANDBY | XQC_FRAME_BIT_PATH_AVAILABLE                 \
@@ -208,7 +210,46 @@ xqc_test_multipath_mark_path_refused_no_wakeup(void)
     xqc_engine_destroy(engine);
 }
 
-/* a client connected to a server in memory, multipath negotiated */
+/*
+ * The mark that the scheduler of the test pair makes at the end of the
+ * next round of a connection, once, and what the mark returned.
+ */
+static xqc_connection_t          *xqc_test_mp_round_end_conn;
+static xqc_test_multipath_mark_pt xqc_test_mp_round_end_mark;
+static xqc_int_t                  xqc_test_mp_round_end_ret;
+
+static void
+xqc_test_multipath_mark_at_round_end(void *scheduler, xqc_connection_t *conn,
+                                     xqc_scheduler_conn_event_t event,
+                                     void                      *event_arg)
+{
+    xqc_test_multipath_mark_pt mark = xqc_test_mp_round_end_mark;
+
+    if (event != XQC_SCHED_EVENT_CONN_ROUND_FIN
+        || conn != xqc_test_mp_round_end_conn || mark == NULL)
+    {
+        return;
+    }
+
+    xqc_test_mp_round_end_mark = NULL;
+    xqc_test_mp_round_end_ret
+        = mark(conn->engine, &conn->scid_set.user_scid, XQC_INITIAL_PATH_ID);
+}
+
+/* arms the mark of the next round end of conn */
+static void
+xqc_test_multipath_arm_round_end(xqc_connection_t          *conn,
+                                 xqc_test_multipath_mark_pt mark)
+{
+    xqc_test_mp_round_end_conn = conn;
+    xqc_test_mp_round_end_mark = mark;
+    xqc_test_mp_round_end_ret = XQC_ERROR;
+}
+
+/*
+ * A client connected to a server in memory, multipath negotiated, whose
+ * scheduler makes the armed mark at the end of a round.
+ */
 static xqc_test_pair_t *
 xqc_test_multipath_pair(void)
 {
@@ -220,6 +261,9 @@ xqc_test_multipath_pair(void)
     settings.enable_multipath = 1;
     settings.multipath_version = XQC_MULTIPATH_10;
     settings.init_max_path_id = XQC_TEST_MP_MAX_PATH_ID;
+    settings.scheduler_callback = xqc_minrtt_scheduler_cb;
+    settings.scheduler_callback.xqc_scheduler_handle_conn_event
+        = xqc_test_multipath_mark_at_round_end;
 
     pair = xqc_test_pair_connect(&settings);
     CU_ASSERT_PTR_NOT_NULL_FATAL(pair);
@@ -227,6 +271,65 @@ xqc_test_multipath_pair(void)
                     && pair->server.conn->enable_multipath
                            == XQC_CONN_MP_ENABLED);
     return pair;
+}
+
+/*
+ * A path status that the application marks from the scheduler at the end
+ * of a round comes after the round scheduled its packets. The engine sets
+ * its event timer to go off at once, for another pass that sends the
+ * status frame: the server applies the status, with no packet from it and
+ * no timer of the connection. Before, the frame waited for the next one.
+ */
+void
+xqc_test_multipath_mark_at_round_end_sent(void)
+{
+    xqc_test_pair_t  *pair = xqc_test_multipath_pair();
+    xqc_connection_t *conn = pair->client.conn;
+
+    xqc_test_multipath_arm_round_end(conn, xqc_conn_mark_path_standby);
+    CU_ASSERT(
+        xqc_conn_continue_send(pair->client.engine, &conn->scid_set.user_scid)
+        == XQC_OK);
+    CU_ASSERT(xqc_test_mp_round_end_mark == NULL);
+    CU_ASSERT(xqc_test_mp_round_end_ret == XQC_OK);
+    CU_ASSERT(pair->client.wake_after == XQC_TEST_MP_AT_ONCE);
+
+    /* the event timer goes off */
+    xqc_engine_main_logic(pair->client.engine);
+    xqc_test_pair_deliver(&pair->client, &pair->server);
+    CU_ASSERT(pair->server.conn->conn_initial_path->app_path_status
+              == XQC_APP_PATH_STATUS_STANDBY);
+
+    xqc_test_mp_round_end_conn = NULL;
+    xqc_test_pair_destroy(pair);
+}
+
+/*
+ * Marking at the end of a round the status that the path has already sends
+ * nothing and asks for no other pass, so that a scheduler marking at each
+ * round end does not keep the engine running.
+ */
+void
+xqc_test_multipath_mark_at_round_end_unchanged(void)
+{
+    xqc_test_pair_t  *pair = xqc_test_multipath_pair();
+    xqc_connection_t *conn = pair->client.conn;
+
+    CU_ASSERT(conn->conn_initial_path->app_path_status
+              == XQC_APP_PATH_STATUS_AVAILABLE);
+    xqc_test_multipath_arm_round_end(conn, xqc_conn_mark_path_available);
+    CU_ASSERT(
+        xqc_conn_continue_send(pair->client.engine, &conn->scid_set.user_scid)
+        == XQC_OK);
+    CU_ASSERT(xqc_test_mp_round_end_mark == NULL);
+    CU_ASSERT(xqc_test_mp_round_end_ret == XQC_OK);
+    CU_ASSERT(
+        (xqc_test_multipath_queued_frames(conn) & XQC_TEST_MP_STATUS_FRAMES)
+        == 0);
+    CU_ASSERT(!(conn->conn_flag & XQC_CONN_FLAG_NEED_RUN));
+
+    xqc_test_mp_round_end_conn = NULL;
+    xqc_test_pair_destroy(pair);
 }
 
 static int       xqc_test_mp_closes;

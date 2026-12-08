@@ -1391,6 +1391,11 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_multipath_mark_path_refused_no_wakeup",
                         xqc_test_multipath_mark_path_refused_no_wakeup)
+        || !CU_add_test(pSuite, "xqc_test_multipath_mark_at_round_end_sent",
+                        xqc_test_multipath_mark_at_round_end_sent)
+        || !CU_add_test(pSuite,
+                        "xqc_test_multipath_mark_at_round_end_unchanged",
+                        xqc_test_multipath_mark_at_round_end_unchanged)
         || !CU_add_test(pSuite, "xqc_test_multipath_mark_in_destroy_refused",
                         xqc_test_multipath_mark_in_destroy_refused)
         || !CU_add_test(pSuite, "xqc_test_send_ctl_update_rtt_ack_delay_cap",

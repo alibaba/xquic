@@ -528,6 +528,10 @@ main(int argc, char *argv[])
                         xqc_test_conn_close_reason_too_long)
         || !CU_add_test(pSuite, "xqc_test_conn_tls_error_first_writer_wins",
                         xqc_test_conn_tls_error_first_writer_wins)
+        || !CU_add_test(pSuite, "xqc_test_conn_cert_verify_by_application",
+                        xqc_test_conn_cert_verify_by_application)
+        || !CU_add_test(pSuite, "xqc_test_conn_cert_verify_without_callback",
+                        xqc_test_conn_cert_verify_without_callback)
         || !CU_add_test(pSuite, "xqc_test_conn_tls_error_cb_alert_zero",
                         xqc_test_conn_tls_error_cb_alert_zero)
         || !CU_add_test(pSuite, "xqc_test_conn_tls_error_cb_max_alert",

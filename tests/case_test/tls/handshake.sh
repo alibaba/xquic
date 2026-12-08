@@ -473,6 +473,34 @@ fi
 
 }
 
+case_tls_handshake_cert_verify_without_callback()
+{
+    local status
+
+    # The client allows the self-signed certificate (-V 1) but sets no
+    # cert_verify_cb to accept it, so TLS rejects the certificate with
+    # unknown_ca (48), sent as CRYPTO_ERROR 0x130 (RFC 9001 Section 4.8).
+    case_test_stop_server
+    clear_log
+    case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+    ${CLIENT_BIN} -s 1024 -l d -t 1 -E -V 1 -x 948 > stdlog 2>&1
+    status=$?
+    if [[ "${status}" -eq 0 ]] \
+        && grep -aq '|no cert_verify_cb to accept it|' clog \
+        && grep -aq '|ssl alert|level:[0-9]*|alert:48|' clog \
+        && grep -Fq 'conn_err:304,' stdlog \
+        && grep -aq '|with err:0x130|' slog \
+        && ! grep -Fq '>>>>>>>> pass:1' stdlog; then
+        return 0
+    fi
+
+    echo "client exit status: ${status}"
+    grep -a -E 'cert_verify_cb|ssl alert' clog
+    grep -E 'conn_err|>>>>>>>> pass' stdlog
+    grep -a '|with err:' slog
+    return 1
+}
+
 case_tls_handshake_crypto_error_not_fixed_enum()
 {
 
@@ -731,6 +759,7 @@ case_test_case "key_update_old_key_retention" --id 904 --mode self-reporting --r
 case_test_case "key_update_0RTT" --id native --mode self-reporting --run case_tls_handshake_key_update_0RTT
 case_test_case "initial_salt_v1_key_derivation" --id native --mode self-reporting --run case_tls_handshake_initial_salt_v1_key_derivation
 case_test_case "crypto_error_cert_verify" --id native --mode self-reporting --run case_tls_handshake_crypto_error_cert_verify
+case_test_case "cert_verify_without_callback" --id 948 --run case_tls_handshake_cert_verify_without_callback
 case_test_case "crypto_error_not_fixed_enum" --id native --mode self-reporting --run case_tls_handshake_crypto_error_not_fixed_enum
 case_test_case "aead_confidentiality_boundary_updates_keys" --id native --mode self-reporting --run case_tls_handshake_aead_confidentiality_boundary_updates_keys
 case_test_case "aead_confidentiality_exhaustion_stops_sender" --id native --mode self-reporting --run case_tls_handshake_aead_confidentiality_exhaustion_stops_sender

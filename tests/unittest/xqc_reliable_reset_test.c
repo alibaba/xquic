@@ -2,6 +2,7 @@
  * @copyright Copyright (c) 2026, Alibaba Group Holding Limited
  */
 #include <CUnit/CUnit.h>
+#include <limits.h>
 #include "xqc_reliable_reset_test.h"
 #include "xqc_common_test.h"
 #include "src/transport/xqc_conn.h"

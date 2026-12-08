@@ -76,6 +76,11 @@ case_test_stop_server()
     if [[ -n "${CASE_TEST_SERVER_PID:-}" ]]; then
         kill "${CASE_TEST_SERVER_PID}" 2> /dev/null || true
         wait "${CASE_TEST_SERVER_PID}" 2> /dev/null || true
+        # wait returns at once for a server that the worker of an earlier
+        # case started: it is no child of this shell.
+        while kill -0 "${CASE_TEST_SERVER_PID}" 2> /dev/null; do
+            sleep 0.1
+        done
         CASE_TEST_SERVER_PID=""
     fi
 }
@@ -123,33 +128,33 @@ case_test_kill_tree()
 {
     local signal="$1"
     local root_pid="$2"
-    local skip_pid="${3:-}"
+    local child_pids=""
     local child_pid
 
+    # Signal a process before its children, listed beforehand: signalled
+    # after them, a shell could run its next command once they end, and
+    # once it exits, its children are no longer its own.
     if command -v pgrep > /dev/null 2>&1; then
-        while read -r child_pid; do
-            if [[ -n "${child_pid}" && "${child_pid}" != "${skip_pid}" ]]; then
-                case_test_kill_tree "${signal}" "${child_pid}" "${skip_pid}"
-            fi
-        done < <(pgrep -P "${root_pid}" 2> /dev/null || true)
+        child_pids="$(pgrep -P "${root_pid}" 2> /dev/null || true)"
     fi
 
     kill "-${signal}" "${root_pid}" 2> /dev/null || true
+
+    while read -r child_pid; do
+        if [[ -n "${child_pid}" ]]; then
+            case_test_kill_tree "${signal}" "${child_pid}"
+        fi
+    done <<< "${child_pids}"
 }
 
 case_test_case_watchdog_start()
 {
     local name="$1"
     local id="$2"
-    local timeout_s="${3:-${CASE_TEST_CASE_TIMEOUT:-0}}"
-    local owner_pid="$$"
+    local timeout_s="$3"
+    local worker_pid="$4"
 
     CASE_TEST_CASE_WATCHDOG_PID=""
-
-    if ! [[ "${timeout_s}" =~ ^[0-9]+$ ]]; then
-        echo "case_test: CASE_TEST_CASE_TIMEOUT must be a non-negative integer" >&2
-        return 2
-    fi
 
     if [[ "${timeout_s}" -eq 0 ]]; then
         return 0
@@ -157,20 +162,18 @@ case_test_case_watchdog_start()
 
     (
         sleep "${timeout_s}"
-        if kill -0 "${owner_pid}" 2> /dev/null; then
+        if kill -0 "${worker_pid}" 2> /dev/null; then
+            # Once the worker ends, the runner stops this watchdog: it must
+            # end the rest of the case first.
+            trap '' TERM
             echo "[case-test] case-timeout group=${CASE_TEST_GROUP:-} case=${name} id=${id} elapsed=${timeout_s}s"
             if [[ -n "${CASE_TEST_EVENT_FILE:-}" ]]; then
                 printf '%s\t%s\n' "${name}" "fail" >> "${CASE_TEST_EVENT_FILE}"
             fi
-            # This subshell is itself a child of the case shell, whose PID
-            # $$ still holds here: left in the tree, it would signal itself
-            # before the case. sh, exec'd in place of the command
-            # substitution, reports this subshell as its parent.
-            watchdog_pid="$(exec sh -c 'echo "${PPID}"')"
-            case_test_kill_tree TERM "${owner_pid}" "${watchdog_pid}"
+            case_test_kill_tree TERM "${worker_pid}"
             sleep 2
-            if kill -0 "${owner_pid}" 2> /dev/null; then
-                case_test_kill_tree KILL "${owner_pid}" "${watchdog_pid}"
+            if kill -0 "${worker_pid}" 2> /dev/null; then
+                case_test_kill_tree KILL "${worker_pid}"
             fi
         fi
     ) &
@@ -190,10 +193,49 @@ case_test_case_begin()
 {
     local name="$1"
     local id="$2"
-    local timeout_s="${3:-}"
+    local timeout_s="$3"
 
     echo "[case-test] case-start group=${CASE_TEST_GROUP:-} case=${name} id=${id} ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    case_test_case_watchdog_start "${name}" "${id}" "${timeout_s}"
+    if ! [[ "${timeout_s}" =~ ^[0-9]+$ ]]; then
+        echo "case_test: CASE_TEST_CASE_TIMEOUT must be a non-negative integer" >&2
+        return 2
+    fi
+}
+
+# Runs the function of a case in a worker subshell, whose process tree the
+# watchdog of the case ends when the case times out: this shell lives on to
+# record the result and run the next case. The server that the case leaves
+# running, the only state that later cases share with it, comes back
+# through the work directory.
+case_test_case_worker()
+{
+    local name="$1"
+    local id="$2"
+    local timeout_s="$3"
+    local run_func="$4"
+    local output_file="${5:-}"
+    local server_file="${CASE_TEST_WORK_DIR:-.}/case-server.pid"
+    local worker_pid
+    local status=0
+
+    : > "${server_file}"
+    (
+        trap 'printf "%s\n" "${CASE_TEST_SERVER_PID:-}" > "${server_file}"' EXIT
+        if [[ -n "${output_file}" ]]; then
+            exec > "${output_file}" 2>&1
+        fi
+        # errexit does not apply to the case function, as before
+        "${run_func}" || exit "$?"
+    ) &
+    worker_pid="$!"
+    case_test_case_watchdog_start "${name}" "${id}" "${timeout_s}" "${worker_pid}"
+    wait "${worker_pid}" || status="$?"
+    case_test_case_watchdog_stop
+    if [[ -s "${server_file}" ]]; then
+        read -r CASE_TEST_SERVER_PID < "${server_file}" || true
+    fi
+
+    return "${status}"
 }
 
 case_test_case_end()
@@ -202,7 +244,6 @@ case_test_case_end()
     local id="$2"
     local status="$3"
 
-    case_test_case_watchdog_stop
     echo "[case-test] case-end group=${CASE_TEST_GROUP:-} case=${name} id=${id} status=${status} ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     if [[ -n "${CASE_TEST_EVENT_FILE:-}" ]]; then
         printf '%s\t%s\n' "${name}" "${status}" >> "${CASE_TEST_EVENT_FILE}"
@@ -268,7 +309,9 @@ case_test_case()
 case_test_run_self_reporting_case()
 {
     local name="$1"
-    local run_func="$2"
+    local id="$2"
+    local timeout_s="$3"
+    local run_func="$4"
     local case_file_id
     local output_file
     local status
@@ -279,7 +322,7 @@ case_test_run_self_reporting_case()
 
     set +e
     set +o pipefail
-    "${run_func}" > "${output_file}" 2>&1
+    case_test_case_worker "${name}" "${id}" "${timeout_s}" "${run_func}" "${output_file}"
     status="$?"
     set -e
     set -o pipefail
@@ -358,9 +401,10 @@ case_test_run()
         fi
 
         matched=$((matched + 1))
+        timeout_s="${timeout_s:-${CASE_TEST_CASE_TIMEOUT:-0}}"
         case_test_case_begin "${name}" "${id}" "${timeout_s}" || return 2
         if [[ "${mode}" = "self-reporting" ]]; then
-            if case_test_run_self_reporting_case "${name}" "${run_func}"; then
+            if case_test_run_self_reporting_case "${name}" "${id}" "${timeout_s}" "${run_func}"; then
                 case_test_case_end "${name}" "${id}" "pass"
             else
                 case_test_case_end "${name}" "${id}" "fail"
@@ -369,7 +413,7 @@ case_test_run()
             continue
         fi
 
-        if "${run_func}"; then
+        if case_test_case_worker "${name}" "${id}" "${timeout_s}" "${run_func}"; then
             echo ">>>>>>>> pass:1"
             case_print_result "${name}" "pass"
             case_test_case_end "${name}" "${id}" "pass"

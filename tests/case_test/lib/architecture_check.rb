@@ -5,7 +5,7 @@ require "fileutils"
 require "open3"
 require "yaml"
 
-root = ARGV.shift || abort("usage: architecture_check.rb <repo-root> [--ownership|--runner-syntax|--parallel-selftest|--run-dir-selftest|--case-filter-run-dir-selftest|--case-filter-missing-selftest|--case-filter-id-selftest|--event-dedupe-selftest|--coverage-mismatch-selftest|--build-gate-selftest|--parallel-budget-selftest|--parallel-failure-selftest|--case-timeout-selftest|--background-fd-selftest|--wait-for-log-selftest|--binary-log-selftest|--all]")
+root = ARGV.shift || abort("usage: architecture_check.rb <repo-root> [--ownership|--runner-syntax|--parallel-selftest|--run-dir-selftest|--case-filter-run-dir-selftest|--case-filter-missing-selftest|--case-filter-id-selftest|--event-dedupe-selftest|--coverage-mismatch-selftest|--build-gate-selftest|--parallel-budget-selftest|--parallel-failure-selftest|--case-timeout-selftest|--case-server-selftest|--background-fd-selftest|--wait-for-log-selftest|--binary-log-selftest|--all]")
 modes = ARGV.empty? ? ["--all"] : ARGV
 
 def run!(env, *cmd)
@@ -784,19 +784,33 @@ def case_timeout_selftest(root)
 
   manifest_path = File.join(work_dir, "manifest.yml")
   runner_path = File.join(work_dir, "selftest_timeout.sh")
-  after_runner_path = File.join(work_dir, "selftest_after.sh")
+  marker_path = File.join(work_dir, "slow.marker")
+  job_path = File.join(work_dir, "slow.job")
+  # selftest.slow outlives its 1s timeout; its worker records whether TERM
+  # ended it or its 5s job completed. selftest.next, in the same group,
+  # must run after it.
   File.write(runner_path, <<~SH)
     #!/bin/bash
     set -u
     source #{File.join(root, "tests/case_test/lib/common.sh").inspect}
     case_test_group "selftest.timeout"
-    selftest_run()
+    selftest_slow()
     {
-        sleep 5
-        echo "selftest.timeout ...>>>>>>>> pass:1"
-        case_print_result "selftest.timeout" "pass"
+        trap 'echo terminated >> #{marker_path.inspect}; exit 143' TERM
+        sleep 5 &
+        echo "$!" > #{job_path.inspect}
+        wait "$!"
+        echo completed >> #{marker_path.inspect}
+        echo "selftest.slow ...>>>>>>>> pass:1"
+        case_print_result "selftest.slow" "pass"
     }
-    case_test_case "selftest.timeout" --id native --mode self-reporting --run selftest_run
+    selftest_next()
+    {
+        echo "selftest.next ...>>>>>>>> pass:1"
+        case_print_result "selftest.next" "pass"
+    }
+    case_test_case "selftest.slow" --id native --mode self-reporting --run selftest_slow
+    case_test_case "selftest.next" --id native --mode self-reporting --run selftest_next
     if case_test_is_discovery; then
         case_test_run
         exit 0
@@ -804,7 +818,6 @@ def case_timeout_selftest(root)
     case_test_run
   SH
   FileUtils.chmod("+x", runner_path)
-  write_selftest_runner(after_runner_path, root, "selftest.after")
 
   manifest = {
     "version" => 1,
@@ -816,14 +829,6 @@ def case_timeout_selftest(root)
         "runner" => "build/case_test_arch_check_timeout/selftest_timeout.sh",
         "execution" => "implemented",
         "port_offset" => 0
-      },
-      {
-        "id" => "selftest.after",
-        "module" => "common",
-        "source_paths" => ["README.md"],
-        "runner" => "build/case_test_arch_check_timeout/selftest_after.sh",
-        "execution" => "implemented",
-        "port_offset" => 1
       }
     ]
   }
@@ -841,18 +846,121 @@ def case_timeout_selftest(root)
     "--execute", "--module", "common"
   )
   elapsed = Time.now - started_at
+  marker = File.exist?(marker_path) ? File.read(marker_path) : ""
 
   raise "timeout selftest unexpectedly passed\n#{output}" if status.success?
-  raise "case timeout was not reported\n#{output}" unless output.include?("[case-test] case-timeout")
-  # the case sleeps 5s: ended by its 1s timeout, it never reaches its end
-  if output.include?("case-end group=selftest.timeout case=selftest.timeout id=native status=pass")
-    raise "timed-out case kept running\n#{output}"
+  unless output.include?("[case-test] case-timeout group=selftest.timeout case=selftest.slow ")
+    raise "case timeout was not reported\n#{output}"
   end
-  raise "runner did not continue after timeout\n#{output}" unless output.include?("[case-test] selftest.after result=pass")
+  unless marker == "terminated\n"
+    raise "TERM did not end the timed-out worker early: #{marker.inspect}\n#{output}"
+  end
+  begin
+    Process.kill(0, Integer(File.read(job_path)))
+    raise "the job of the timed-out case outlived it\n#{output}"
+  rescue Errno::ESRCH
+    nil
+  end
+  unless output.include?("[case-test:selftest.timeout] selftest.slow >>>>>>>> pass:0") &&
+      output.include?("[case-test:selftest.timeout] selftest.next >>>>>>>> pass:1")
+    raise "the group did not record the timed-out case and run the next one\n#{output}"
+  end
+  unless output.match?(/^\[case-test\] selftest\.timeout result=fail exit=1 elapsed=\d+s run=2 expected=2 ok=1 fail=1 /)
+    raise "the group runner did not outlive the timeout\n#{output}"
+  end
   raise "timeout selftest waited for shard timeout\n#{output}" if elapsed >= 8
 
   puts "case_timeout_selftest=pass"
   puts "elapsed_seconds=#{format("%.3f", elapsed)}"
+end
+
+def case_server_selftest(root)
+  work_dir = File.join(root, "build/case_test_arch_check_server")
+  FileUtils.rm_rf(work_dir)
+  FileUtils.mkdir_p(work_dir)
+
+  manifest_path = File.join(work_dir, "manifest.yml")
+  runner_path = File.join(work_dir, "selftest_server.sh")
+  trace_path = File.join(work_dir, "trace.log")
+  # Each case runs in a worker of its own. The server that one case starts
+  # stays the one that later cases of the group use, stop and replace, and
+  # the runner stops the last one when it exits.
+  File.write(runner_path, <<~SH)
+    #!/bin/bash
+    set -u
+    source #{File.join(root, "tests/case_test/lib/common.sh").inspect}
+    case_test_group "selftest.server"
+    selftest_start()
+    {
+        case_test_start_server sleep 30
+        printf 'start\\t%s\\n' "${CASE_TEST_SERVER_PID}" >> #{trace_path.inspect}
+    }
+    selftest_reuse()
+    {
+        printf 'reuse\\t%s\\n' "${CASE_TEST_SERVER_PID:-}" >> #{trace_path.inspect}
+        kill -0 "${CASE_TEST_SERVER_PID:-}"
+    }
+    selftest_restart()
+    {
+        local first_pid="${CASE_TEST_SERVER_PID:-}"
+
+        case_test_stop_server
+        if kill -0 "${first_pid}" 2> /dev/null; then
+            return 1
+        fi
+        case_test_start_server sleep 30
+        printf 'restart\\t%s\\n' "${CASE_TEST_SERVER_PID}" >> #{trace_path.inspect}
+    }
+    case_test_case "selftest.start" --id native --run selftest_start
+    case_test_case "selftest.reuse" --id native --run selftest_reuse
+    case_test_case "selftest.restart" --id native --run selftest_restart
+    if case_test_is_discovery; then
+        case_test_run
+        exit 0
+    fi
+    trap 'case_test_stop_server' EXIT
+    case_test_run
+  SH
+  FileUtils.chmod("+x", runner_path)
+
+  manifest = {
+    "version" => 1,
+    "groups" => [
+      {
+        "id" => "selftest.server",
+        "module" => "common",
+        "source_paths" => ["README.md"],
+        "runner" => "build/case_test_arch_check_server/selftest_server.sh",
+        "execution" => "implemented",
+        "port_offset" => 0
+      }
+    ]
+  }
+  File.write(manifest_path, manifest.to_yaml)
+
+  output = run!(
+    {
+      "CASE_TEST_MANIFEST" => manifest_path,
+      "CASE_TEST_SERVER_WAIT" => "0",
+      "CASE_TEST_PORT_BASE" => "19500"
+    },
+    "bash", File.join(root, "scripts/case_test.sh"),
+    "--execute", "--module", "common"
+  )
+  trace = File.read(trace_path).lines.map { |line| line.chomp.split("\t") }
+
+  unless trace.map(&:first) == %w[start reuse restart] &&
+      trace[0][1] == trace[1][1] && trace[2][1] != trace[0][1]
+    raise "later cases did not share the server of an earlier case\n#{trace.inspect}\n#{output}"
+  end
+  [trace[0][1], trace[2][1]].each do |pid|
+    Process.kill(0, Integer(pid))
+    raise "server #{pid} outlived the runner\n#{output}"
+  rescue Errno::ESRCH
+    next
+  end
+
+  puts "case_server_selftest=pass"
 end
 
 def background_fd_selftest(root)
@@ -1140,6 +1248,10 @@ end
 
 if modes.include?("--all") || modes.include?("--case-timeout-selftest")
   case_timeout_selftest(root)
+end
+
+if modes.include?("--all") || modes.include?("--case-server-selftest")
+  case_server_selftest(root)
 end
 
 if modes.include?("--all") || modes.include?("--background-fd-selftest")

@@ -343,12 +343,11 @@ fi
 # congestion control reaction. The client path drops every datagram above
 # 1300 bytes, which only PMTUD probes exceed.
 
-# Print the congestion signals of lost PMTUD probes in a client log: a probe
-# marked lost like an ordinary packet, and a congestion event whose largest
-# lost packet is not an ordinary packet marked lost.
-case_congestion_core_probe_congestion()
+# Identify probes from the encrypted datagram length recorded at send time.
+# PMTUD uses short-header packets in the application packet number space (2).
+case_congestion_core_check_probe_loss()
 {
-awk -F'|' '
+LC_ALL=C awk -F'|' '
 function field(prefix,    i) {
     for (i = 1; i <= NF; i++) {
         if (index($i, prefix) == 1) {
@@ -357,22 +356,42 @@ function field(prefix,    i) {
     }
     return ""
 }
+function loss_key() {
+    return field("pns:") ":" field("pkt_num:")
+}
 FNR == NR {
-    if (index($0, "|PMTUD probe lost|")) {
-        probe[field("pns:") ":" field("pkt_num:")] = 1
+    if (index($0, "|enc_size:") && index($0, "|pkt_type:SHORT_HEADER|") &&
+        field("enc_size:") + 0 > 1300) {
+        probe["2:" field("pkt_num:")] = 1
+    } else if (index($0, "|PMTUD probe lost|")) {
+        reported_probe[loss_key()] = 1
     } else if (index($0, "|mark lost|")) {
         marked_sent[field("po_sent_time:")] = 1
     }
     next
 }
-index($0, "|mark lost|") && ((field("pns:") ":" field("pkt_num:")) in probe) {
+index($0, "|PMTUD probe lost|") && (loss_key() in probe) {
+    saw_probe_loss = 1
+}
+index($0, "|mark lost|") && (loss_key() in probe || loss_key() in reported_probe) {
     print
+    failed = 1
 }
 index($0, "|OnLostDetection|largest_lost sent time: ") {
     sent = field("largest_lost sent time: ")
     sub(/[^0-9]+$/, "", sent)
     if (!(sent in marked_sent)) {
         print
+        failed = 1
+    }
+}
+END {
+    if (!saw_probe_loss) {
+        print "No lost PMTUD probe matched an oversized send"
+        failed = 1
+    }
+    if (failed) {
+        exit 1
     }
 }' "$1" "$1"
 }
@@ -391,17 +410,15 @@ clear_log
 echo -e "lost PMTUD probes start no congestion event ...\c"
 ${CLIENT_BIN} -s 1024000 -l d -t 1 -E --pmtud 1 -x 804 > stdlog
 result=`grep ">>>>>>>> pass:1" stdlog`
-probe_lost=`grep -a "|PMTUD probe lost|" clog`
-probe_congestion=`case_congestion_core_probe_congestion clog`
+local probe_status=0
+case_congestion_core_check_probe_loss clog || probe_status=$?
 errlog=`grep_err_log`
-if [ -z "$errlog" ] && [ -n "$result" ] && [ -n "$probe_lost" ] \
-    && [ -z "$probe_congestion" ]; then
+if [ -z "$errlog" ] && [ -n "$result" ] && [ "$probe_status" -eq 0 ]; then
     echo ">>>>>>>> pass:1"
     case_print_result "lost_pmtud_probe_no_congestion_event" "pass"
 else
-    echo ">>>>>>>> pass:0 (result:${result:+y} probe_lost:${probe_lost:+y}" \
-        "probe_congestion:${probe_congestion:+y} errlog:${errlog:+y})"
-    echo "$probe_congestion"
+    echo ">>>>>>>> pass:0 (result:${result:+y} probe_status:$probe_status" \
+        "errlog:${errlog:+y})"
     case_print_result "lost_pmtud_probe_no_congestion_event" "fail"
 fi
 grep_err_log

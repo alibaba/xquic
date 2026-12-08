@@ -54,21 +54,19 @@ unsigned char *xqc_sprintf_num(unsigned char *buf, unsigned char *last,
     uint64_t ui64, unsigned char zero, uintptr_t hexadecimal, uintptr_t width);
 
 static inline xqc_bool_t
-xqc_has_prefix(const uint8_t *p, const uint8_t *e,
-    const char *prefix)
+xqc_has_prefix(const uint8_t *p, const uint8_t *e, const char *prefix)
 {
     size_t len = strlen(prefix);
 
-    return (size_t) (e - p) >= len && memcmp(p, prefix, len) == 0;
+    return (size_t)(e - p) >= len && memcmp(p, prefix, len) == 0;
 }
-
 
 /* what strtoul(p, NULL, XQC_DECIMAL) returns for the bytes before e */
 static inline unsigned long
 xqc_strntoul(const uint8_t *p, const uint8_t *e)
 {
     unsigned long val = 0, digit;
-    xqc_bool_t negative = XQC_FALSE;
+    xqc_bool_t    negative = XQC_FALSE;
 
     while (p < e && isspace(*p)) {
         p++;
@@ -89,7 +87,6 @@ xqc_strntoul(const uint8_t *p, const uint8_t *e)
 
     return negative ? -val : val;
 }
-
 
 static inline int
 xqc_memcpy_with_cap(void *dst, size_t cap, const void *src, size_t n)

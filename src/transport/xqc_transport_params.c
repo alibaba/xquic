@@ -1303,11 +1303,13 @@ xqc_read_transport_params(char *tp_data, size_t tp_data_len, xqc_transport_param
             p += xqc_lengthof("initial_max_streams_uni=");
             params->initial_max_streams_uni = xqc_strntoul(p, e);
 
-        } else if (xqc_has_prefix(p, e, "initial_max_stream_data_bidi_local=")) {
+        } else if (xqc_has_prefix(p, e, "initial_max_stream_data_bidi_local="))
+        {
             p += xqc_lengthof("initial_max_stream_data_bidi_local=");
             params->initial_max_stream_data_bidi_local = xqc_strntoul(p, e);
 
-        } else if (xqc_has_prefix(p, e, "initial_max_stream_data_bidi_remote=")) {
+        } else if (xqc_has_prefix(p, e, "initial_max_stream_data_bidi_remote="))
+        {
             p += xqc_lengthof("initial_max_stream_data_bidi_remote=");
             params->initial_max_stream_data_bidi_remote = xqc_strntoul(p, e);
 
@@ -1332,13 +1334,14 @@ xqc_read_transport_params(char *tp_data, size_t tp_data_len, xqc_transport_param
             if (reset_stream_at_seen) {
                 return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
             }
-            /* Reset validation uses the full record, including any embedded NUL. */
+            /* Validate the full reset record, including any embedded NUL. */
             const uint8_t *end = memchr(p, '\n', cache_end - p);
             if (end == NULL) {
                 end = cache_end;
             }
             uint64_t value;
-            if (xqc_remembered_tp_parse_decimal((const char *)p, end - p, &value)
+            if (xqc_remembered_tp_parse_decimal((const char *)p, end - p,
+                                                &value)
                     != XQC_OK
                 || value > 1)
             {

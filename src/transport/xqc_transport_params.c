@@ -1246,7 +1246,7 @@ xqc_decode_transport_params(xqc_transport_params_t *params,
 
 
 static xqc_int_t
-xqc_remembered_tp_parse_decimal(const uint8_t *data, size_t data_len,
+xqc_remembered_tp_parse_decimal(const char *data, size_t data_len,
     uint64_t *value)
 {
     uint64_t parsed = 0;
@@ -1338,7 +1338,7 @@ xqc_read_transport_params(char *tp_data, size_t tp_data_len, xqc_transport_param
                 end = cache_end;
             }
             uint64_t value;
-            if (xqc_remembered_tp_parse_decimal(p, end - p, &value)
+            if (xqc_remembered_tp_parse_decimal((const char *)p, end - p, &value)
                     != XQC_OK
                 || value > 1)
             {

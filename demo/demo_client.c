@@ -1641,7 +1641,8 @@ xqc_demo_cli_delayed_req_start(int fd, short what, void *arg)
             > task_ctx->schedule.schedule_info[task_idx].req_create_cnt
         && user_conn->ctx->args->req_cfg.idle_gap
         && user_conn->ctx->args->req_cfg.batch_cnt
-        && !user_conn->ctx->args->req_cfg.serial)
+        && (!user_conn->ctx->args->req_cfg.serial
+            || task_ctx->schedule.schedule_info[task_idx].req_create_cnt == 0))
     {
 
         user_conn->ev_idle_restart = event_new(user_conn->ctx->eb, -1, 0, 

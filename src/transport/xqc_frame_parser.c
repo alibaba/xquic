@@ -3579,7 +3579,8 @@ xqc_parse_timestamps_in_ack_ext(xqc_packet_in_t *packet_in, xqc_connection_t *co
      * number of the previous range can, the rest of the frame is read but
      * the frame reports no timestamp.
      */
-    uint8_t below_zero = 0;
+    uint8_t  below_zero = 0;
+    uint64_t delta_count = 0;
     int vlen;
 
     vlen = xqc_vint_read(p, end, &timestamp_range_count);
@@ -3674,9 +3675,15 @@ xqc_parse_timestamps_in_ack_ext(xqc_packet_in_t *packet_in, xqc_connection_t *co
                     ack_ts_info->recv_ts[ack_ts_info->report_num - 1] - (cur_time_delta << timestamp_delta_exponent);
             }
             ack_ts_info->report_num += 1;
-            if (ack_ts_info->report_num > conn->local_settings.max_receive_timestamps_per_ack) {
-                return -XQC_EACK_EXT_ABN_VAL;
-            }
+        }
+        /*
+         * draft-smith-quic-receive-ts-01 Section 5.1: the sum of the
+         * Timestamp Delta Counts of the frame, those of ranges below packet
+         * number 0 included, must not exceed max_receive_timestamps_per_ack.
+         */
+        delta_count += cur_range_length;
+        if (delta_count > conn->local_settings.max_receive_timestamps_per_ack) {
+            return -XQC_EACK_EXT_ABN_VAL;
         }
         is_first_range = 0;
     }

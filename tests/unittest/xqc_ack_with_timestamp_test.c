@@ -584,7 +584,8 @@ xqc_test_ack_with_timestamp_draft_encoding()
  * the smallest packet number of the previous range and wrote milliseconds.
  * Read as the draft defines them, the ranges of such a frame for packets 3,
  * 2 and 0 reach below packet number 0: the frame is read up to its end and
- * reports no timestamp, and the connection stays open.
+ * reports no timestamp, and the connection stays open. Its 3 Timestamp
+ * Deltas still count against max_receive_timestamps_per_ack.
  */
 static void
 xqc_test_ack_with_timestamp_below_zero()
@@ -601,30 +602,37 @@ xqc_test_ack_with_timestamp_below_zero()
         0x01,                   /* 1 ms before packet 2 */
         0x01,                   /* PING, the next frame */
     };
+    /* a limit of 3 Timestamp Deltas, and one of 2 that the frame exceeds */
+    const uint64_t  limits[] = {3, 2};
+    const xqc_int_t results[] = {XQC_OK, -XQC_EACK_EXT_ABN_VAL};
 
-    xqc_connection_t *conn = test_engine_connect();
-    CU_ASSERT_FATAL(conn != NULL);
-    conn->local_settings.extended_ack_features = 2;
-    conn->local_settings.max_receive_timestamps_per_ack = 30;
-    conn->local_settings.receive_timestamps_exponent = 0;
+    for (size_t i = 0; i < sizeof(limits) / sizeof(limits[0]); i++) {
+        xqc_connection_t *conn = test_engine_connect();
+        CU_ASSERT_FATAL(conn != NULL);
+        conn->local_settings.extended_ack_features = 2;
+        conn->local_settings.max_receive_timestamps_per_ack = limits[i];
+        conn->local_settings.receive_timestamps_exponent = 0;
 
-    xqc_packet_in_t packet_in;
-    memset(&packet_in, 0, sizeof(packet_in));
-    packet_in.buf = (unsigned char *)frame;
-    packet_in.pos = (unsigned char *)frame;
-    packet_in.last = (unsigned char *)frame + sizeof(frame);
-    packet_in.pi_pkt.pkt_pns = XQC_PNS_APP_DATA;
-    xqc_ack_info_t           ack_info;
-    xqc_ack_timestamp_info_t ack_ts;
-    ack_ts.report_num = 0;
-    CU_ASSERT(xqc_parse_ack_ext_frame(&packet_in, conn, &ack_info, &ack_ts)
-              == XQC_OK);
-    CU_ASSERT(ack_info.n_ranges == 2);
-    CU_ASSERT(ack_ts.report_num == 0);
-    CU_ASSERT(packet_in.pos == frame + sizeof(frame) - 1);
-    CU_ASSERT(conn->conn_err == 0);
+        xqc_packet_in_t packet_in;
+        memset(&packet_in, 0, sizeof(packet_in));
+        packet_in.buf = (unsigned char *)frame;
+        packet_in.pos = (unsigned char *)frame;
+        packet_in.last = (unsigned char *)frame + sizeof(frame);
+        packet_in.pi_pkt.pkt_pns = XQC_PNS_APP_DATA;
+        xqc_ack_info_t           ack_info;
+        xqc_ack_timestamp_info_t ack_ts;
+        ack_ts.report_num = 0;
+        CU_ASSERT(xqc_parse_ack_ext_frame(&packet_in, conn, &ack_info, &ack_ts)
+                  == results[i]);
+        if (results[i] == XQC_OK) {
+            CU_ASSERT(ack_info.n_ranges == 2);
+            CU_ASSERT(ack_ts.report_num == 0);
+            CU_ASSERT(packet_in.pos == frame + sizeof(frame) - 1);
+            CU_ASSERT(conn->conn_err == 0);
+        }
 
-    xqc_engine_destroy(conn->engine);
+        xqc_engine_destroy(conn->engine);
+    }
 }
 
 void

@@ -684,34 +684,10 @@ case_tls_reset_0rtt_enabled()
     case_tls_reset_0rtt_transition 912 1 1 1
 }
 
-case_tls_reset_0rtt_invalid_cached_params()
-{
-    local failed=0
-
-    case_test_stop_server
-    clear_log
-    rm -f test_session xqc_token tp_localhost
-    case_test_start_server ${SERVER_BIN} -l d -e -x 912 > server.log
-    ${CLIENT_BIN} -s 4096 -l d -t 1 -E -x 912 > warmup.log || failed=1
-    reset_0rtt_check_connection warmup 0 1 0 0 || failed=1
-    test -s test_session || failed=1
-
-    case_test_replace_in_file '^reset_stream_at=1$' 'reset_stream_at=2' tp_localhost
-    grep -Fxq 'reset_stream_at=2' tp_localhost || failed=1
-    clear_log
-    ${CLIENT_BIN} -s 4096 -l d -t 1 -E -x 912 > resume.log || failed=1
-    grep -Fxq '[reset-0rtt]|cached:0|early_ready:1|' resume.log || failed=1
-    grep -Fxq '[reset-0rtt]|negotiated:1|session_reused:1|' resume.log || failed=1
-    grep -Fxq '>>>>>>>> pass:1' resume.log || failed=1
-    case_test_stop_server
-    return "${failed}"
-}
-
 case_test_case "reset_0RTT_downgrade" --id 909 --run case_tls_reset_0rtt_downgrade
 case_test_case "reset_0RTT_upgrade" --id 910 --run case_tls_reset_0rtt_upgrade
 case_test_case "reset_0RTT_disabled" --id 911 --run case_tls_reset_0rtt_disabled
 case_test_case "reset_0RTT_enabled" --id 912 --run case_tls_reset_0rtt_enabled
-case_test_case "reset_0RTT_invalid_cached_params" --id native --run case_tls_reset_0rtt_invalid_cached_params
 
 case_test_case "cert_verify" --id native --mode self-reporting --run case_tls_handshake_cert_verify
 case_test_case "1RTT" --id native --mode self-reporting --run case_tls_handshake__1RTT

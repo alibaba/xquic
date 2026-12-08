@@ -1196,8 +1196,16 @@ xqc_h3_stream_process_request(xqc_h3_stream_t *h3s, unsigned char *data, size_t 
                  * RFC 9114 Sections 4.6 and 7.2.5: a client treats a push ID
                  * above the maximum that it sent in MAX_PUSH_ID as an
                  * H3_ID_ERROR. XQUIC sends no MAX_PUSH_ID, so no push ID is
-                 * valid, as for push streams and CANCEL_PUSH.
+                 * valid, as for push streams and CANCEL_PUSH. The frame
+                 * parser stops after the Push ID, before the limit of the
+                 * field section applies, so the ID is checked first however
+                 * the frame is split across reads.
                  */
+                if (pctx->frame.frame_payload.push_promise.count == 0) {
+                    /* the Push ID is not complete yet */
+                    break;
+                }
+
                 xqc_log(h3s->log, XQC_LOG_ERROR,
                         "|PUSH_PROMISE without MAX_PUSH_ID|");
                 xqc_h3_frm_reset_pctx(pctx);

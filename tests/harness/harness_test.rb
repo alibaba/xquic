@@ -583,6 +583,46 @@ class HarnessTest
     end
   end
 
+  def test_case_804_probe_loss_verdict
+    runner = File.join(ROOT, "tests/case_test/congestion/core.sh")
+    Dir.mktmpdir("case804") do |dir|
+      env = {
+        "CASE_TEST_WORK_DIR" => dir, "CASE_TEST_CASE" => "804",
+        "CASE_TEST_CLIENT_BIN" => "sh client.sh", "CASE_TEST_SERVER_BIN" => "true",
+        "CASE_TEST_SERVER_WAIT" => "0", "CASE_TEST_PORT" => ""
+      }
+      File.write(File.join(dir, "client.sh"), <<~SH)
+        cat fixture > clog
+        echo '>>>>>>>> pass:1'
+      SH
+      fixture = File.join(dir, "fixture")
+      log = <<~LOG
+        |pkt_num:46|enc_size:1452|pkt_type:SHORT_HEADER|
+        |PMTUD probe lost|pns:2|pkt_num:46|
+        |pkt_num:59|enc_size:%d|pkt_type:SHORT_HEADER|
+        |mark lost|pns:2|pkt_num:59|po_sent_time:700|
+        |OnLostDetection|largest_lost sent time: 700|
+      LOG
+      # The same ordinary-loss record is valid at the path MTU and invalid
+      # one byte above it, even when another probe was handled correctly.
+      {1300 => true, 1301 => false}.each do |size, expected|
+        File.write(fixture, format(log, size))
+        output, status = Open3.capture2e(env, "bash", runner)
+        assert status.success? == expected, "datagram size #{size}: #{output}"
+        assert_includes output, "|mark lost|pns:2|pkt_num:59|" unless expected
+      end
+
+      File.write(fixture, format(log, 1300))
+      awk = File.join(dir, "awk")
+      File.write(awk, "#!/bin/sh\nexit 2\n")
+      File.chmod(0o755, awk)
+      output, status = Open3.capture2e(env.merge("PATH" => "#{dir}:#{ENV.fetch('PATH')}"),
+                                       "bash", runner)
+      refute status.success?, output
+      assert_includes output, "probe_status:2"
+    end
+  end
+
   private
 
   def assert(condition, message = "Expected condition to be true")

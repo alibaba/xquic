@@ -96,4 +96,11 @@ void xqc_test_send_ctl_indirect_ack_or_drop_keeps(void);
 void xqc_test_pto_backoff_doubles(void);
 void xqc_test_pto_backoff_capped_after_30_ptos(void);
 
+/*
+ * RFC 9002 Appendix A.10: time threshold loss detection with a clock that
+ * started less than loss_delay ago.
+ */
+void xqc_test_send_ctl_small_clock_marks_at_loss_delay(void);
+void xqc_test_send_ctl_small_clock_defers_before_loss_delay(void);
+
 #endif

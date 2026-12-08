@@ -727,3 +727,29 @@ xqc_test_stream_send_nothing(void)
 
     xqc_engine_destroy(conn->engine);
 }
+
+/*
+ * A FIN alone sent in 0-RTT is kept for 1-RTT with the data pointer of the
+ * send, which may be NULL.
+ */
+void
+xqc_test_stream_buff_fin_only(void)
+{
+    xqc_connection_t        *conn = test_engine_connect();
+    xqc_stream_t            *stream;
+    xqc_list_head_t         *buffs;
+    xqc_stream_write_buff_t *write_buff;
+
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    stream = test_send_stream_create(conn);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+
+    CU_ASSERT_EQUAL(xqc_stream_buff_data(stream, NULL, 0, 1), 0);
+    buffs = &stream->stream_write_buff_list.write_buff_list;
+    CU_ASSERT_FATAL(!xqc_list_empty(buffs));
+    write_buff = xqc_list_entry(buffs->next, xqc_stream_write_buff_t, sw_list);
+    CU_ASSERT_EQUAL(write_buff->data_length, 0);
+    CU_ASSERT_EQUAL(write_buff->fin, 1);
+
+    xqc_engine_destroy(conn->engine);
+}

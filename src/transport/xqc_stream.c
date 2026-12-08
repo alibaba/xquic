@@ -1856,7 +1856,10 @@ xqc_stream_buff_data(xqc_stream_t *stream, unsigned char *send_data, size_t send
         xqc_free(write_buff);
         return -XQC_EMALLOC;
     }
-    memcpy(write_buff->sw_data, send_data, send_data_size);
+    /* a FIN alone may come with a NULL send_data, which memcpy() refuses */
+    if (send_data_size > 0) {
+        memcpy(write_buff->sw_data, send_data, send_data_size);
+    }
     write_buff->data_length = send_data_size;
     write_buff->data_offset += buff_list->total_len;
     write_buff->next_write_offset = 0;

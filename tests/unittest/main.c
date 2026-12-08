@@ -996,6 +996,8 @@ main(int argc, char *argv[])
                         xqc_test_stream_send_data_and_fin)
         || !CU_add_test(pSuite, "xqc_test_stream_send_nothing",
                         xqc_test_stream_send_nothing)
+        || !CU_add_test(pSuite, "xqc_test_stream_buff_fin_only",
+                        xqc_test_stream_buff_fin_only)
         || !CU_add_test(pSuite, "xqc_test_conn_full_budget_duplicate",
                         xqc_test_conn_full_budget_duplicate)
         || !CU_add_test(pSuite, "xqc_test_conn_full_budget_new_frame",

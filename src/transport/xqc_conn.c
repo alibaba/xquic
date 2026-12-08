@@ -4906,19 +4906,20 @@ xqc_conn_record_single(xqc_connection_t *c, xqc_packet_in_t *packet_in)
          * RFC 9000 Section 13.2.5: the ACK Delay counts from the receipt of
          * the packet with the largest packet number, the Largest
          * Acknowledged of the next ACK frame, also when that packet elicits
-         * no acknowledgment.
+         * no acknowledgment. That is the largest packet in the ACK ranges,
+         * which can be below an earlier one once an acknowledged ACK frame
+         * pruned the ranges (xqc_recv_record_del()).
          */
-        if (pkt_num > send_ctl->ctl_largest_received[pns] || send_ctl->ctl_largest_received[pns] == XQC_MAX_UINT64_VALUE) {
+        if (pkt_num == xqc_recv_record_largest(&pn_ctl->ctl_recv_record[pns])) {
             send_ctl->ctl_largest_received[pns] = pkt_num;
             send_ctl->ctl_largest_recv_time[pns] = packet_in->pkt_recv_time;
+
+        } else {
+            out_of_order = 1;
         }
 
         if (XQC_IS_ACK_ELICITING(packet_in->pi_frame_types)) {
             ++send_ctl->ctl_ack_eliciting_pkt[pns];
-        }
-
-        if (pkt_num != xqc_recv_record_largest(&pn_ctl->ctl_recv_record[pns])) {
-            out_of_order = 1;
         }
 
         xqc_maybe_should_ack(c, path, pn_ctl, pns, out_of_order, packet_in->pkt_recv_time);

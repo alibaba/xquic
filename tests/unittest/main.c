@@ -1573,6 +1573,8 @@ main(int argc, char *argv[])
                         xqc_test_alpn_client_handshake_no_alpn)
         || !CU_add_test(pSuite, "xqc_test_ack_delay_from_largest_packet",
                         xqc_test_ack_delay_from_largest_packet)
+        || !CU_add_test(pSuite, "xqc_test_ack_delay_after_ranges_pruned",
+                        xqc_test_ack_delay_after_ranges_pruned)
         /* ADD TESTS HERE */)
     {
         CU_cleanup_registry();

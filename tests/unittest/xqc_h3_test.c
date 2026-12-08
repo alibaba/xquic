@@ -1404,12 +1404,16 @@ xqc_h3_life_on_read(xqc_h3_request_t *h3r, xqc_request_notify_flag_t flag,
         hdrs = xqc_h3_request_recv_headers(h3r, &fin);
         req->headers++;
         req->value = '?';
-        if (hdrs != NULL && hdrs->count == 1
-            && hdrs->headers[0].name.iov_len == 6
-            && memcmp(hdrs->headers[0].name.iov_base, "x-life", 6) == 0
-            && hdrs->headers[0].value.iov_len == 1)
+        if (hdrs != NULL && hdrs->count == 2
+            && hdrs->headers[0].name.iov_len == 7
+            && memcmp(hdrs->headers[0].name.iov_base, ":status", 7) == 0
+            && hdrs->headers[0].value.iov_len == 3
+            && memcmp(hdrs->headers[0].value.iov_base, "200", 3) == 0
+            && hdrs->headers[1].name.iov_len == 6
+            && memcmp(hdrs->headers[1].name.iov_base, "x-life", 6) == 0
+            && hdrs->headers[1].value.iov_len == 1)
         {
-            req->value = *(char *)hdrs->headers[0].value.iov_base;
+            req->value = *(char *)hdrs->headers[1].value.iov_base;
         }
         req->fin |= fin;
     }
@@ -1635,12 +1639,18 @@ xqc_h3_life_teardown(xqc_h3_life_t *t)
 #endif
 }
 
-/* HEADERS: Required Insert Count 1, Base 1, dynamic index 0 (x-life: 0) */
+/*
+ * HEADERS: Required Insert Count 1, Base 1, static index 25 (:status: 200),
+ * then dynamic index 0 (x-life: 0)
+ */
 static const unsigned char xqc_h3_life_headers_0[]
-    = {0x01, 0x03, 0x02, 0x00, 0x80};
-/* HEADERS: Required Insert Count 2, Base 2, dynamic index 1 (x-life: 1) */
+    = {0x01, 0x04, 0x02, 0x00, 0xd9, 0x80};
+/*
+ * HEADERS: Required Insert Count 2, Base 2, static index 25 (:status: 200),
+ * then dynamic index 1 (x-life: 1)
+ */
 static const unsigned char xqc_h3_life_headers_1[]
-    = {0x01, 0x03, 0x03, 0x00, 0x80};
+    = {0x01, 0x04, 0x03, 0x00, 0xd9, 0x80};
 
 /*
  * Two responses block on different entries, the one on the later entry
@@ -1668,7 +1678,7 @@ xqc_test_h3_blocked_life_unblock(void)
               == XQC_OK);
     CU_ASSERT(xqc_h3_life_blocked(a) && xqc_h3_life_blocked(b));
     CU_ASSERT(t.h3c->block_stream_count == 2);
-    CU_ASSERT(t.h3c->total_blocked_buf_size == 2);
+    CU_ASSERT(t.h3c->total_blocked_buf_size == 4);
     CU_ASSERT(a->headers == 0 && b->headers == 0);
 
     /* the first entry resumes a */

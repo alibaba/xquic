@@ -20,7 +20,6 @@
 #include "xqc_h3_test.h"
 #include "xqc_alloc_wrap.h"
 
-
 ssize_t xqc_h3_stream_write_data_to_buffer(xqc_h3_stream_t *h3s, unsigned char *data, uint64_t data_size, uint8_t fin);
 xqc_int_t xqc_decoder_copy_header(xqc_http_header_t *hdr, xqc_var_buf_t *name, xqc_var_buf_t *value);
 /* not exposed in xqc_h3_stream.h, but stable file-scope entry used by tests */
@@ -3918,14 +3917,14 @@ xqc_test_h3_empty_data_fin()
     xqc_h3_msgerr_teardown(h3s, h3c, conn);
 }
 
-
 #ifdef XQC_TEST_ALLOC_WRAP
 
-static int  g_h3r_created, g_h3r_closed;
+static int g_h3r_created, g_h3r_closed;
 
 static ssize_t
 xqc_test_h3r_write(const unsigned char *buf, size_t size,
-    const struct sockaddr *peer_addr, socklen_t peer_addrlen, void *user_data)
+                   const struct sockaddr *peer_addr, socklen_t peer_addrlen,
+                   void *user_data)
 {
     return size;
 }
@@ -3952,13 +3951,52 @@ xqc_test_h3r_close_notify(xqc_h3_request_t *h3_request, void *user_data)
 static int
 xqc_test_h3r_conn_streams(xqc_connection_t *conn)
 {
-    int                 n = 0;
-    xqc_list_head_t    *pos;
+    int              n = 0;
+    xqc_list_head_t *pos;
 
-    xqc_list_for_each(pos, &conn->conn_all_streams) {
+    xqc_list_for_each(pos, &conn->conn_all_streams)
+    {
         n++;
     }
     return n;
+}
+
+/* an engine with an h3 client connection, whose CID is set in *cid */
+static xqc_engine_t *
+xqc_test_h3r_connect(const xqc_cid_t **cid)
+{
+    xqc_engine_t           *engine;
+    xqc_h3_callbacks_t      h3_cbs;
+    xqc_conn_settings_t     settings;
+    xqc_conn_ssl_config_t   conn_ssl;
+    xqc_engine_ssl_config_t ssl;
+
+    xqc_engine_callback_t cb = {
+        .log_callbacks = xqc_null_log_cb,
+        .set_event_timer = xqc_test_h3r_set_timer,
+    };
+    xqc_transport_callbacks_t tcbs = {
+        .write_socket = xqc_test_h3r_write,
+    };
+
+    memset(&ssl, 0, sizeof(ssl));
+    ssl.ciphers = XQC_TLS_CIPHERS;
+    ssl.groups = XQC_TLS_GROUPS;
+    engine = xqc_engine_create(XQC_ENGINE_CLIENT, NULL, &ssl, &cb, &tcbs, NULL);
+    CU_ASSERT_FATAL(engine != NULL);
+
+    memset(&h3_cbs, 0, sizeof(h3_cbs));
+    h3_cbs.h3r_cbs.h3_request_create_notify = xqc_test_h3r_create_notify;
+    h3_cbs.h3r_cbs.h3_request_close_notify = xqc_test_h3r_close_notify;
+    CU_ASSERT_FATAL(xqc_h3_ctx_init(engine, &h3_cbs) == XQC_OK);
+
+    memset(&settings, 0, sizeof(settings));
+    settings.proto_version = XQC_VERSION_V1;
+    memset(&conn_ssl, 0, sizeof(conn_ssl));
+    *cid = xqc_h3_connect(engine, &settings, NULL, 0, "", 0, &conn_ssl, NULL, 0,
+                          NULL);
+    CU_ASSERT_FATAL(*cid != NULL);
+    return engine;
 }
 
 /*
@@ -3972,42 +4010,14 @@ xqc_test_h3r_conn_streams(xqc_connection_t *conn)
 void
 xqc_test_h3_request_create_alloc_failures(void)
 {
-    long                        n;
-    int                         initial, streams;
-    const xqc_cid_t            *cid;
-    xqc_engine_t               *engine;
-    xqc_connection_t           *conn;
-    xqc_h3_request_t           *h3r;
-    xqc_h3_callbacks_t          h3_cbs;
-    xqc_conn_settings_t         settings;
-    xqc_conn_ssl_config_t       conn_ssl;
-    xqc_engine_ssl_config_t     ssl;
-    xqc_engine_callback_t       cb = {
-        .log_callbacks = xqc_null_log_cb,
-        .set_event_timer = xqc_test_h3r_set_timer,
-    };
-    xqc_transport_callbacks_t   tcbs = {
-        .write_socket = xqc_test_h3r_write,
-    };
+    long              n;
+    int               initial, streams;
+    const xqc_cid_t  *cid;
+    xqc_engine_t     *engine;
+    xqc_connection_t *conn;
+    xqc_h3_request_t *h3r;
 
-    memset(&ssl, 0, sizeof(ssl));
-    ssl.ciphers = XQC_TLS_CIPHERS;
-    ssl.groups = XQC_TLS_GROUPS;
-    engine = xqc_engine_create(XQC_ENGINE_CLIENT, NULL, &ssl, &cb, &tcbs,
-                               NULL);
-    CU_ASSERT_FATAL(engine != NULL);
-
-    memset(&h3_cbs, 0, sizeof(h3_cbs));
-    h3_cbs.h3r_cbs.h3_request_create_notify = xqc_test_h3r_create_notify;
-    h3_cbs.h3r_cbs.h3_request_close_notify = xqc_test_h3r_close_notify;
-    CU_ASSERT_FATAL(xqc_h3_ctx_init(engine, &h3_cbs) == XQC_OK);
-
-    memset(&settings, 0, sizeof(settings));
-    settings.proto_version = XQC_VERSION_V1;
-    memset(&conn_ssl, 0, sizeof(conn_ssl));
-    cid = xqc_h3_connect(engine, &settings, NULL, 0, "", 0, &conn_ssl,
-                         NULL, 0, NULL);
-    CU_ASSERT_FATAL(cid != NULL);
+    engine = xqc_test_h3r_connect(&cid);
     conn = xqc_engine_conns_hash_find(engine, cid, 's');
     CU_ASSERT_FATAL(conn != NULL);
 
@@ -4047,12 +4057,50 @@ xqc_test_h3_request_create_alloc_failures(void)
     CU_ASSERT(g_h3r_closed == g_h3r_created);
 }
 
-#else
-
+/*
+ * A request whose creation fails leaves its stream ID to the next request:
+ * nothing was sent on its stream, so the peer did not see the ID (RFC 9000
+ * Section 3.1), and its stream limit (Section 4.6) is not used up. Each
+ * allocation that xqc_h3_request_create() makes fails in turn on a new
+ * connection that allows one bidirectional stream. After a failure, the
+ * next request is created on stream 0, and the limit refuses one more.
+ */
 void
-xqc_test_h3_request_create_alloc_failures(void)
+xqc_test_h3_request_create_failure_keeps_stream_id(void)
 {
-    /* needs the linker's --wrap (see tests/CMakeLists.txt) */
+    long              n;
+    int               created;
+    const xqc_cid_t  *cid;
+    xqc_engine_t     *engine;
+    xqc_connection_t *conn;
+    xqc_h3_request_t *h3r;
+
+    for (n = 1; n < 1000; n++) {
+        engine = xqc_test_h3r_connect(&cid);
+        conn = xqc_engine_conns_hash_find(engine, cid, 's');
+        CU_ASSERT_FATAL(conn != NULL);
+        conn->conn_flow_ctl.fc_max_streams_bidi_can_send = 1;
+
+        xqc_test_alloc_failed = 0;
+        xqc_test_alloc_fail_at = n;
+        xqc_test_alloc_count = 0;
+        h3r = xqc_h3_request_create(engine, cid, NULL, NULL);
+        xqc_test_alloc_count = -1;
+        created = h3r != NULL && !xqc_test_alloc_failed;
+
+        if (h3r == NULL) {
+            h3r = xqc_h3_request_create(engine, cid, NULL, NULL);
+            CU_ASSERT(h3r != NULL && xqc_h3_stream_id(h3r) == 0);
+            CU_ASSERT(xqc_h3_request_create(engine, cid, NULL, NULL) == NULL);
+        }
+
+        xqc_engine_destroy(engine);
+        if (created) {
+            /* nothing failed: the sweep is over */
+            break;
+        }
+    }
+    CU_ASSERT(n > 1 && n < 1000);
 }
 
 #endif

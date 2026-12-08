@@ -769,8 +769,13 @@ main(int argc, char *argv[])
                         xqc_test_h3_pseudo_header_after_regular_rejected)
         || !CU_add_test(pSuite, "xqc_test_h3_empty_data_fin",
                         xqc_test_h3_empty_data_fin)
+#ifdef XQC_TEST_ALLOC_WRAP
         || !CU_add_test(pSuite, "xqc_test_h3_request_create_alloc_failures",
                         xqc_test_h3_request_create_alloc_failures)
+        || !CU_add_test(pSuite,
+                        "xqc_test_h3_request_create_failure_keeps_stream_id",
+                        xqc_test_h3_request_create_failure_keeps_stream_id)
+#endif
         || !CU_add_test(pSuite, "xqc_test_stable", xqc_test_stable)
         || !CU_add_test(pSuite, "xqc_test_dtable", xqc_test_dtable)
         || !CU_add_test(pSuite, "test_2d_hash_table", test_2d_hash_table)

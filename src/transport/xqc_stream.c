@@ -691,7 +691,12 @@ xqc_create_stream_with_conn(xqc_connection_t *conn, xqc_stream_id_t stream_id,
 
 error:
 
-    xqc_destroy_stream(stream);
+    if (stream_id == XQC_UNDEFINE_STREAM_ID) {
+        xqc_destroy_unannounced_stream(stream);
+
+    } else {
+        xqc_destroy_stream(stream);
+    }
     return NULL;
 }
 
@@ -925,6 +930,37 @@ xqc_destroy_stream(xqc_stream_t *stream)
 #undef __calc_delay
 
     xqc_free(stream);
+}
+
+void
+xqc_destroy_unannounced_stream(xqc_stream_t *stream)
+{
+    xqc_connection_t *conn = stream->stream_conn;
+    uint64_t          index = stream->stream_id >> 2;
+    uint64_t         *next_index;
+
+    if (stream->stream_type == XQC_CLI_BID
+        || stream->stream_type == XQC_SVR_BID)
+    {
+        next_index = &conn->cur_stream_id_bidi_local;
+
+    } else {
+        next_index = &conn->cur_stream_id_uni_local;
+    }
+
+    xqc_destroy_stream(stream);
+
+    /*
+     * RFC 9000 Section 3.1 lets an endpoint defer allocating a stream ID
+     * until it sends the first STREAM frame of the stream, and nothing was
+     * sent on this one: unless xqc_gen_stream_id() numbered a stream after
+     * it, its ID goes to the next stream of its type, so the peer's stream
+     * limit is not used up, and no unused lower stream ID is left behind a
+     * later stream.
+     */
+    if (*next_index == index + 1) {
+        *next_index = index;
+    }
 }
 
 void 

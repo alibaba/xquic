@@ -339,7 +339,7 @@ xqc_test_reliable_reset_transport_params(void)
                                         &decoded)
               == -XQC_TLS_MALFORMED_TRANSPORT_PARAM);
 
-    char invalid_decimal[][48] = {
+    char invalid_decimal[][49] = {
         "initial_max_streams_uni=25x\ninitial_max_data=100",
         "initial_max_data=",
         "initial_max_data=4611686018427387904",

@@ -34,6 +34,8 @@ void xqc_test_conn_crypto_error_base_value();
 void xqc_test_transport_error_code_passthrough(void);
 void xqc_test_0rtt_error_wire_codes(void);
 void xqc_test_conn_close_transport_crypto_namespace(void);
+void xqc_test_conn_session_ticket_saved(void);
+void xqc_test_conn_session_ticket_without_save_session_cb(void);
 void xqc_test_conn_close_application_namespace(void);
 void xqc_test_conn_close_reason_phrase(void);
 void xqc_test_conn_close_reason_no_space(void);

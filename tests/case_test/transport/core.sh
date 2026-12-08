@@ -528,6 +528,40 @@ fi
 rm -rf tp_localhost test_session xqc_token
 }
 
+case_transport_core_no_save_callbacks()
+{
+
+case_test_stop_server
+clear_log
+rm -rf tp_localhost test_session xqc_token
+echo -e "client without callbacks to save tokens and tickets ...\c"
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+sleep 1
+${CLIENT_BIN} -s 1024 -l d -t 1 -E -x 766 > stdlog 2>&1
+result=`grep ">>>>>>>> pass:1" stdlog`
+# the client took a NEW_TOKEN frame and, at the 1-RTT level, a session ticket
+token=`grep -a "|token_length:[0-9]*|token:" clog`
+ticket=`grep -a "|xqc_tls_process_crypto_data|level:3|" clog`
+saved=`grep -E "^(save_session_cb|save_tp_cb|xqc_client_save_token) use" stdlog`
+errlog=`grep_err_log`
+if [ -z "$errlog" ] && [ -n "$token" ] && [ -n "$ticket" ] \
+    && [ -z "$saved" ] && [ ! -e test_session ] && [ ! -e xqc_token ] \
+    && [ "$result" == ">>>>>>>> pass:1" ]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "no_save_callbacks" "pass"
+else
+    echo ">>>>>>>> pass:0"
+    case_print_result "no_save_callbacks" "fail"
+    echo "request: ${result:-missing}"
+    echo "NEW_TOKEN: ${token:-missing}"
+    echo "1-RTT CRYPTO: ${ticket:-missing}"
+    echo "$saved"
+    echo "$errlog"
+fi
+
+rm -rf tp_localhost test_session xqc_token
+}
+
 case_transport_core_crypto_previous_level_boundary()
 {
 
@@ -1213,6 +1247,7 @@ case_test_case "max_ack_delay_valid_boundary" --id native --mode self-reporting 
 case_test_case "max_ack_delay_invalid_boundary" --id native --mode self-reporting --run case_transport_core_max_ack_delay_invalid_boundary
 case_test_case "tp_len_exact" --id 764 --mode self-reporting --run case_transport_core_tp_len_exact
 case_test_case "tp_len_past_end" --id 765 --mode self-reporting --run case_transport_core_tp_len_past_end
+case_test_case "no_save_callbacks" --id 766 --mode self-reporting --run case_transport_core_no_save_callbacks
 case_test_case "retry_invalid_token_close" --id 715 --mode self-reporting --run case_transport_core_retry_invalid_token_close
 case_test_case "retry_ignore_old_initial_dcid" --id 716 --mode self-reporting --run case_transport_core_retry_ignore_old_initial_dcid
 case_test_case "crypto_previous_level_boundary" --id native --mode self-reporting --run case_transport_core_crypto_previous_level_boundary

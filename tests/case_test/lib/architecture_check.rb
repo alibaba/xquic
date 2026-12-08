@@ -777,6 +777,13 @@ def parallel_failure_selftest(root)
   puts "parallel_failure_selftest=pass"
 end
 
+def process_alive?(pid)
+  Process.kill(0, pid)
+  true
+rescue Errno::ESRCH
+  false
+end
+
 def case_timeout_selftest(root)
   work_dir = File.join(root, "build/case_test_arch_check_timeout")
   FileUtils.rm_rf(work_dir)
@@ -846,20 +853,31 @@ def case_timeout_selftest(root)
     "--execute", "--module", "common"
   )
   elapsed = Time.now - started_at
-  marker = File.exist?(marker_path) ? File.read(marker_path) : ""
 
-  raise "timeout selftest unexpectedly passed\n#{output}" if status.success?
-  unless output.include?("[case-test] case-timeout group=selftest.timeout case=selftest.slow ")
-    raise "case timeout was not reported\n#{output}"
-  end
+  check_case_timeout_worker(marker_path, job_path, output)
+  check_case_timeout_group(output, status, elapsed)
+  puts "case_timeout_selftest=pass"
+  puts "elapsed_seconds=#{format("%.3f", elapsed)}"
+end
+
+# TERM ended the worker of selftest.slow before its job completed, and the
+# job went with it.
+def check_case_timeout_worker(marker_path, job_path, output)
+  marker = File.exist?(marker_path) ? File.read(marker_path) : ""
   unless marker == "terminated\n"
     raise "TERM did not end the timed-out worker early: #{marker.inspect}\n#{output}"
   end
-  begin
-    Process.kill(0, Integer(File.read(job_path)))
-    raise "the job of the timed-out case outlived it\n#{output}"
-  rescue Errno::ESRCH
-    nil
+  return unless process_alive?(Integer(File.read(job_path)))
+
+  raise "the job of the timed-out case outlived it\n#{output}"
+end
+
+# The group runner recorded the timeout, ran selftest.next, and exited by
+# itself well before the shard timeout.
+def check_case_timeout_group(output, status, elapsed)
+  raise "timeout selftest unexpectedly passed\n#{output}" if status.success?
+  unless output.include?("[case-test] case-timeout group=selftest.timeout case=selftest.slow ")
+    raise "case timeout was not reported\n#{output}"
   end
   unless output.include?("[case-test:selftest.timeout] selftest.slow >>>>>>>> pass:0") &&
       output.include?("[case-test:selftest.timeout] selftest.next >>>>>>>> pass:1")
@@ -869,9 +887,6 @@ def case_timeout_selftest(root)
     raise "the group runner did not outlive the timeout\n#{output}"
   end
   raise "timeout selftest waited for shard timeout\n#{output}" if elapsed >= 8
-
-  puts "case_timeout_selftest=pass"
-  puts "elapsed_seconds=#{format("%.3f", elapsed)}"
 end
 
 def case_server_selftest(root)
@@ -947,18 +962,15 @@ def case_server_selftest(root)
     "bash", File.join(root, "scripts/case_test.sh"),
     "--execute", "--module", "common"
   )
-  trace = File.read(trace_path).lines.map { |line| line.chomp.split("\t") }
+  pids = File.read(trace_path).lines.to_h { |line| line.chomp.split("\t") }
 
-  unless trace.map(&:first) == %w[start reuse restart] &&
-      trace[0][1] == trace[1][1] && trace[2][1] != trace[0][1]
-    raise "later cases did not share the server of an earlier case\n#{trace.inspect}\n#{output}"
+  unless pids.keys == %w[start reuse restart] &&
+      pids["reuse"] == pids["start"] && pids["restart"] != pids["start"]
+    raise "later cases did not share the server of an earlier case\n#{pids.inspect}\n#{output}"
   end
-  [trace[0][1], trace[2][1]].each do |pid|
-    Process.kill(0, Integer(pid))
-    raise "server #{pid} outlived the runner\n#{output}"
-  rescue Errno::ESRCH
-    next
-  end
+
+  alive = pids.values.uniq.select { |pid| process_alive?(Integer(pid)) }
+  raise "servers #{alive.inspect} outlived the runner\n#{output}" unless alive.empty?
 
   puts "case_server_selftest=pass"
 end

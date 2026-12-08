@@ -430,7 +430,7 @@ sleep 1
 
 case_test_stop_server
 > svr_stdlog
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -x 48 > svr_stdlog
+case_test_start_server ${SERVER_BIN} -l d -e -x 48 > svr_stdlog
 sleep 1
 
 rm -f test_session tp_localhost xqc_token

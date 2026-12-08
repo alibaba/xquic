@@ -7426,6 +7426,24 @@ skip_data:
     }
     event_free(user_conn->ev_timeout);
 
+    /*
+     * the other timers of the connection: one that fired for the last time
+     * is no longer in the event base, and its memory would only be reachable
+     * through user_conn
+     */
+    if (user_conn->ev_epoch) {
+        event_free(user_conn->ev_epoch);
+    }
+    if (user_conn->ev_abs_timeout) {
+        event_free(user_conn->ev_abs_timeout);
+    }
+    if (user_conn->ev_path) {
+        event_free(user_conn->ev_path);
+    }
+    if (user_conn->ev_request) {
+        event_free(user_conn->ev_request);
+    }
+
     if (user_conn->dgram_blk) {
         if (user_conn->dgram_blk->data) {
             free(user_conn->dgram_blk->data);

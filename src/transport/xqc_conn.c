@@ -2104,6 +2104,20 @@ xqc_conn_schedule_packets(xqc_connection_t *conn,  xqc_list_head_t *head,
 
     xqc_list_for_each_safe(pos, next, head) {
         packet_out = xqc_list_entry(pos, xqc_packet_out_t, po_list);
+
+        /*
+         * A copy of a packet acknowledged since holds nothing left to
+         * deliver, wherever it is queued: a frozen path also returns its
+         * unsent copies to the normal send queue. Drop it before it takes
+         * congestion window from the packets after it, as the send loops
+         * would drop it unsent.
+         */
+        if (xqc_has_packet_number(&packet_out->po_pkt)
+            && xqc_send_ctl_indirectly_ack_or_drop_po(conn, packet_out))
+        {
+            continue;
+        }
+
         /* 1. 已设置特定路径发送的包，例如：PATH_CHALLENGE PATH_RESPONSE MP_ACK(原路径ACK) */
         if (xqc_packet_out_on_specific_path(conn, packet_out, &path)) {
             if (path == NULL) {
@@ -2872,24 +2886,20 @@ xqc_conn_drop_obsolete_packets_in(xqc_connection_t *conn, xqc_list_head_t *head)
 }
 
 /*
- * Drop the queued packets that an acknowledgment made useless, such as a
- * copy made for retransmission of a packet that was acknowledged since, as
- * the send loops would. Scheduled, they would count against the congestion
- * window of their path and keep the data still to send from being
- * scheduled, then be dropped unsent: a round could send nothing, with
- * nothing in flight and no timer to start another one.
+ * Drop the packets that a round could not send, left on their path, that
+ * an acknowledgment made useless since, such as a copy made for
+ * retransmission of a packet that was acknowledged after all, as the send
+ * loops would. They count against the congestion window of their path and
+ * would keep the data still to send from being scheduled, then be dropped
+ * unsent: a round could send nothing, with nothing in flight and no timer
+ * to start another one. xqc_conn_schedule_packets() drops the queued ones.
  */
 static void
-xqc_conn_drop_obsolete_packets(xqc_connection_t *conn)
+xqc_conn_drop_obsolete_scheduled_packets(xqc_connection_t *conn)
 {
-    xqc_send_queue_t *send_queue = conn->conn_send_queue;
-    xqc_list_head_t  *pos, *next;
-    xqc_path_ctx_t   *path;
-    int               send_type;
-
-    xqc_conn_drop_obsolete_packets_in(conn,
-                                      &send_queue->sndq_pto_probe_packets);
-    xqc_conn_drop_obsolete_packets_in(conn, &send_queue->sndq_lost_packets);
+    xqc_list_head_t *pos, *next;
+    xqc_path_ctx_t  *path;
+    int              send_type;
 
     xqc_list_for_each_safe(pos, next, &conn->conn_paths_list)
     {
@@ -2904,7 +2914,7 @@ xqc_conn_drop_obsolete_packets(xqc_connection_t *conn)
 void
 xqc_conn_schedule_packets_to_paths(xqc_connection_t *conn)
 {
-    xqc_conn_drop_obsolete_packets(conn);
+    xqc_conn_drop_obsolete_scheduled_packets(conn);
     xqc_conn_schedule_start(conn);
 
     /* do neither CC nor Pacing */

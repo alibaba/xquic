@@ -5,10 +5,12 @@
 #ifndef XQC_COMMON_TEST_H
 #define XQC_COMMON_TEST_H
 
+#include <netinet/in.h>
 #include "src/common/xqc_queue.h"
 #include "src/common/xqc_hash.h"
 #include "xquic/xquic.h"
 #include "src/common/xqc_log.h"
+#include "src/transport/xqc_defs.h"
 #include "src/transport/xqc_engine.h"
 
 void xqc_test_common();
@@ -36,5 +38,44 @@ xqc_engine_t *test_create_engine_server();
 
 
 extern const xqc_log_callbacks_t xqc_null_log_cb;
+
+/* the datagrams that a side of a test pair can write between deliveries */
+#define XQC_TEST_PAIR_MAX_DGRAMS 64
+
+typedef struct xqc_test_dgram_s {
+    unsigned char buf[XQC_CONN_MAX_UDP_PAYLOAD_SIZE];
+    size_t        len;
+} xqc_test_dgram_t;
+
+typedef struct xqc_test_endpoint_s xqc_test_endpoint_t;
+
+/* called when the connection of a side of a test pair is destroyed */
+typedef void (*xqc_test_endpoint_close_pt)(xqc_test_endpoint_t *ep);
+
+/*
+ * A side of a client and server pair connected in memory: out holds the
+ * datagrams written since the last delivery, and wake_after the last event
+ * timer that the engine set, in microseconds.
+ */
+struct xqc_test_endpoint_s {
+    xqc_engine_t              *engine;
+    xqc_connection_t          *conn;
+    struct sockaddr_in         addr;
+    xqc_test_dgram_t           out[XQC_TEST_PAIR_MAX_DGRAMS];
+    size_t                     out_cnt;
+    xqc_usec_t                 wake_after;
+    xqc_test_endpoint_close_pt on_close;
+};
+
+typedef struct xqc_test_pair_s {
+    xqc_test_endpoint_t client;
+    xqc_test_endpoint_t server;
+} xqc_test_pair_t;
+
+/* a client and a server connected in memory */
+xqc_test_pair_t *xqc_test_pair_connect(const xqc_conn_settings_t *settings);
+void xqc_test_pair_deliver(xqc_test_endpoint_t *from, xqc_test_endpoint_t *to);
+void xqc_test_pair_exchange(xqc_test_pair_t *pair);
+void xqc_test_pair_destroy(xqc_test_pair_t *pair);
 
 #endif

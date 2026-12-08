@@ -419,6 +419,56 @@ xqc_test_h3_push_promise_push_id_length(void)
     }
 }
 
+/*
+ * The Encoded Field Section of a PUSH_PROMISE takes at most
+ * XQC_H3_PUSH_PROMISE_MAX_PAYLOAD_SIZE bytes. A longer one is refused even
+ * when its length is 2^32 bytes or more, beyond a 32-bit size_t.
+ */
+void
+xqc_test_h3_push_promise_payload_limit(void)
+{
+    static const struct {
+        uint64_t   section_len;
+        xqc_bool_t accepted;
+    } cases[] = {
+        {XQC_H3_PUSH_PROMISE_MAX_PAYLOAD_SIZE, XQC_TRUE},
+        {XQC_H3_PUSH_PROMISE_MAX_PAYLOAD_SIZE + 1, XQC_FALSE},
+        {((uint64_t)1 << 32) + 1, XQC_FALSE},
+        {((uint64_t)1 << 32) + XQC_H3_PUSH_PROMISE_MAX_PAYLOAD_SIZE, XQC_FALSE},
+    };
+    static const size_t steps[] = {1, 64};
+    unsigned char       buf[18];
+    xqc_h3_frame_pctx_t pctx;
+    ssize_t             processed;
+    size_t              i, s;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        /*
+         * The frame length and Push ID 5 in 8 bytes each, then the first
+         * byte of the Encoded Field Section.
+         */
+        buf[0] = XQC_H3_FRM_PUSH_PROMISE;
+        xqc_vint_write(buf + 1, cases[i].section_len + 8, 3, 8);
+        xqc_vint_write(buf + 9, 5, 3, 8);
+        buf[17] = 'a';
+
+        for (s = 0; s < sizeof(steps) / sizeof(steps[0]); s++) {
+            memset(&pctx, 0, sizeof(pctx));
+            processed
+                = xqc_test_h3_parse_frame_by(buf, sizeof(buf), steps[s], &pctx);
+            if (cases[i].accepted) {
+                /* the parser reads on into the Encoded Field Section */
+                CU_ASSERT(processed == (ssize_t)sizeof(buf));
+                CU_ASSERT(pctx.state == XQC_H3_FRM_STATE_PAYLOAD);
+
+            } else {
+                CU_ASSERT(processed == -XQC_H3_DECODE_ERROR);
+            }
+            xqc_h3_frm_reset_pctx(&pctx);
+        }
+    }
+}
+
 void
 xqc_test_ins()
 {

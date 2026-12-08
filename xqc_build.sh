@@ -140,14 +140,23 @@ generate_plat_spec() {
     echo $plat_spec
 }
 
+# The absolute path of a directory that create_dir_force made: a relative
+# path is relative to the current directory, like the one it was made in.
+abs_dir() {
+    case $1 in
+        /*) echo "$1" ;;
+        *) echo "$PWD/$1" ;;
+    esac
+}
+
 create_dir_force build $build_dir
-# to absoulute path 
-build_dir=$cur_dir/$build_dir
+build_dir=$(abs_dir "$build_dir")
 
 create_dir_force artifact $artifact_dir
-artifact_dir=$cur_dir/$artifact_dir
+artifact_dir=$(abs_dir "$artifact_dir")
 
-cd $build_dir 
+# The loop below deletes files in the current directory.
+cd "$build_dir" || exit 1
 
 for i in "${archs[@]}" ;
 do
@@ -164,7 +173,7 @@ do
     # space-separated flags and $configures is expanded unquoted.
     "${CMAKE_CMD}"  $configures  $(generate_plat_spec $i ) \
         ${extra_c_flags:+"-DCMAKE_C_FLAGS=$extra_c_flags"} \
-        -DLIBRARY_OUTPUT_PATH=`pwd`/outputs/ ..
+        -DLIBRARY_OUTPUT_PATH=`pwd`/outputs/ "$cur_dir"
     make -j 4
     if [ $? != 0 ] ; then
         exit 1

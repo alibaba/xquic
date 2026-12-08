@@ -1754,11 +1754,14 @@ xqc_stream_send(xqc_stream_t *stream, unsigned char *send_data, size_t send_data
             check_app_limit = 0;
         }
 
-        ret = xqc_write_stream_frame_to_packet(conn, stream, pkt_type,
-                                               fin,
-                                               send_data + offset,
-                                               send_data_size - offset,
-                                               &send_data_written);
+        /*
+         * A FIN alone may come with a NULL send_data, and adding even 0 to
+         * a null pointer is undefined: pass it on as it is.
+         */
+        ret = xqc_write_stream_frame_to_packet(
+            conn, stream, pkt_type, fin,
+            fin_only ? send_data : send_data + offset, send_data_size - offset,
+            &send_data_written);
         if (ret) {
             xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_write_stream_frame_to_packet error|");
             XQC_CONN_ERR(conn, TRA_INTERNAL_ERROR);

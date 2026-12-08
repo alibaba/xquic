@@ -562,7 +562,11 @@ xqc_demo_svr_hq_send_file(xqc_hq_request_t *hqr, xqc_demo_svr_user_stream_t *use
 
     /* a response without data, for an empty or a missing file: a FIN */
     if (res->total_len == 0) {
-        ret = xqc_demo_svr_send_rsp_resource(user_stream, "", 0, 1);
+        ret = xqc_hq_request_send_rsp(hqr, (const uint8_t *)"", 0, 1);
+        if (ret == -XQC_EAGAIN) {
+            /* the next write notification sends it */
+            return 0;
+        }
         return ret < 0 ? -1 : 1;
     }
 

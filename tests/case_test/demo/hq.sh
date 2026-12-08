@@ -306,10 +306,11 @@ demo_client_delayed_batches()
     return "${status}"
 }
 
-# demo_client fetches /<file> from demo_server over <alpn>, within a
-# 10-second life time. It returns 0 when the client exits with status 0
-# after its request ended, with an empty response and, over h3, the
-# <status> given.
+# demo_client fetches /<file> from demo_server over <alpn>, h3 or hq
+# (hq-interop), within a 10-second life time. It returns 0 when the client
+# exits with status 0 after the response of its request ended without a
+# body: over h3 with the <status> given and content-length 0, over
+# hq-interop, which has no status, with a FIN.
 demo_server_no_content_run()
 {
     local alpn="$1"
@@ -333,6 +334,13 @@ demo_server_no_content_run()
     [[ ! -s "demo-no-content-dl/${file}" ]] || return 1
     if [[ "${alpn}" = h3 ]]; then
         grep -q "^:status = ${status}$" stdlog || return 1
+        grep -q '^content-length = 0$' stdlog || return 1
+        grep -q 'recv_fin:1, err:0,' stdlog || return 1
+    else
+        # the record of a request whose response delivered its FIN
+        grep -aq '>>>>>>>> request time cost:' stdlog || return 1
+        grep -aEq ', req: [^,]*, send_body_size:[0-9]+, recv_body_size:0 ' \
+            stdlog || return 1
     fi
 }
 
@@ -359,7 +367,7 @@ demo_server_empty_file()
 
     demo_server_no_content_start
     demo_server_no_content_run h3 empty 200 || status=1
-    demo_server_no_content_run hq-interop empty || status=1
+    demo_server_no_content_run hq empty || status=1
     case_test_stop_server
     case_test_snapshot_case_logs demo_server_empty_file
     rm -f session_ticket transport_params token
@@ -375,7 +383,7 @@ demo_server_missing_file()
 
     demo_server_no_content_start
     demo_server_no_content_run h3 missing 404 || status=1
-    demo_server_no_content_run hq-interop missing || status=1
+    demo_server_no_content_run hq missing || status=1
     case_test_stop_server
     case_test_snapshot_case_logs demo_server_missing_file
     rm -f session_ticket transport_params token

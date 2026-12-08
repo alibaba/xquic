@@ -1721,7 +1721,11 @@ xqc_stream_send(xqc_stream_t *stream, unsigned char *send_data, size_t send_data
     }
     while (offset < send_data_size || fin_only) {
 
-        if (pkt_type == XQC_PTYPE_SHORT_HEADER) {
+        /*
+         * RFC 9000 Section 4.5: the final size of a FIN without data is the
+         * current offset, within the limits already, so it uses no credit.
+         */
+        if (pkt_type == XQC_PTYPE_SHORT_HEADER && !fin_only) {
             ret = xqc_stream_do_send_flow_ctl(stream);
             if (ret) {
                 ret = -XQC_EAGAIN;

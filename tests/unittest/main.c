@@ -376,6 +376,10 @@ main(int argc, char *argv[])
                         xqc_test_hq_request_recv)
         || !CU_add_test(pSuite, "xqc_test_hq_request_recv_errors",
                         xqc_test_hq_request_recv_errors)
+        || !CU_add_test(pSuite, "xqc_test_hq_request_send_rsp_fin",
+                        xqc_test_hq_request_send_rsp_fin)
+        || !CU_add_test(pSuite, "xqc_test_hq_request_send_rsp_pending",
+                        xqc_test_hq_request_send_rsp_pending)
         || !CU_add_test(pSuite, "xqc_test_cid_active_limit",
                         xqc_test_cid_active_limit)
         || !CU_add_test(pSuite, "xqc_test_cid_handshake_exclusion",
@@ -848,6 +852,10 @@ main(int argc, char *argv[])
                         xqc_test_uni_stream_credit_exhausted)
         || !CU_add_test(pSuite, "xqc_test_uni_stream_credit_not_exhausted",
                         xqc_test_uni_stream_credit_not_exhausted)
+        || !CU_add_test(pSuite, "xqc_test_flow_ctl_fin_without_credit",
+                        xqc_test_flow_ctl_fin_without_credit)
+        || !CU_add_test(pSuite, "xqc_test_flow_ctl_fin_blocked",
+                        xqc_test_flow_ctl_fin_blocked)
         || !CU_add_test(pSuite, "xqc_test_recv_record", xqc_test_recv_record)
         || !CU_add_test(pSuite, "xqc_test_recv_timestamps_range_flag",
                         xqc_test_recv_timestamps_range_flag)

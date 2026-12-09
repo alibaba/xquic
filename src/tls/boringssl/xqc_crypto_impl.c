@@ -7,6 +7,18 @@
 #include <openssl/aes.h>
 #include <openssl/chacha.h>
 #include <openssl/mem.h>
+#include <string.h>
+
+#if defined(__GNUC__) || defined(__clang__)
+#define XQC_HP_MASK_COLD __attribute__((noinline, cold))
+#elif defined(_MSC_VER)
+#define XQC_HP_MASK_COLD __declspec(noinline)
+#else
+#define XQC_HP_MASK_COLD
+#endif
+
+/* RFC 9001 Section 5.4.1: 1 header byte plus up to 4 packet number bytes */
+#define XQC_HP_MASK_FAST_LEN 5
 
 void *
 xqc_aead_ctx_new(const xqc_pkt_protect_aead_t *pp_aead, xqc_key_type_t type,
@@ -119,6 +131,17 @@ xqc_hp_ctx_free(void *hp_ctx)
     }
 }
 
+static XQC_HP_MASK_COLD void
+xqc_bssl_hp_mask_xor(uint8_t *dest, const uint8_t *block,
+                     const uint8_t *plaintext, size_t plaintextlen)
+{
+    size_t i;
+
+    for (i = 0; i < plaintextlen; i++) {
+        dest[i] = block[i] ^ plaintext[i];
+    }
+}
+
 /*
  * RFC 9001 Section 5.4.3: the AES-based header protection mask is
  * AES-ECB(hp_key, sample), the first block of AES-CTR with the sample as
@@ -133,27 +156,40 @@ xqc_bssl_hp_mask(const xqc_hdr_protect_cipher_t *hp_cipher, void *hp_ctx,
     const uint8_t *sample, size_t samplelen)
 {
     uint8_t block[AES_BLOCK_SIZE];
-    size_t  i;
 
     (void)hp_cipher;
     (void)key;
     (void)keylen;
 
-    if (hp_ctx == NULL) {
+    if (XQC_UNLIKELY(hp_ctx == NULL)) {
         return -XQC_TLS_INVALID_ARGUMENT;
     }
 
-    if (samplelen < AES_BLOCK_SIZE || plaintextlen > AES_BLOCK_SIZE
-        || plaintextlen > destcap)
+    if (XQC_UNLIKELY(samplelen < AES_BLOCK_SIZE || plaintextlen > AES_BLOCK_SIZE
+                     || plaintextlen > destcap))
     {
         return -XQC_TLS_ENCRYPT_DATA_ERROR;
     }
 
     AES_ecb_encrypt(sample, block, (const AES_KEY *)hp_ctx, AES_ENCRYPT);
 
-    for (i = 0; i < plaintextlen; i++) {
-        dest[i] = block[i] ^ plaintext[i];
+    if (XQC_LIKELY(plaintextlen == XQC_HP_MASK_FAST_LEN)) {
+        uint32_t b4;
+        uint32_t p4;
+        uint32_t d4;
+        uint8_t  b5;
+
+        memcpy(&b4, block, sizeof(b4));
+        memcpy(&p4, plaintext, sizeof(p4));
+        b5 = block[4] ^ plaintext[4];
+        d4 = b4 ^ p4;
+        memcpy(dest, &d4, sizeof(d4));
+        dest[4] = b5;
+
+    } else {
+        xqc_bssl_hp_mask_xor(dest, block, plaintext, plaintextlen);
     }
+
     *destlen = plaintextlen;
 
     return XQC_OK;

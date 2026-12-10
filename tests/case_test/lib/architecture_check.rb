@@ -94,12 +94,13 @@ end
 
 # Returns the indexes of the lines that run an exit command outside any
 # parentheses: an exit inside ( ... ) or $( ... ) ends only that subshell.
+# Ruby 2.6, the system Ruby of macOS, has no filter_map.
 def exit_command_indexes(lines)
   depth = 0
-  shell_code_lines(lines).each_with_index.filter_map do |code, index|
+  shell_code_lines(lines).each_with_index.each_with_object([]) do |(code, index), indexes|
     depths = paren_depths(code, depth)
     depth = depths.last
-    index if code.to_enum(:scan, EXIT_COMMAND).any? { depths[Regexp.last_match.end(0) - 1].zero? }
+    indexes << index if code.to_enum(:scan, EXIT_COMMAND).any? { depths[Regexp.last_match.end(0) - 1].zero? }
   end
 end
 

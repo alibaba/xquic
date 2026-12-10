@@ -102,7 +102,8 @@ Shard observability is controlled by environment variables:
 - `CASE_TEST_SERVER_STOP_TIMEOUT`: seconds that `case_test_stop_server` waits
   for the server after SIGTERM; default `10`, `0` waits without a limit. A
   server that still runs then gets SIGKILL, the shard log records
-  `server-stop-timeout`, and the running case fails.
+  `server-stop-timeout` from stderr, and the case that started the server
+  fails, or the running case for a server that no case started.
 - `CASE_TEST_CASE_TIMEOUT`: per-case timeout in seconds; default `0`
   disables it. When it fires, the shard log records the active case as
   `case-timeout`, terminates that case's subprocess tree, and reports the case
@@ -312,6 +313,13 @@ CASE_TEST_DISCOVER=1 CASE_TEST_GROUP=transport.fec \
     CASE_TEST_MODULE=transport CASE_TEST_FEATURE=fec \
     bash tests/case_test/transport/fec.sh
 ```
+
+Start `test_server` with `case_test_start_server` and no `stdbuf` wrapper.
+`test_server` line-buffers its stdout, so `svr_stdlog` gets each line as the
+server prints it. In an AddressSanitizer build that uses the shared ASan
+runtime, GCC's default, the library that `stdbuf` preloads comes before that
+runtime, and the server aborts at startup. The architecture check rejects
+`stdbuf` in group runners.
 
 ### Add A New FEC Endpoint Case
 

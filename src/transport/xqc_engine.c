@@ -849,9 +849,20 @@ void xqc_engine_main_logic_internal(xqc_engine_t *engine) {
     engine->eng_flag &= ~XQC_ENG_FLAG_NO_DESTROY;
 }
 
-void 
+void
 xqc_engine_conn_logic(xqc_engine_t *engine, xqc_connection_t *conn)
 {
+    /*
+     * The connection is processed now, or in the pass of the engine that
+     * runs: it leaves the wakeup queue, where it would keep the time it was
+     * due at before this processing, for the active queue. A closed one
+     * waits for its destruction where it is.
+     */
+    if (conn->conn_state != XQC_CONN_STATE_CLOSED) {
+        xqc_engine_remove_wakeup_queue(engine, conn);
+        xqc_engine_add_active_queue(engine, conn);
+    }
+
     if (engine->eng_flag & XQC_ENG_FLAG_RUNNING) {
         xqc_log(conn->log, XQC_LOG_DEBUG, 
                 "|engine is running on conn:%s|", xqc_conn_addr_str(conn));

@@ -1670,12 +1670,13 @@ xqc_set_application_path_status(xqc_path_ctx_t *path, xqc_app_path_status_t stat
 
 /*
  * Apply the status that the application marks on an active path, then
- * process the connection: the status frame, and the packets that a frozen
- * path hands over for retransmission, leave now. Otherwise they wait for
- * the next packet or timer, and an idle connection may have neither.
- * Marked from an engine callback, once the packets of the connection's
- * pass are scheduled, they need another pass: XQC_CONN_FLAG_NEED_RUN asks
- * for it. A status the path has already sends nothing and asks for none.
+ * have the engine process the connection: the status frame, and the
+ * packets that a frozen path hands over for retransmission, leave now.
+ * Otherwise they wait for the next packet or timer, and an idle connection
+ * may have neither. Marked from an engine callback, once the packets of
+ * the connection's pass are scheduled, they need another pass:
+ * XQC_CONN_FLAG_NEED_RUN asks for it. A status the path has already sends
+ * nothing and asks for none.
  */
 static xqc_int_t
 xqc_conn_apply_marked_path_status(xqc_engine_t *engine, xqc_connection_t *conn,
@@ -1694,9 +1695,6 @@ xqc_conn_apply_marked_path_status(xqc_engine_t *engine, xqc_connection_t *conn,
     }
 
     conn->conn_flag |= XQC_CONN_FLAG_NEED_RUN;
-    xqc_engine_remove_wakeup_queue(engine, conn);
-    xqc_engine_add_active_queue(engine, conn);
-
     xqc_engine_conn_logic(engine, conn);
     return XQC_OK;
 }

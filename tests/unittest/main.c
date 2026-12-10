@@ -1437,11 +1437,10 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_path_validation_timer_not_extended_by_packet",
                         xqc_test_path_validation_timer_not_extended_by_packet)
-        || !CU_add_test(pSuite, "xqc_test_multipath_mark_path_wakes_conn",
-                        xqc_test_multipath_mark_path_wakes_conn)
-        || !CU_add_test(pSuite,
-                        "xqc_test_multipath_mark_path_refused_no_wakeup",
-                        xqc_test_multipath_mark_path_refused_no_wakeup)
+        || !CU_add_test(pSuite, "xqc_test_multipath_mark_idle_conn_sent",
+                        xqc_test_multipath_mark_idle_conn_sent)
+        || !CU_add_test(pSuite, "xqc_test_multipath_mark_refused_not_sent",
+                        xqc_test_multipath_mark_refused_not_sent)
         || !CU_add_test(pSuite, "xqc_test_multipath_mark_at_round_end_sent",
                         xqc_test_multipath_mark_at_round_end_sent)
         || !CU_add_test(pSuite,

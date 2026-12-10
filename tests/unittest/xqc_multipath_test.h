@@ -5,8 +5,8 @@
 #ifndef XQC_MULTIPATH_TEST_H
 #define XQC_MULTIPATH_TEST_H
 
-void xqc_test_multipath_mark_path_wakes_conn(void);
-void xqc_test_multipath_mark_path_refused_no_wakeup(void);
+void xqc_test_multipath_mark_idle_conn_sent(void);
+void xqc_test_multipath_mark_refused_not_sent(void);
 void xqc_test_multipath_mark_at_round_end_sent(void);
 void xqc_test_multipath_mark_at_round_end_unchanged(void);
 void xqc_test_multipath_mark_in_destroy_refused(void);

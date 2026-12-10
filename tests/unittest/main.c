@@ -405,6 +405,16 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_cid_confirm_server_keeps_client_first_dcid",
                         xqc_test_cid_confirm_server_keeps_client_first_dcid)
+        || !CU_add_test(pSuite, "xqc_test_cid_replace_handshake_cid_at_limit",
+                        xqc_test_cid_replace_handshake_cid_at_limit)
+        || !CU_add_test(pSuite, "xqc_test_cid_replace_kept_first_dcid_at_limit",
+                        xqc_test_cid_replace_kept_first_dcid_at_limit)
+        || !CU_add_test(pSuite, "xqc_test_cid_retired_freed_when_acked",
+                        xqc_test_cid_retired_freed_when_acked)
+        || !CU_add_test(pSuite, "xqc_test_cid_retired_unacked_limit",
+                        xqc_test_cid_retired_unacked_limit)
+        || !CU_add_test(pSuite, "xqc_test_cid_retired_reset_token_ignored",
+                        xqc_test_cid_retired_reset_token_ignored)
         || !CU_add_test(pSuite, "xqc_test_get_random", xqc_test_get_random)
         || !CU_add_test(pSuite, "xqc_test_engine_create", xqc_test_engine_create)
         || !CU_add_test(pSuite, "xqc_test_engine_drop_small_initial", xqc_test_engine_drop_small_initial)

@@ -1064,6 +1064,66 @@ xqc_process_ping_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
 }
 
 
+/*
+ * RFC 9000 Section 5.1.2: the connection IDs of path_id below an increased
+ * Retire Prior To are retired "before adding the newly provided connection
+ * ID to the set of active connection IDs". Marked retired, they no longer
+ * count toward active_connection_id_limit, and no path switches to one of
+ * them. Each is forgotten once the RETIRE_CONNECTION_ID frame retiring it is
+ * acknowledged: see xqc_conn_on_retire_conn_id_acked().
+ *
+ * The same section: "An endpoint SHOULD limit the number of connection IDs
+ * it has retired locally for which RETIRE_CONNECTION_ID frames have not yet
+ * been acknowledged. An endpoint SHOULD allow for sending and tracking a
+ * number of RETIRE_CONNECTION_ID frames of at least twice the value of the
+ * active_connection_id_limit transport parameter." Past that, it "MAY choose
+ * to treat having connection IDs in need of retirement that exceed this limit
+ * as a connection error of type CONNECTION_ID_LIMIT_ERROR".
+ */
+static xqc_int_t
+xqc_retire_dcids_prior_to(xqc_connection_t *conn, uint64_t path_id,
+                          uint64_t from, uint64_t retire_prior_to)
+{
+    uint64_t             limit;
+    xqc_int_t            ret;
+    xqc_cid_inner_t     *inner_cid;
+    xqc_list_head_t     *pos, *next;
+    xqc_cid_set_inner_t *inner_set;
+
+    inner_set = xqc_get_path_cid_set(&conn->dcid_set, path_id);
+    if (inner_set == NULL) {
+        return XQC_OK;
+    }
+
+    xqc_list_for_each_safe(pos, next, &inner_set->cid_list)
+    {
+        inner_cid = xqc_list_entry(pos, xqc_cid_inner_t, list);
+        if ((inner_cid->state == XQC_CID_UNUSED
+             || inner_cid->state == XQC_CID_USED)
+            && inner_cid->cid.cid_seq_num >= from
+            && inner_cid->cid.cid_seq_num < retire_prior_to)
+        {
+            ret = xqc_cid_switch_to_next_state(&conn->dcid_set, inner_cid,
+                                               XQC_CID_RETIRED, path_id);
+            if (ret != XQC_OK) {
+                return ret;
+            }
+        }
+    }
+
+    /* the retired ones still stored are those awaiting an acknowledgment */
+    limit = conn->local_settings.active_connection_id_limit;
+    if (inner_set->retired_cnt > 2 * limit) {
+        xqc_log(conn->log, XQC_LOG_ERROR,
+                "|too many retired dcids|path:%ui|retired:%ui|limit:%ui|",
+                path_id, inner_set->retired_cnt, limit);
+        XQC_CONN_ERR(conn, TRA_CONNECTION_ID_LIMIT_ERROR);
+        return -XQC_EPROTO;
+    }
+
+    return XQC_OK;
+}
+
 xqc_int_t
 xqc_process_new_conn_id_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
 {
@@ -1135,12 +1195,18 @@ xqc_process_new_conn_id_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in
          * corresponding connection IDs and retire them with RETIRE_CONNECTION_ID frames before
          * adding the newly provided connection ID to the set of active connection IDs.
          */
+        ret = xqc_retire_dcids_prior_to(conn, XQC_INITIAL_PATH_ID, curr_rpi,
+                                        retire_prior_to);
+        if (ret != XQC_OK) {
+            return ret;
+        }
+
         inner_set = xqc_get_path_cid_set(&conn->dcid_set, XQC_INITIAL_PATH_ID);
         xqc_list_for_each_safe(pos, next, &inner_set->cid_list) {
             inner_cid = xqc_list_entry(pos, xqc_cid_inner_t, list);
             uint64_t seq_num = inner_cid->cid.cid_seq_num;
-            if ((inner_cid->state == XQC_CID_UNUSED || inner_cid->state == XQC_CID_USED)
-                 && (seq_num >= curr_rpi && seq_num < retire_prior_to))
+            if (inner_cid->state == XQC_CID_RETIRED && seq_num >= curr_rpi
+                && seq_num < retire_prior_to)
             {
                 ret = xqc_write_retire_conn_id_frame_to_packet(conn, seq_num);
                 if (ret != XQC_OK) {

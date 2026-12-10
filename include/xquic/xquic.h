@@ -687,7 +687,8 @@ typedef struct xqc_transport_callbacks_s {
     xqc_save_trans_param_pt         save_tp_cb;
 
     /**
-     * tls certificate verify callback. REQUIRED for client
+     * tls certificate verify callback. OPTIONAL for client. Without it, a
+     * certificate chain that fails verification is always rejected
      */
     xqc_cert_verify_pt              cert_verify_cb;
 

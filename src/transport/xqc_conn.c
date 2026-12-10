@@ -6744,6 +6744,18 @@ xqc_conn_tls_cert_verify_cb(const unsigned char *certs[], const size_t cert_len[
     size_t certs_len, void *user_data)
 {
     xqc_connection_t *conn = (xqc_connection_t *)user_data;
+
+    /*
+     * TLS calls this only for a chain that its verification rejected with an
+     * error the application may accept. Without cert_verify_cb, nothing
+     * accepts it, and the chain stays rejected.
+     */
+    if (conn->transport_cbs.cert_verify_cb == NULL) {
+        xqc_log(conn->log, XQC_LOG_ERROR,
+                "|certificate rejected|no cert_verify_cb to accept it|");
+        return XQC_ERROR;
+    }
+
     return conn->transport_cbs.cert_verify_cb(certs, cert_len, certs_len, conn->user_data);
 }
 

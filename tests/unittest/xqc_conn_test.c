@@ -1400,6 +1400,93 @@ xqc_test_conn_tls_error_first_writer_wins()
     xqc_engine_destroy(conn->engine);
 }
 
+/* what the cert_verify_cb of xqc_test_conn_cert_verify_by_application() got */
+typedef struct {
+    size_t                calls;
+    const unsigned char **certs;
+    const size_t         *cert_len;
+    size_t                certs_len;
+    void                 *user_data;
+    int                   result;
+} xqc_test_cert_verify_t;
+
+static xqc_test_cert_verify_t xqc_test_cert_verify;
+
+static int
+xqc_test_cert_verify_cb(const unsigned char *certs[], const size_t cert_len[],
+                        size_t certs_len, void *conn_user_data)
+{
+    xqc_test_cert_verify.calls++;
+    xqc_test_cert_verify.certs = certs;
+    xqc_test_cert_verify.cert_len = cert_len;
+    xqc_test_cert_verify.certs_len = certs_len;
+    xqc_test_cert_verify.user_data = conn_user_data;
+    return xqc_test_cert_verify.result;
+}
+
+/*
+ * TLS gives the connection a certificate chain that its verification
+ * rejected with an error that the application may accept. The connection
+ * passes the chain to cert_verify_cb with the connection's user data, and
+ * the callback's result decides: 0 accepts the chain, -1 rejects it.
+ */
+void
+xqc_test_conn_cert_verify_by_application(void)
+{
+    static const unsigned char leaf[] = {0x30, 0x01, 0x00};
+    static const unsigned char root[] = {0x30, 0x02, 0x00, 0x00};
+    const unsigned char       *certs[] = {leaf, root};
+    const size_t               cert_len[] = {sizeof(leaf), sizeof(root)};
+    int                        user_data;
+    xqc_int_t                  ret;
+    xqc_connection_t          *conn;
+
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    conn->transport_cbs.cert_verify_cb = xqc_test_cert_verify_cb;
+    xqc_conn_set_transport_user_data(conn, &user_data);
+    memset(&xqc_test_cert_verify, 0, sizeof(xqc_test_cert_verify));
+
+    xqc_test_cert_verify.result = 0;
+    ret = xqc_conn_tls_cbs.cert_verify_cb(certs, cert_len, 2, conn);
+    CU_ASSERT_EQUAL(ret, XQC_OK);
+    CU_ASSERT_EQUAL(xqc_test_cert_verify.calls, 1);
+    CU_ASSERT_PTR_EQUAL(xqc_test_cert_verify.certs, certs);
+    CU_ASSERT_PTR_EQUAL(xqc_test_cert_verify.cert_len, cert_len);
+    CU_ASSERT_EQUAL(xqc_test_cert_verify.certs_len, 2);
+    CU_ASSERT_PTR_EQUAL(xqc_test_cert_verify.user_data, &user_data);
+
+    xqc_test_cert_verify.result = -1;
+    ret = xqc_conn_tls_cbs.cert_verify_cb(certs, cert_len, 2, conn);
+    CU_ASSERT_NOT_EQUAL(ret, XQC_OK);
+    CU_ASSERT_EQUAL(xqc_test_cert_verify.calls, 2);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+/*
+ * cert_verify_cb is optional (docs/API.md). Without it, nothing accepts a
+ * chain that TLS verification rejected, so the chain stays rejected.
+ */
+void
+xqc_test_conn_cert_verify_without_callback(void)
+{
+    static const unsigned char leaf[] = {0x30, 0x01, 0x00};
+    const unsigned char       *certs[] = {leaf};
+    const size_t               cert_len[] = {sizeof(leaf)};
+    xqc_int_t                  ret;
+    xqc_connection_t          *conn;
+
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    CU_ASSERT_PTR_NULL_FATAL(conn->transport_cbs.cert_verify_cb);
+
+    ret = xqc_conn_tls_cbs.cert_verify_cb(certs, cert_len, 1, conn);
+    CU_ASSERT_NOT_EQUAL(ret, XQC_OK);
+
+    xqc_engine_destroy(conn->engine);
+}
+
 void
 xqc_test_0rtt_params_all_increased(void)
 {

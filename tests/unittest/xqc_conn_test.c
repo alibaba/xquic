@@ -295,6 +295,36 @@ xqc_test_datagram_transport_param_65536(void)
 }
 
 
+/* the public local settings carry both of their fields */
+void
+xqc_test_conn_public_local_trans_settings(void)
+{
+    xqc_connection_t                      *conn = test_engine_connect();
+    xqc_conn_public_local_trans_settings_t settings;
+
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    conn->local_settings.max_datagram_frame_size = 1200;
+    conn->conn_settings.datagram_redundancy = 2;
+
+    xqc_test_dirty_stack();
+    settings = xqc_conn_get_public_local_trans_settings(conn);
+    CU_ASSERT_EQUAL(settings.max_datagram_frame_size, 1200);
+    CU_ASSERT_EQUAL(settings.datagram_redundancy, 2);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+/* without a connection, the public local settings are all zero */
+void
+xqc_test_conn_public_local_trans_settings_no_conn(void)
+{
+    xqc_conn_public_local_trans_settings_t settings;
+
+    settings = xqc_conn_get_public_local_trans_settings(NULL);
+    CU_ASSERT_EQUAL(settings.max_datagram_frame_size, 0);
+    CU_ASSERT_EQUAL(settings.datagram_redundancy, 0);
+}
+
 void
 xqc_test_datagram_transport_param_varint_max(void)
 {
@@ -1185,6 +1215,74 @@ xqc_test_conn_close_transport_crypto_namespace(void)
     xqc_engine_destroy(conn->engine);
 }
 
+/* what the save_session_cb of xqc_test_conn_session_ticket_saved() got */
+typedef struct {
+    size_t calls;
+    char   data[16];
+    size_t data_len;
+    void  *user_data;
+} xqc_test_saved_session_t;
+
+static xqc_test_saved_session_t xqc_test_saved_session;
+
+static void
+xqc_test_save_session_cb(const char *data, size_t data_len,
+                         void *conn_user_data)
+{
+    xqc_test_saved_session.calls++;
+    xqc_test_saved_session.data_len = data_len;
+    xqc_test_saved_session.user_data = conn_user_data;
+    if (data_len <= sizeof(xqc_test_saved_session.data)) {
+        memcpy(xqc_test_saved_session.data, data, data_len);
+    }
+}
+
+/*
+ * TLS hands each session ticket that a client receives to the connection,
+ * which passes it to the application's save_session_cb with the
+ * connection's user data.
+ */
+void
+xqc_test_conn_session_ticket_saved(void)
+{
+    static const char ticket[] = "ticket";
+    size_t            len = sizeof(ticket) - 1;
+    xqc_connection_t *conn;
+
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    conn->transport_cbs.save_session_cb = xqc_test_save_session_cb;
+    memset(&xqc_test_saved_session, 0, sizeof(xqc_test_saved_session));
+
+    xqc_conn_tls_cbs.session_cb(ticket, len, conn);
+    CU_ASSERT_EQUAL(xqc_test_saved_session.calls, 1);
+    CU_ASSERT_EQUAL(xqc_test_saved_session.data_len, len);
+    CU_ASSERT(memcmp(xqc_test_saved_session.data, ticket, len) == 0);
+    CU_ASSERT_PTR_EQUAL(xqc_test_saved_session.user_data,
+                        xqc_conn_get_user_data(conn));
+
+    xqc_engine_destroy(conn->engine);
+}
+
+/*
+ * save_session_cb is advised for a client, not required (docs/API.md): a
+ * client that does not set it receives a session ticket and goes on.
+ */
+void
+xqc_test_conn_session_ticket_without_save_session_cb(void)
+{
+    static const char ticket[] = "ticket";
+    xqc_connection_t *conn;
+
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    CU_ASSERT_PTR_NULL_FATAL(conn->transport_cbs.save_session_cb);
+
+    xqc_conn_tls_cbs.session_cb(ticket, sizeof(ticket) - 1, conn);
+    CU_ASSERT_EQUAL(conn->conn_err, 0);
+
+    xqc_engine_destroy(conn->engine);
+}
 
 void
 xqc_test_conn_close_application_namespace(void)
@@ -1535,6 +1633,93 @@ xqc_test_conn_tls_error_first_writer_wins()
     XQC_CONN_ERR(conn, TRA_INTERNAL_ERROR);
     CU_ASSERT(conn->conn_err == 0x130);
     CU_ASSERT(conn->conn_err != TRA_INTERNAL_ERROR);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+/* what the cert_verify_cb of xqc_test_conn_cert_verify_by_application() got */
+typedef struct {
+    size_t                calls;
+    const unsigned char **certs;
+    const size_t         *cert_len;
+    size_t                certs_len;
+    void                 *user_data;
+    int                   result;
+} xqc_test_cert_verify_t;
+
+static xqc_test_cert_verify_t xqc_test_cert_verify;
+
+static int
+xqc_test_cert_verify_cb(const unsigned char *certs[], const size_t cert_len[],
+                        size_t certs_len, void *conn_user_data)
+{
+    xqc_test_cert_verify.calls++;
+    xqc_test_cert_verify.certs = certs;
+    xqc_test_cert_verify.cert_len = cert_len;
+    xqc_test_cert_verify.certs_len = certs_len;
+    xqc_test_cert_verify.user_data = conn_user_data;
+    return xqc_test_cert_verify.result;
+}
+
+/*
+ * TLS gives the connection a certificate chain that its verification
+ * rejected with an error that the application may accept. The connection
+ * passes the chain to cert_verify_cb with the connection's user data, and
+ * the callback's result decides: 0 accepts the chain, -1 rejects it.
+ */
+void
+xqc_test_conn_cert_verify_by_application(void)
+{
+    static const unsigned char leaf[] = {0x30, 0x01, 0x00};
+    static const unsigned char root[] = {0x30, 0x02, 0x00, 0x00};
+    const unsigned char       *certs[] = {leaf, root};
+    const size_t               cert_len[] = {sizeof(leaf), sizeof(root)};
+    int                        user_data;
+    xqc_int_t                  ret;
+    xqc_connection_t          *conn;
+
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    conn->transport_cbs.cert_verify_cb = xqc_test_cert_verify_cb;
+    xqc_conn_set_transport_user_data(conn, &user_data);
+    memset(&xqc_test_cert_verify, 0, sizeof(xqc_test_cert_verify));
+
+    xqc_test_cert_verify.result = 0;
+    ret = xqc_conn_tls_cbs.cert_verify_cb(certs, cert_len, 2, conn);
+    CU_ASSERT_EQUAL(ret, XQC_OK);
+    CU_ASSERT_EQUAL(xqc_test_cert_verify.calls, 1);
+    CU_ASSERT_PTR_EQUAL(xqc_test_cert_verify.certs, certs);
+    CU_ASSERT_PTR_EQUAL(xqc_test_cert_verify.cert_len, cert_len);
+    CU_ASSERT_EQUAL(xqc_test_cert_verify.certs_len, 2);
+    CU_ASSERT_PTR_EQUAL(xqc_test_cert_verify.user_data, &user_data);
+
+    xqc_test_cert_verify.result = -1;
+    ret = xqc_conn_tls_cbs.cert_verify_cb(certs, cert_len, 2, conn);
+    CU_ASSERT_NOT_EQUAL(ret, XQC_OK);
+    CU_ASSERT_EQUAL(xqc_test_cert_verify.calls, 2);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+/*
+ * cert_verify_cb is optional (docs/API.md). Without it, nothing accepts a
+ * chain that TLS verification rejected, so the chain stays rejected.
+ */
+void
+xqc_test_conn_cert_verify_without_callback(void)
+{
+    static const unsigned char leaf[] = {0x30, 0x01, 0x00};
+    const unsigned char       *certs[] = {leaf};
+    const size_t               cert_len[] = {sizeof(leaf)};
+    xqc_int_t                  ret;
+    xqc_connection_t          *conn;
+
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    CU_ASSERT_PTR_NULL_FATAL(conn->transport_cbs.cert_verify_cb);
+
+    ret = xqc_conn_tls_cbs.cert_verify_cb(certs, cert_len, 1, conn);
+    CU_ASSERT_NOT_EQUAL(ret, XQC_OK);
 
     xqc_engine_destroy(conn->engine);
 }
@@ -2077,5 +2262,152 @@ xqc_test_conn_open_path_perf_class(void)
                     XQC_PATH_CLASS_AVAILABLE_LOW);
 
     path->path_state = state;
+    xqc_engine_destroy(conn->engine);
+}
+
+/* xqc_path_create() has no prototype in a header. */
+extern xqc_path_ctx_t *xqc_path_create(xqc_connection_t *conn, xqc_cid_t *scid,
+                                       xqc_cid_t *dcid, uint64_t path_id);
+
+static void
+xqc_test_conn_sched_cid(xqc_cid_t *cid, uint64_t path_id, unsigned char side)
+{
+    memset(cid, 0, sizeof(*cid));
+    cid->cid_len = XQC_DEFAULT_CID_LEN;
+    cid->path_id = path_id;
+    cid->cid_buf[0] = 0x5c;
+    cid->cid_buf[1] = side;
+    cid->cid_buf[2] = (unsigned char)path_id;
+}
+
+/*
+ * A path besides the initial one, on connection IDs made up for its path ID,
+ * with the given state, srtt and status.
+ */
+static xqc_path_ctx_t *
+xqc_test_conn_sched_path(xqc_connection_t *conn, uint64_t path_id,
+                         xqc_path_state_t state, xqc_usec_t srtt,
+                         xqc_app_path_status_t status)
+{
+    xqc_cid_t       scid, dcid;
+    xqc_path_ctx_t *path;
+
+    xqc_test_conn_sched_cid(&scid, path_id, 's');
+    xqc_test_conn_sched_cid(&dcid, path_id, 'd');
+    if (xqc_cid_set_add_path(&conn->scid_set, path_id) != XQC_OK
+        || xqc_cid_set_add_path(&conn->dcid_set, path_id) != XQC_OK
+        || xqc_cid_set_insert_cid(&conn->scid_set, &scid, XQC_CID_UNUSED, 2,
+                                  path_id)
+               != XQC_OK
+        || xqc_cid_set_insert_cid(&conn->dcid_set, &dcid, XQC_CID_UNUSED, 2,
+                                  path_id)
+               != XQC_OK)
+    {
+        return NULL;
+    }
+
+    path = xqc_path_create(conn, NULL, NULL, path_id);
+    if (path == NULL) {
+        return NULL;
+    }
+
+    xqc_set_path_state(path, state);
+    path->app_path_status = status;
+    path->path_send_ctl->ctl_srtt = srtt;
+    return path;
+}
+
+/* The path that each scheduler classifying every path picks for a packet. */
+static void
+xqc_test_conn_sched_expect(xqc_connection_t *conn, xqc_path_ctx_t *expected)
+{
+    const xqc_scheduler_callback_t *schedulers[] = {
+        &xqc_minrtt_scheduler_cb,
+        &xqc_backup_scheduler_cb,
+        &xqc_backup_fec_scheduler_cb,
+    };
+    xqc_packet_out_t po;
+    xqc_bool_t       cc_blocked;
+    size_t           i;
+
+    memset(&po, 0, sizeof(po));
+    po.po_frame_types = XQC_FRAME_BIT_STREAM;
+    po.po_used_size = XQC_QUIC_MIN_MSS;
+
+    for (i = 0; i < sizeof(schedulers) / sizeof(schedulers[0]); i++) {
+        CU_ASSERT_PTR_EQUAL(schedulers[i]->xqc_scheduler_get_path(
+                                NULL, conn, &po, 1, 0, &cc_blocked),
+                            expected);
+    }
+}
+
+/*
+ * The minrtt, backup and backup_fec schedulers rank the paths by class, and
+ * a path's class compares its srtt with the lowest srtt of the connection's
+ * ACTIVE paths: an available path more than 3 times slower than that is MID,
+ * and a standby path within 3 times is HIGH, so the standby path is used.
+ * The default congestion window over these srtts is above bw_Bps_thr, so the
+ * srtt alone decides.
+ */
+void
+xqc_test_conn_sched_min_srtt_of_active_paths(void)
+{
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_FATAL(conn != NULL);
+    CU_ASSERT_FATAL(conn->conn_initial_path != NULL);
+
+    xqc_path_ctx_t  *slow = conn->conn_initial_path;
+    xqc_path_state_t state = slow->path_state;
+    xqc_set_path_state(slow, XQC_PATH_STATE_ACTIVE);
+    slow->app_path_status = XQC_APP_PATH_STATUS_AVAILABLE;
+    slow->path_send_ctl->ctl_srtt = 20000;
+
+    xqc_path_ctx_t *fast = xqc_test_conn_sched_path(
+        conn, 1, XQC_PATH_STATE_ACTIVE, 5000, XQC_APP_PATH_STATUS_STANDBY);
+    CU_ASSERT_FATAL(fast != NULL);
+    xqc_test_conn_sched_expect(conn, fast);
+
+    /* a path that its congestion window blocks still sets the lowest srtt */
+    xqc_send_ctl_t *ctl = fast->path_send_ctl;
+    ctl->ctl_bytes_in_flight
+        = ctl->ctl_cong_callback->xqc_cong_ctl_get_cwnd(ctl->ctl_cong);
+    xqc_path_ctx_t *standby = xqc_test_conn_sched_path(
+        conn, 2, XQC_PATH_STATE_ACTIVE, 12000, XQC_APP_PATH_STATUS_STANDBY);
+    CU_ASSERT_FATAL(standby != NULL);
+    xqc_test_conn_sched_expect(conn, standby);
+
+    ctl->ctl_bytes_in_flight = 0;
+    xqc_set_path_state(slow, state);
+    xqc_engine_destroy(conn->engine);
+}
+
+/* Paths that are not ACTIVE, however fast, do not set the lowest srtt. */
+void
+xqc_test_conn_sched_min_srtt_skips_inactive_paths(void)
+{
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_FATAL(conn != NULL);
+    CU_ASSERT_FATAL(conn->conn_initial_path != NULL);
+
+    xqc_path_ctx_t  *slow = conn->conn_initial_path;
+    xqc_path_state_t state = slow->path_state;
+    xqc_set_path_state(slow, XQC_PATH_STATE_ACTIVE);
+    slow->app_path_status = XQC_APP_PATH_STATUS_AVAILABLE;
+    slow->path_send_ctl->ctl_srtt = 20000;
+
+    xqc_path_ctx_t *fast = xqc_test_conn_sched_path(
+        conn, 1, XQC_PATH_STATE_ACTIVE, 5000, XQC_APP_PATH_STATUS_STANDBY);
+    CU_ASSERT_FATAL(fast != NULL);
+    CU_ASSERT_FATAL(xqc_test_conn_sched_path(conn, 2, XQC_PATH_STATE_VALIDATING,
+                                             1000,
+                                             XQC_APP_PATH_STATUS_AVAILABLE)
+                    != NULL);
+    CU_ASSERT_FATAL(xqc_test_conn_sched_path(conn, 3, XQC_PATH_STATE_CLOSING,
+                                             1000,
+                                             XQC_APP_PATH_STATUS_AVAILABLE)
+                    != NULL);
+    xqc_test_conn_sched_expect(conn, fast);
+
+    xqc_set_path_state(slow, state);
     xqc_engine_destroy(conn->engine);
 }

@@ -86,6 +86,9 @@ typedef enum {
 
 #define XQC_REBINDING_MAX_MTU_PROBE_RETRIES 3
 
+/* the PATH_CHALLENGE frames of a NAT rebinding candidate before its last one */
+#define XQC_REBINDING_PREV_CHALLENGES (1 + XQC_REBINDING_MAX_MTU_PROBE_RETRIES)
+
 typedef enum {
     XQC_REBINDING_IDLE = 0,
     XQC_REBINDING_ADDRESS_VALIDATING,
@@ -104,6 +107,16 @@ typedef struct {
     xqc_rebinding_state_t state;
     xqc_bool_t            initial_challenge_padded;
     unsigned char         challenge_data[XQC_PATH_CHALLENGE_DATA_LEN];
+    /*
+     * the number of payloads that the candidate's PATH_CHALLENGE frames
+     * carried, the last one in challenge_data and the others in
+     * prev_challenge_data: the address probe's, then those of the MTU probes.
+     * A PATH_RESPONSE still answers them (RFC 9000 Section 8.2.3), also once
+     * the validation is over, until the next candidate.
+     */
+    uint32_t              challenges;
+    unsigned char prev_challenge_data[XQC_REBINDING_PREV_CHALLENGES]
+                                     [XQC_PATH_CHALLENGE_DATA_LEN];
 } xqc_path_rebinding_t;
 
 /*
@@ -298,6 +311,15 @@ xqc_bool_t xqc_path_is_full(xqc_path_ctx_t *path);
 xqc_int_t xqc_path_standby_probe(xqc_path_ctx_t *path);
 
 xqc_path_perf_class_t xqc_path_get_perf_class(xqc_path_ctx_t *path);
+
+/*
+ * xqc_path_get_perf_class() with the lowest srtt of the connection's active
+ * paths, xqc_conn_get_min_srtt(conn, 0), given by the caller: a scheduler
+ * that classifies every path for a packet computes it once, not per path.
+ */
+xqc_path_perf_class_t
+xqc_path_get_perf_class_with_min_srtt(xqc_path_ctx_t *path,
+                                      xqc_usec_t      min_srtt);
 
 double xqc_path_recent_loss_rate(xqc_path_ctx_t *path);
 

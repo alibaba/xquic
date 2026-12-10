@@ -18,11 +18,15 @@ void xqc_test_conn_addr_str_full_text(void);
 void xqc_test_path_addr_str_full_text(void);
 void xqc_test_conn_pmtud_force_enable();
 void xqc_test_conn_pmtud_legacy_compatibility();
+void xqc_test_conn_public_local_trans_settings(void);
+void xqc_test_conn_public_local_trans_settings_no_conn(void);
 void xqc_test_conn_early_data_reject();
 void xqc_test_conn_early_data_reject_flow_ctl();
 void xqc_test_key_update_old_key_retention();
 void xqc_test_conn_closed_path_perf_class(void);
 void xqc_test_conn_open_path_perf_class(void);
+void xqc_test_conn_sched_min_srtt_of_active_paths(void);
+void xqc_test_conn_sched_min_srtt_skips_inactive_paths(void);
 
 /* RFC 9000 §20.1 CRYPTO_ERROR dynamic construction */
 void xqc_test_conn_tls_error_cb_constructs_crypto_error();
@@ -30,6 +34,8 @@ void xqc_test_conn_crypto_error_base_value();
 void xqc_test_transport_error_code_passthrough(void);
 void xqc_test_0rtt_error_wire_codes(void);
 void xqc_test_conn_close_transport_crypto_namespace(void);
+void xqc_test_conn_session_ticket_saved(void);
+void xqc_test_conn_session_ticket_without_save_session_cb(void);
 void xqc_test_conn_close_application_namespace(void);
 void xqc_test_conn_close_reason_phrase(void);
 void xqc_test_conn_close_reason_no_space(void);
@@ -38,6 +44,8 @@ void xqc_test_conn_closing_state_from_close_sent(void);
 void xqc_test_conn_close_sent_after_closing_period(void);
 void xqc_test_conn_close_blocked_until_sent(void);
 void xqc_test_conn_tls_error_first_writer_wins();
+void xqc_test_conn_cert_verify_by_application(void);
+void xqc_test_conn_cert_verify_without_callback(void);
 void xqc_test_conn_tls_error_cb_alert_zero();
 void xqc_test_conn_tls_error_cb_max_alert();
 

@@ -1,9 +1,7 @@
 /**
  * @copyright Copyright (c) 2022, Alibaba Group Holding Limited
  */
-#include <ctype.h>
 #include <inttypes.h>
-#include <limits.h>
 #include "src/http3/xqc_h3_request.h"
 #include "src/transport/xqc_stream.h"
 #include "src/transport/xqc_engine.h"
@@ -11,7 +9,7 @@
 #include "src/http3/xqc_h3_ctx.h"
 #include "src/http3/qpack/xqc_qpack.h"
 #include "src/common/xqc_time.h"
-
+#include "src/common/xqc_str.h"
 
 xqc_h3_request_t *
 xqc_h3_request_create(xqc_engine_t *engine, 
@@ -30,15 +28,23 @@ xqc_h3_request_create(xqc_engine_t *engine,
 
     h3_conn = (xqc_h3_conn_t*)stream->stream_conn->proto_data;
 
+    /*
+     * Until the request is created, nothing was sent on the stream and the
+     * application does not know it: a failure destroys the stream, whose
+     * close notification destroys the h3 stream if there is one, and leaves
+     * its stream ID to the next request.
+     */
     h3_stream = xqc_h3_stream_create(h3_conn, stream, XQC_H3_STREAM_TYPE_REQUEST, user_data);
     if (!h3_stream) {
         xqc_log(engine->log, XQC_LOG_ERROR, "|xqc_h3_stream_create error|");
+        xqc_destroy_unannounced_stream(stream);
         return NULL;
     }
 
     h3_request = xqc_h3_request_create_inner(h3_conn, h3_stream, user_data);
     if (!h3_request) {
         xqc_log(engine->log, XQC_LOG_ERROR, "|xqc_h3_request_create_inner error|");
+        xqc_destroy_unannounced_stream(stream);
         return NULL;
     }
 
@@ -1180,48 +1186,10 @@ xqc_write_http_priority(xqc_h3_priority_t *prio,
  * stop at e, the end of the value, as the C string functions they replace
  * stop at a NUL.
  */
-static xqc_bool_t
-xqc_h3_priority_has_prefix(const uint8_t *p, const uint8_t *e,
-    const char *prefix)
-{
-    size_t len = strlen(prefix);
-
-    return (size_t) (e - p) >= len && memcmp(p, prefix, len) == 0;
-}
-
-
 static const uint8_t *
 xqc_h3_priority_find(const uint8_t *p, const uint8_t *e, uint8_t c)
 {
     return memchr(p, c, e - p);
-}
-
-
-/* what strtoul(p, NULL, XQC_DECIMAL) returns for the bytes before e */
-static unsigned long
-xqc_h3_priority_strtoul(const uint8_t *p, const uint8_t *e)
-{
-    unsigned long val = 0, digit;
-    xqc_bool_t negative = XQC_FALSE;
-
-    while (p < e && isspace(*p)) {
-        p++;
-    }
-
-    if (p < e && (*p == '+' || *p == '-')) {
-        negative = *p == '-';
-        p++;
-    }
-
-    for (; p < e && isdigit(*p); p++) {
-        digit = *p - '0';
-        if (val > (ULONG_MAX - digit) / XQC_DECIMAL) {
-            return ULONG_MAX;
-        }
-        val = val * XQC_DECIMAL + digit;
-    }
-
-    return negative ? -val : val;
 }
 
 
@@ -1251,11 +1219,11 @@ xqc_parse_http_priority(xqc_h3_priority_t *dst,
             continue;
         }
 
-        if (xqc_h3_priority_has_prefix(p, e, "u=")) {
+        if (xqc_has_prefix(p, e, "u=")) {
             p += xqc_lengthof("u=");
-            prio.urgency = xqc_h3_priority_strtoul(p, e);
+            prio.urgency = xqc_strntoul(p, e);
 
-        } else if (xqc_h3_priority_has_prefix(p, e, "i")) {
+        } else if (xqc_has_prefix(p, e, "i")) {
             v = xqc_h3_priority_find(p, e, '=');
             next_k = xqc_h3_priority_find(p, e, ',');
 
@@ -1263,31 +1231,31 @@ xqc_parse_http_priority(xqc_h3_priority_t *dst,
                 p += xqc_lengthof("i");
                 prio.incremental = XQC_TRUE;
 
-            } else if (xqc_h3_priority_has_prefix(p, e, "i=?")) {
+            } else if (xqc_has_prefix(p, e, "i=?")) {
                 p += xqc_lengthof("i=?");
-                prio.incremental = xqc_h3_priority_strtoul(p, e);
+                prio.incremental = xqc_strntoul(p, e);
 
             } else {
                 return -XQC_H3_INVALID_PRIORITY;
             }
 
-        } else if (xqc_h3_priority_has_prefix(p, e, "s=")) {
+        } else if (xqc_has_prefix(p, e, "s=")) {
             p += xqc_lengthof("s=");
-            prio.schedule = xqc_h3_priority_strtoul(p, e);
+            prio.schedule = xqc_strntoul(p, e);
 
-        } else if (xqc_h3_priority_has_prefix(p, e, "r=")) {
+        } else if (xqc_has_prefix(p, e, "r=")) {
             p += xqc_lengthof("r=");
-            prio.reinject = xqc_h3_priority_strtoul(p, e);
+            prio.reinject = xqc_strntoul(p, e);
 
-        } else if (xqc_h3_priority_has_prefix(p, e, "f=")) {
+        } else if (xqc_has_prefix(p, e, "f=")) {
             p += xqc_lengthof("f=");
             // when encounter invalid priority length, set prio.fec to close stats
             if ((size_t) (e - p) < XQC_PRIORITY_FEC_VAL_LEN) {
                 prio.fec = XQC_FEC_CLOSE;
                 goto end;
             }
-            prio.fec = xqc_h3_priority_strtoul(p, e);
-        } else if (xqc_h3_priority_has_prefix(p, e, "p")) {
+            prio.fec = xqc_strntoul(p, e);
+        } else if (xqc_has_prefix(p, e, "p")) {
             p += xqc_lengthof("p");
             prio.fastpath = 1;
         }

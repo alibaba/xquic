@@ -39,6 +39,7 @@ void xqc_test_large_ack_frame();
 void xqc_test_ack_range_zero_boundary(void);
 
 void xqc_test_ack_range_negative_rejected(void);
+void xqc_test_ack_frame_64_bit_ranges(void);
 
 void xqc_test_stream_frame_offset_overflow();
 
@@ -89,6 +90,10 @@ void xqc_test_conn_close_application_error_type(void);
 void xqc_test_conn_close_transport_error_type_overlap(void);
 
 void xqc_test_new_token_frame_qlog(void);
+
+void xqc_test_new_token_frame_saved(void);
+
+void xqc_test_new_token_frame_without_save_token(void);
 
 void xqc_test_conn_close_reason_truncated(void);
 

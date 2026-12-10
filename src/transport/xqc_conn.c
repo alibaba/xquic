@@ -6744,6 +6744,18 @@ xqc_conn_tls_cert_verify_cb(const unsigned char *certs[], const size_t cert_len[
     size_t certs_len, void *user_data)
 {
     xqc_connection_t *conn = (xqc_connection_t *)user_data;
+
+    /*
+     * TLS calls this only for a chain that its verification rejected with an
+     * error the application may accept. Without cert_verify_cb, nothing
+     * accepts it, and the chain stays rejected.
+     */
+    if (conn->transport_cbs.cert_verify_cb == NULL) {
+        xqc_log(conn->log, XQC_LOG_ERROR,
+                "|certificate rejected|no cert_verify_cb to accept it|");
+        return XQC_ERROR;
+    }
+
     return conn->transport_cbs.cert_verify_cb(certs, cert_len, certs_len, conn->user_data);
 }
 
@@ -6752,7 +6764,10 @@ void
 xqc_conn_tls_session_cb(const char *data, size_t data_len, void *user_data)
 {
     xqc_connection_t *conn = (xqc_connection_t *)user_data;
-    conn->transport_cbs.save_session_cb(data, data_len, conn->user_data);
+
+    if (conn->transport_cbs.save_session_cb) {
+        conn->transport_cbs.save_session_cb(data, data_len, conn->user_data);
+    }
 }
 
 void
@@ -7458,11 +7473,17 @@ xqc_conn_gp_timer_get_info(xqc_connection_t *conn, xqc_gp_timer_id_t gp_timer_id
 /**
  * @brief get public local transport settings.
  */
-xqc_conn_public_local_trans_settings_t 
+xqc_conn_public_local_trans_settings_t
 xqc_conn_get_public_local_trans_settings(xqc_connection_t *conn)
 {
-    xqc_conn_public_local_trans_settings_t settings;
+    xqc_conn_public_local_trans_settings_t settings = {0};
+
+    if (conn == NULL) {
+        return settings;
+    }
+
     settings.max_datagram_frame_size = conn->local_settings.max_datagram_frame_size;
+    settings.datagram_redundancy = conn->conn_settings.datagram_redundancy;
     return settings;
 }
 

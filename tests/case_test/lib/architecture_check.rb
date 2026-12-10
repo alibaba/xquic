@@ -42,6 +42,18 @@ def native_cases(root, group)
   end
 end
 
+# test_server line-buffers its stdout itself. stdbuf would only preload its
+# library, before the ASan runtime: an ASan build that uses the shared
+# runtime, GCC's default, then aborts at startup.
+def stdbuf_violations(runner, lines)
+  lines.each_with_index.each_with_object([]) do |(line, index), violations|
+    next if line.lstrip.start_with?("#")
+    next unless line.match?(/(?:^|[\s;&|(`])stdbuf\s/)
+
+    violations << "#{runner}:#{index + 1}:stdbuf makes ASan builds abort: #{line.strip}"
+  end
+end
+
 def ownership(root)
   output = run!({}, "bash", File.join(root, "scripts/case_test.sh"), "--inventory")
   values = parse_key_values(output)
@@ -81,6 +93,8 @@ def runner_syntax(root)
 
       violations << "#{group.fetch("runner")}:#{line_number}:#{line.strip}"
     end
+
+    violations.concat(stdbuf_violations(group.fetch("runner"), lines))
 
     discovery_index = lines.rindex { |line| line.include?("if case_test_is_discovery; then") }
     if discovery_index.nil?

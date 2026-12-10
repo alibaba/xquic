@@ -475,7 +475,7 @@ fi
 
 case_transport_multipath_No_reinjection_for_normal_datagrams()
 {
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -Q 65535 -x 208 -e -U 1 > svr_stdlog
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -x 208 -e -U 1 > svr_stdlog
 sleep 1
 
 
@@ -661,7 +661,7 @@ fi
 case_transport_multipath_MP_datagram_PMTUD_1RTT()
 {
 case_test_stop_server
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -M -Q 65535 -U 1 --pmtud 1 -x 200 > svr_stdlog
+case_test_start_server ${SERVER_BIN} -l d -e -M -Q 65535 -U 1 --pmtud 1 -x 200 > svr_stdlog
 sleep 1
 
 rm -rf tp_localhost test_session xqc_token
@@ -757,7 +757,7 @@ fi
 case_transport_multipath_freeze_path0()
 {
 case_test_stop_server
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -M > /dev/null
+case_test_start_server ${SERVER_BIN} -l d -e -M > /dev/null
 sleep 1
 
 rm -rf tp_localhost test_session xqc_token
@@ -807,7 +807,7 @@ case_transport_multipath_probing_standby_path()
 {
 
 case_test_stop_server
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -M > /dev/null
+case_test_start_server ${SERVER_BIN} -l d -e -M > /dev/null
 sleep 1
 
 rm -rf tp_localhost test_session xqc_token

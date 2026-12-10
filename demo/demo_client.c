@@ -41,6 +41,7 @@
 #include <sys/socket.h>
 #include <sys/ioctl.h>
 #include <net/if.h>
+#include <netinet/in.h>
 #include <unistd.h>
 #include <netdb.h>
 #include <getopt.h>
@@ -1623,6 +1624,8 @@ static void
 xqc_demo_cli_delayed_req_start(int fd, short what, void *arg)
 {
     xqc_demo_cli_user_conn_t *user_conn = (xqc_demo_cli_user_conn_t *) arg;
+    xqc_demo_cli_task_ctx_t  *task_ctx = &user_conn->ctx->task_ctx;
+    int                       task_idx = user_conn->task->task_idx;
     int batch_cnt = user_conn->ctx->args->req_cfg.batch_cnt;
     int req_cnt = user_conn->task->req_cnt;
     if (batch_cnt) {
@@ -1631,9 +1634,16 @@ xqc_demo_cli_delayed_req_start(int fd, short what, void *arg)
     xqc_demo_cli_send_requests(user_conn, user_conn->ctx->args,
                                user_conn->task->reqs, req_cnt);
 
-    if (req_cnt > user_conn->ctx->task_ctx.schedule.schedule_info[user_conn->task->task_idx].req_create_cnt
-        && user_conn->ctx->args->req_cfg.idle_gap 
-        && user_conn->ctx->args->req_cfg.batch_cnt) 
+    /*
+     * as xqc_demo_cli_start() does without -w: the requests that the first
+     * batch left to send go after the idle gap
+     */
+    if (user_conn->task->req_cnt
+            > task_ctx->schedule.schedule_info[task_idx].req_create_cnt
+        && user_conn->ctx->args->req_cfg.idle_gap
+        && user_conn->ctx->args->req_cfg.batch_cnt
+        && (!user_conn->ctx->args->req_cfg.serial
+            || task_ctx->schedule.schedule_info[task_idx].req_create_cnt == 0))
     {
 
         user_conn->ev_idle_restart = event_new(user_conn->ctx->eb, -1, 0, 
@@ -3288,7 +3298,7 @@ xqc_demo_cli_create_socket(xqc_demo_cli_user_path_t *user_path,
         strncpy(ifr.ifr_name, cfg->iflist[path_seq], sizeof(ifr.ifr_name) - 1);
         ifr.ifr_name[sizeof(ifr.ifr_name) - 1] = '\0';
 
-#if !defined(__APPLE__)
+#if defined(SO_BINDTODEVICE) && !defined(__APPLE__)
         printf("fd: %d. bind to nic: %s\n", fd, cfg->iflist[path_seq]);
         if (setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, (char *)&ifr, sizeof(ifr)) < 0) {
             printf("bind to nic error: %d, try use sudo\n", errno);

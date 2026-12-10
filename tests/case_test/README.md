@@ -309,6 +309,13 @@ CASE_TEST_DISCOVER=1 CASE_TEST_GROUP=transport.fec \
     bash tests/case_test/transport/fec.sh
 ```
 
+Start `test_server` with `case_test_start_server` and no `stdbuf` wrapper.
+`test_server` line-buffers its stdout, so `svr_stdlog` gets each line as the
+server prints it. In an AddressSanitizer build that uses the shared ASan
+runtime, GCC's default, the library that `stdbuf` preloads comes before that
+runtime, and the server aborts at startup. The architecture check rejects
+`stdbuf` in group runners.
+
 ### Add A New FEC Endpoint Case
 
 For a new FEC behavior, add the endpoint case to

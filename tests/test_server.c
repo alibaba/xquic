@@ -209,6 +209,7 @@ int g_spec_url;
 /* 99 pure fin, 7XX for transport, 9XX for QUIC-TLS */
 int g_test_case;
 int g_server_conn_cnt;
+int g_server_accept_cnt;
 xqc_conn_settings_t g_conn_settings;
 int g_ipv6;
 int g_batch=0;
@@ -1187,6 +1188,47 @@ xqc_server_h3_conn_create_notify(xqc_h3_conn_t *h3_conn, const xqc_cid_t *cid, v
     }
 
     /*
+     * RFC 9000 Section 18: a parameter's length must not run past the end of
+     * the transport parameters. These cases end the server's parameters with
+     * a reserved parameter (31 * N + 27): case 764 with a length of exactly
+     * the 2 bytes left, case 765 with an 8-byte length of 2^32 and no value,
+     * which wraps a 32-bit pointer back to where the value would start. The
+     * parameters set here are kept, because XQC_CONN_FLAG_LOCAL_TP_UPDATED
+     * stays clear.
+     */
+    if (g_test_case == 764 || g_test_case == 765) {
+        static const uint8_t exact[] = {0x1b, 0x02, 0xaa, 0xbb};
+        static const uint8_t past_end[] = {
+            0x1b, 0xc0, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+        };
+
+        xqc_connection_t *conn = xqc_h3_conn_get_xqc_conn(h3_conn);
+        const uint8_t    *extra = past_end;
+        size_t            extra_len = sizeof(past_end);
+        size_t            cap = XQC_MAX_TRANSPORT_PARAM_BUF_LEN;
+
+        uint8_t tp[XQC_MAX_TRANSPORT_PARAM_BUF_LEN + sizeof(past_end)];
+        size_t  tp_len = 0;
+
+        if (g_test_case == 764) {
+            extra = exact;
+            extra_len = sizeof(exact);
+        }
+
+        if (conn != NULL
+            && xqc_conn_encode_local_tp(conn, tp, cap, &tp_len) == XQC_OK)
+        {
+            memcpy(tp + tp_len, extra, extra_len);
+            tp_len += extra_len;
+            if (xqc_tls_update_tp(conn->tls, tp, tp_len) == XQC_OK) {
+                printf("[tp-len-test] appended:%s\n",
+                       (g_test_case == 764) ? "exact" : "past_end");
+            }
+        }
+        fflush(stdout);
+    }
+
+    /*
      * Case 905 schedules its steps in client PTOs. A larger advertised
      * max_ack_delay stretches that PTO so the schedule is not upset by
      * scheduling delays on a loaded host.
@@ -1312,16 +1354,6 @@ xqc_server_h3_conn_close_notify(xqc_h3_conn_t *h3_conn, const xqc_cid_t *cid, vo
         printf("[reset-0rtt]|server_ready:%d|\n",
                g_conn_settings.enable_reset_stream_at);
         fflush(stdout);
-    }
-
-    /*
-     * test 701: after the first connection closes, reduce max_streams_bidi
-     * to exercise client validation under RFC 9000 Section 7.4.1.
-     */
-    if (g_test_case == 701 && g_server_conn_cnt == 1) {
-        g_conn_settings.max_streams_bidi = 1;
-        xqc_server_set_conn_settings(ctx.engine, &g_conn_settings);
-        printf("test_701: reduced max_streams_bidi to 1 for next conn\n");
     }
 
     if (g_mpshell) {
@@ -2411,6 +2443,19 @@ xqc_server_accept(xqc_engine_t *engine, xqc_connection_t *conn, const xqc_cid_t 
     printf("-- server_accept user_conn: %p\n", user_conn);
 
     memcpy(&user_conn->cid, cid, sizeof(*cid));
+
+    /*
+     * test 701: reduce max_streams_bidi for the connections after the first
+     * one, to exercise client validation under RFC 9000 Section 7.4.1. The
+     * first connection keeps the limit it was created with. Reduced when it
+     * is accepted, not when it is destroyed: the next client may connect
+     * before this server ends its draining period.
+     */
+    if (g_test_case == 701 && ++g_server_accept_cnt == 1) {
+        g_conn_settings.max_streams_bidi = 1;
+        xqc_server_set_conn_settings(engine, &g_conn_settings);
+        printf("test_701: reduced max_streams_bidi to 1 for next conn\n");
+    }
 
     if (g_test_case == 11) {
         g_test_case = -1;

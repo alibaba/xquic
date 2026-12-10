@@ -37,7 +37,7 @@ its case is retired so later changes cannot reuse it.
 
 | Range | New-case namespace | Allocated IDs |
 |-------|--------------------|---------------|
-| `[705, 799]` | QUIC Transport core | `705-727`, `737-757`, `759` |
+| `[705, 799]` | QUIC Transport core | `705-727`, `737-757`, `759`, `764-765` |
 | `[800, 899]` | Recovery and congestion control | `800`, `804-805` |
 | `[900, 999]` | QUIC-TLS | `902-905`, `909-912`, `947` |
 | `[1000, 1099]` | HTTP/3 framing, streams, and settings | `1000-1021`, `1026-1027`, `1032-1035` |
@@ -48,7 +48,7 @@ its case is retired so later changes cannot reuse it.
 | `[1400, 1499]` | MoQT | `1404-1405` (Track-stream object payload length over/within limit), `1441-1451`, `1453-1456`, `1466-1484`, `1491-1498` |
 | `[1500, 1599]` | LOC and MSF application protocols | None |
 | `[1600, 1699]` | FEC and experimental transport extensions | None |
-| `[1700, 1799]` | Common runtime, public API, and test harness | `1702-1704`, `1706`, `1720-1721` |
+| `[1700, 1799]` | Common runtime, public API, and test harness | `1702-1704`, `1706`, `1713-1714`, `1720-1721` |
 
 Apply these allocation rules before running a new case:
 

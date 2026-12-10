@@ -471,6 +471,63 @@ fi
 rm -rf tp_localhost test_session xqc_token
 }
 
+case_transport_core_tp_len_exact()
+{
+
+case_test_stop_server
+clear_log
+rm -rf tp_localhost test_session xqc_token
+echo -e "transport parameter length equal to the bytes left ...\c"
+case_test_start_server ${SERVER_BIN} -l d -e -x 764 > svr_stdlog
+sleep 1
+${CLIENT_BIN} -s 1024 -l d -t 1 -E > stdlog 2>&1
+appended=`grep "\[tp-len-test\] appended:exact" svr_stdlog`
+result=`grep ">>>>>>>> pass:1" stdlog`
+tp_err=`grep -E "(conn errno:8|conn_err:8[^0-9])" stdlog`
+errlog=`grep_err_log`
+if [ -z "$errlog" ] && [ -n "$appended" ] && [ -z "$tp_err" ] \
+    && [ "$result" == ">>>>>>>> pass:1" ]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "tp_len_exact" "pass"
+else
+    echo ">>>>>>>> pass:0"
+    case_print_result "tp_len_exact" "fail"
+    echo "$appended"
+    echo "$errlog"
+fi
+
+rm -rf tp_localhost test_session xqc_token
+}
+
+case_transport_core_tp_len_past_end()
+{
+
+case_test_stop_server
+clear_log
+rm -rf tp_localhost test_session xqc_token
+echo -e "transport parameter length past the end ...\c"
+case_test_start_server ${SERVER_BIN} -l d -e -x 765 > svr_stdlog
+sleep 1
+${CLIENT_BIN} -s 1024 -l d -t 2 -E > stdlog 2>&1
+appended=`grep "\[tp-len-test\] appended:past_end" svr_stdlog`
+tp_err=`grep -E "(conn errno:8|conn_err:8[^0-9])" stdlog`
+transport_type=`grep "conn_err_type:1" stdlog`
+req_ok=`grep ">>>>>>>> pass:1" stdlog`
+if [ -n "$appended" ] && [ -n "$tp_err" ] && [ -n "$transport_type" ] \
+    && [ -z "$req_ok" ]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "tp_len_past_end" "pass"
+else
+    echo ">>>>>>>> pass:0"
+    case_print_result "tp_len_past_end" "fail"
+    echo "$appended"
+    echo "$tp_err"
+    echo "$transport_type"
+fi
+
+rm -rf tp_localhost test_session xqc_token
+}
+
 case_transport_core_crypto_previous_level_boundary()
 {
 
@@ -1154,6 +1211,8 @@ case_test_case "active_cid_limit_minimum_accept" --id native --mode self-reporti
 case_test_case "active_cid_limit_below_minimum" --id native --mode self-reporting --run case_transport_core_active_cid_limit_below_minimum
 case_test_case "max_ack_delay_valid_boundary" --id native --mode self-reporting --run case_transport_core_max_ack_delay_valid_boundary
 case_test_case "max_ack_delay_invalid_boundary" --id native --mode self-reporting --run case_transport_core_max_ack_delay_invalid_boundary
+case_test_case "tp_len_exact" --id 764 --mode self-reporting --run case_transport_core_tp_len_exact
+case_test_case "tp_len_past_end" --id 765 --mode self-reporting --run case_transport_core_tp_len_past_end
 case_test_case "retry_invalid_token_close" --id 715 --mode self-reporting --run case_transport_core_retry_invalid_token_close
 case_test_case "retry_ignore_old_initial_dcid" --id 716 --mode self-reporting --run case_transport_core_retry_ignore_old_initial_dcid
 case_test_case "crypto_previous_level_boundary" --id native --mode self-reporting --run case_transport_core_crypto_previous_level_boundary

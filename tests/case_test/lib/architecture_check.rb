@@ -1121,48 +1121,52 @@ end
 # runner that sets errexit itself. The stop timeout fails the case that
 # started the server.
 def server_stop_exit_selftest(root)
-  [
-    ["server_exit", "set -u", "19990"],
-    ["server_exit_errexit", "set -eu", "19995"]
-  ].each do |name, options, port_base|
-    mark_path = File.join(root, "build/case_test_arch_check_#{name}.done")
-    options_path = File.join(root, "build/case_test_arch_check_#{name}.options")
-    FileUtils.rm_f([mark_path, options_path])
-    output, status, server_running, = server_group_selftest(
-      root, name,
-      <<~SH,
-        selftest_reporting()
-        {
-            echo "selftest.reporting >>>>>>>> pass:1"
-        }
-        selftest_last()
-        {
-            echo "$-" > #{options_path.inspect}
-        #{SELFTEST_START_SERVER.gsub(/^/, "    ")}}
-        case_test_case "selftest.reporting" --id native --mode self-reporting --run selftest_reporting
-        case_test_case "selftest.last" --id native --run selftest_last
-      SH
-      { "CASE_TEST_PORT_BASE" => port_base },
-      options: options,
-      trap: "trap 'case_test_stop_server; case_test_snapshot_case_logs exit; " \
-            "case_test_cleanup_udp_port; echo done > #{mark_path.inspect}' EXIT"
-    )
+  options = server_stop_exit_check(root, "server_exit", "set -u", "19990")
+  raise "server_exit: errexit stayed set after the self-reporting case" if options.include?("e")
 
-    raise "#{name} selftest unexpectedly passed\n#{output}" if status.success?
-    unless output.match?(/\[case-test\] server-stop-timeout group=selftest\.#{name} case=selftest\.last /)
-      raise "#{name}: stop timeout in the EXIT trap was not reported\n#{output}"
-    end
-    unless output.include?("[case-test:selftest.#{name}] selftest.last >>>>>>>> pass:0")
-      raise "#{name}: stop timeout did not fail the case that started the server\n#{output}"
-    end
-    raise "#{name}: EXIT trap stopped at the stop timeout\n#{output}" unless File.exist?(mark_path)
-    if options == "set -u" && File.read(options_path).include?("e")
-      raise "#{name}: errexit stayed set after the self-reporting case\n#{output}"
-    end
-    raise "#{name}: server that ignored SIGTERM still runs\n#{output}" if server_running
-  end
+  server_stop_exit_check(root, "server_exit_errexit", "set -eu", "19995")
 
   puts "server_stop_exit_selftest=pass"
+end
+
+# Runs the group of server_stop_exit_selftest in a runner that starts with
+# options, checks the stop in its EXIT trap, and returns the options that the
+# last case ran with.
+def server_stop_exit_check(root, name, options, port_base)
+  mark_path = File.join(root, "build/case_test_arch_check_#{name}.done")
+  options_path = File.join(root, "build/case_test_arch_check_#{name}.options")
+  FileUtils.rm_f([mark_path, options_path])
+  output, status, server_running, = server_group_selftest(
+    root, name,
+    <<~SH,
+      selftest_reporting()
+      {
+          echo "selftest.reporting >>>>>>>> pass:1"
+      }
+      selftest_last()
+      {
+          echo "$-" > #{options_path.inspect}
+      #{SELFTEST_START_SERVER.gsub(/^/, "    ")}}
+      case_test_case "selftest.reporting" --id native --mode self-reporting --run selftest_reporting
+      case_test_case "selftest.last" --id native --run selftest_last
+    SH
+    { "CASE_TEST_PORT_BASE" => port_base },
+    options: options,
+    trap: "trap 'case_test_stop_server; case_test_snapshot_case_logs exit; " \
+          "case_test_cleanup_udp_port; echo done > #{mark_path.inspect}' EXIT"
+  )
+
+  raise "#{name} selftest unexpectedly passed\n#{output}" if status.success?
+  unless output.match?(/\[case-test\] server-stop-timeout group=selftest\.#{name} case=selftest\.last /)
+    raise "#{name}: stop timeout in the EXIT trap was not reported\n#{output}"
+  end
+  unless output.include?("[case-test:selftest.#{name}] selftest.last >>>>>>>> pass:0")
+    raise "#{name}: stop timeout did not fail the case that started the server\n#{output}"
+  end
+  raise "#{name}: EXIT trap stopped at the stop timeout\n#{output}" unless File.exist?(mark_path)
+  raise "#{name}: server that ignored SIGTERM still runs\n#{output}" if server_running
+
+  File.read(options_path)
 end
 
 def shard_kill_selftest(root)

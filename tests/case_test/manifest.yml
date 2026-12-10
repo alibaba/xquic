@@ -9,6 +9,7 @@ groups:
   - demo/xqc_hq*
   - demo/demo_client.c
   - demo/demo_server.c
+  - tests/case_test/demo/demo_server_stop*.py
   runner: tests/case_test/demo/hq.sh
   execution: implemented
   port_offset: 120

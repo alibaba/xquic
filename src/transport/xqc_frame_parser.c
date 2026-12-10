@@ -717,7 +717,11 @@ xqc_try_process_fec_decode(xqc_connection_t *conn, xqc_int_t block_id)
                 goto after_decoder;
 
             } else if (recv_rpr_num > 0) {
+                /* recv_rpr_num counted the symbols that this lookup returns */
                 xqc_fec_rpr_syb_t *rpr_syb = xqc_get_rpr_syb(conn->fec_ctl, block_id);
+                if (rpr_syb == NULL) {
+                    return;
+                }
                 rpr_time = rpr_syb->recv_time;
                 ret = xqc_fec_bc_decoder(conn, block_id, max_src_symbol_num - recv_src_num, rpr_time);
                 if (ret != XQC_OK) {
@@ -1113,7 +1117,8 @@ xqc_gen_ack_frame(xqc_connection_t *conn, xqc_packet_out_t *packet_out, xqc_usec
     const unsigned char *begin = dst_buf;
     const unsigned char *end = dst_buf + dst_buf_len;
     unsigned char *p_range_count;
-    unsigned range_count = 0, first_ack_range, gap, acks, gap_bits, acks_bits, need;
+    unsigned range_count = 0, gap_bits, acks_bits, need;
+    uint64_t first_ack_range, gap, acks;
 
     xqc_list_head_t *pos, *next;
     xqc_pktno_range_node_t *range_node;
@@ -1134,7 +1139,7 @@ xqc_gen_ack_frame(xqc_connection_t *conn, xqc_packet_out_t *packet_out, xqc_usec
     first_ack_range = largest_recv - first_range->pktno_range.low;
     prev_low = first_range->pktno_range.low;
 
-    xqc_log(conn->log, XQC_LOG_DEBUG, "|largest_recv:%ui|ack_delay:%ui|first_ack_range:%ud|largest_pkt_recv_time:%ui|",
+    xqc_log(conn->log, XQC_LOG_DEBUG, "|largest_recv:%ui|ack_delay:%ui|first_ack_range:%ui|largest_pkt_recv_time:%ui|",
             largest_recv, ack_delay, first_ack_range, largest_pkt_recv_time);
 
     ack_delay = ack_delay >> ack_delay_exponent;
@@ -2271,14 +2276,14 @@ xqc_parse_new_conn_id_frame(xqc_packet_in_t *packet_in, xqc_cid_t *new_cid, uint
     }
 
     /* Connection ID (8..160) */
-    if (p + new_cid->cid_len > end) {
+    if (end - p < new_cid->cid_len) {
         return -XQC_EPROTO;
     }
     xqc_memcpy(new_cid->cid_buf, p, new_cid->cid_len);
     p += new_cid->cid_len;
 
     /* Stateless Reset Token (128) */
-    if (p + XQC_STATELESS_RESET_TOKENLEN > end) {
+    if (end - p < XQC_STATELESS_RESET_TOKENLEN) {
         return -XQC_EPROTO;
     }
     xqc_memcpy(new_cid->sr_token, p, XQC_STATELESS_RESET_TOKENLEN);
@@ -2392,7 +2397,7 @@ xqc_parse_path_challenge_frame(xqc_packet_in_t *packet_in, unsigned char *data)
     const unsigned char *end = packet_in->last;
     const unsigned char first_byte = *p++;
 
-    if (p + XQC_PATH_CHALLENGE_DATA_LEN > end) {
+    if (end - p < XQC_PATH_CHALLENGE_DATA_LEN) {
         return -XQC_EVINTREAD;
     }
     xqc_memcpy(data, p, XQC_PATH_CHALLENGE_DATA_LEN);
@@ -2452,7 +2457,7 @@ xqc_parse_path_response_frame(xqc_packet_in_t *packet_in, unsigned char *data)
     const unsigned char *end = packet_in->last;
     const unsigned char first_byte = *p++;
 
-    if (p + XQC_PATH_CHALLENGE_DATA_LEN > end) {
+    if (end - p < XQC_PATH_CHALLENGE_DATA_LEN) {
         return -XQC_EVINTREAD;
     }
 
@@ -2507,7 +2512,8 @@ xqc_gen_ack_mp_frame(xqc_connection_t *conn, uint64_t path_id,
     const unsigned char *begin = dst_buf;
     const unsigned char *end = dst_buf + dst_buf_len;
     unsigned char *p_range_count;
-    unsigned range_count = 0, first_ack_range, gap, acks, gap_bits, acks_bits, need;
+    unsigned range_count = 0, gap_bits, acks_bits, need;
+    uint64_t first_ack_range, gap, acks;
 
     xqc_list_head_t *pos, *next;
     xqc_pktno_range_node_t *range_node;
@@ -2536,7 +2542,7 @@ xqc_gen_ack_mp_frame(xqc_connection_t *conn, uint64_t path_id,
     first_ack_range = largest_recv - first_range->pktno_range.low;
     prev_low = first_range->pktno_range.low;
 
-    xqc_log(conn->log, XQC_LOG_DEBUG, "|largest_recv:%ui|ack_delay:%ui|first_ack_range:%ud|largest_pkt_recv_time:%ui|",
+    xqc_log(conn->log, XQC_LOG_DEBUG, "|largest_recv:%ui|ack_delay:%ui|first_ack_range:%ui|largest_pkt_recv_time:%ui|",
             largest_recv, ack_delay, first_ack_range, largest_pkt_recv_time);
 
     ack_delay = ack_delay >> ack_delay_exponent;
@@ -3093,14 +3099,14 @@ xqc_parse_mp_new_conn_id_frame(xqc_packet_in_t *packet_in,
     }
 
     /* Connection ID (8..160) */
-    if (p + new_cid->cid_len > end) {
+    if (end - p < new_cid->cid_len) {
         return -XQC_EPROTO;
     }
     xqc_memcpy(new_cid->cid_buf, p, new_cid->cid_len);
     p += new_cid->cid_len;
 
     /* Stateless Reset Token (128) */
-    if (p + XQC_STATELESS_RESET_TOKENLEN > end) {
+    if (end - p < XQC_STATELESS_RESET_TOKENLEN) {
         return -XQC_EPROTO;
     }
     xqc_memcpy(new_cid->sr_token, p, XQC_STATELESS_RESET_TOKENLEN);
@@ -3282,7 +3288,8 @@ xqc_gen_ack_ext_frame(xqc_connection_t *conn, xqc_packet_out_t *packet_out, xqc_
     const unsigned char *begin = dst_buf;
     const unsigned char *end = dst_buf + dst_buf_len;
     unsigned char *p_range_count;
-    unsigned range_count = 0, first_ack_range, gap, acks, gap_bits, acks_bits, need;
+    unsigned range_count = 0, gap_bits, acks_bits, need;
+    uint64_t first_ack_range, gap, acks;
 
     xqc_list_head_t *pos, *next;
     xqc_pktno_range_node_t *range_node;
@@ -3303,7 +3310,7 @@ xqc_gen_ack_ext_frame(xqc_connection_t *conn, xqc_packet_out_t *packet_out, xqc_
     first_ack_range = largest_recv - first_range->pktno_range.low;
     prev_low = first_range->pktno_range.low;
 
-    xqc_log(conn->log, XQC_LOG_DEBUG, "|largest_recv:%ui|ack_delay:%ui|first_ack_range:%ud|largest_pkt_recv_time:%ui|",
+    xqc_log(conn->log, XQC_LOG_DEBUG, "|largest_recv:%ui|ack_delay:%ui|first_ack_range:%ui|largest_pkt_recv_time:%ui|",
             largest_recv, ack_delay, first_ack_range, largest_pkt_recv_time);
 
     ack_delay = ack_delay >> ack_delay_exponent;

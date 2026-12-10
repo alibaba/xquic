@@ -2,6 +2,7 @@
  * @copyright Copyright (c) 2026, Alibaba Group Holding Limited
  */
 #include <CUnit/CUnit.h>
+#include <limits.h>
 #include "xqc_reliable_reset_test.h"
 #include "xqc_common_test.h"
 #include "src/transport/xqc_conn.h"
@@ -243,7 +244,11 @@ xqc_test_reliable_reset_transport_params(void)
     int n = xqc_write_transport_params(stored, sizeof(stored), &params);
     CU_ASSERT_FATAL(n > 0 && n < sizeof(stored));
     CU_ASSERT(strstr(stored, "reset_stream_at=1\n") != NULL);
-    CU_ASSERT(xqc_read_transport_params(stored, n, &decoded) == XQC_OK);
+    char *cached = xqc_malloc((size_t)n);
+    CU_ASSERT_FATAL(cached != NULL);
+    xqc_memcpy(cached, stored, (size_t)n);
+    CU_ASSERT(xqc_read_transport_params(cached, (size_t)n, &decoded) == XQC_OK);
+    xqc_free(cached);
     CU_ASSERT(decoded.reset_stream_at == XQC_TRUE);
     xqc_connection_t *conn = xqc_reset_test_conn();
     CU_ASSERT_FATAL(conn != NULL);
@@ -291,6 +296,18 @@ xqc_test_reliable_reset_transport_params(void)
             n + strlen(invalid_reset[i]), &decoded)
             == -XQC_TLS_MALFORMED_TRANSPORT_PARAM);
     }
+
+    char records[] = "initial_max_streams_uni=25x\nmax_ack_delay= +16384\n"
+                     "initial_max_streams_bidi=-1\n"
+                     "initial_max_stream_data_uni=999999999999999999999999\n"
+                     "initial_max_data=1234";
+    CU_ASSERT(xqc_read_transport_params(records, sizeof(records) - 2, &decoded)
+              == XQC_OK);
+    CU_ASSERT(decoded.initial_max_streams_uni == 25);
+    CU_ASSERT(decoded.max_ack_delay == 16384);
+    CU_ASSERT(decoded.initial_max_streams_bidi == ULONG_MAX);
+    CU_ASSERT(decoded.initial_max_stream_data_uni == ULONG_MAX);
+    CU_ASSERT(decoded.initial_max_data == 123);
 }
 
 void

@@ -24,6 +24,7 @@
 #include "src/transport/xqc_transport_params.h"
 #include "src/transport/xqc_cid.h"
 #include "src/transport/xqc_send_ctl.h"
+#include "src/transport/xqc_frame.h"
 #include "src/transport/xqc_frame_parser.h"
 #include "src/transport/xqc_packet_in.h"
 #include "src/transport/xqc_packet_out.h"
@@ -1609,6 +1610,270 @@ xqc_test_conn_close_blocked_until_sent(void)
         xqc_test_clock_advance(pto);
         CU_ASSERT(xqc_conn_continue_send(engine, &cid) == XQC_OK);
         xqc_test_closing_state_from_now(engine, &cid, pto);
+    }
+
+    xqc_engine_destroy(engine);
+    xqc_test_clock_stop();
+}
+
+/* the time between the packets that a closing connection receives, in us */
+#define XQC_TEST_CLOSING_RECV_INTERVAL 10000000
+
+/*
+ * The connection is destroyed at end, and not before: it is due then, and
+ * the engine runs at every timer of the connection until then.
+ */
+static void
+xqc_test_closing_ends_at(xqc_engine_t *engine, const xqc_cid_t *cid,
+                         xqc_usec_t end)
+{
+    xqc_test_clock_set(end - 1);
+    xqc_engine_main_logic(engine);
+    CU_ASSERT_PTR_NOT_NULL(xqc_engine_conns_hash_find(engine, cid, 's'));
+
+    xqc_test_clock_set(end);
+    xqc_engine_main_logic(engine);
+    CU_ASSERT_PTR_NULL(xqc_engine_conns_hash_find(engine, cid, 's'));
+}
+
+/*
+ * The application closes the connection, the socket refuses its
+ * CONNECTION_CLOSE, and three PTOs pass: the connection is still closing,
+ * to send it, and its closing timer has expired.
+ */
+static xqc_connection_t *
+xqc_test_closing_blocked_past_timer(xqc_engine_t *engine, const xqc_cid_t *cid,
+                                    xqc_usec_t pto)
+{
+    xqc_connection_t *conn;
+
+    CU_ASSERT(xqc_conn_close(engine, cid) == XQC_OK);
+    xqc_engine_main_logic(engine);
+    xqc_test_clock_advance(3 * pto);
+    xqc_engine_main_logic(engine);
+
+    conn = xqc_engine_conns_hash_find(engine, cid, 's');
+    CU_ASSERT_PTR_NOT_NULL(conn);
+    if (conn != NULL) {
+        CU_ASSERT(conn->conn_state == XQC_CONN_STATE_CLOSING);
+        CU_ASSERT(conn->conn_close_send_time == 0);
+    }
+    return conn;
+}
+
+/*
+ * The peer's CONNECTION_CLOSE (NO_ERROR, in an Initial packet) arrives now.
+ * xqc_conn_continue_send() then has the engine process the connection, as
+ * it does after a received packet.
+ */
+static void
+xqc_test_closing_peer_close(xqc_engine_t *engine, xqc_connection_t *conn)
+{
+    unsigned char   frame[] = {0x1c, 0x00, 0x00, 0x00};
+    xqc_packet_in_t packet_in;
+
+    memset(&packet_in, 0, sizeof(packet_in));
+    packet_in.pi_pkt.pkt_type = XQC_PTYPE_INIT;
+    packet_in.pi_pkt.pkt_pns = XQC_PNS_INIT;
+    packet_in.pos = frame;
+    packet_in.last = frame + sizeof(frame);
+    CU_ASSERT(xqc_process_frames(conn, &packet_in) == XQC_OK);
+    CU_ASSERT(conn->conn_state == XQC_CONN_STATE_DRAINING);
+    CU_ASSERT(xqc_conn_continue_send(engine, &conn->scid_set.user_scid)
+              == XQC_OK);
+}
+
+/*
+ * A stateless reset with the token of the connection ID that the
+ * connection sends to arrives now (RFC 9000 Section 10.3.1), then the
+ * engine processes the connection.
+ */
+static void
+xqc_test_closing_stateless_reset(xqc_engine_t *engine, xqc_connection_t *conn)
+{
+    CU_ASSERT(xqc_conn_handle_stateless_reset(
+                  conn, conn->dcid_set.current_dcid.sr_token)
+              == XQC_OK);
+    CU_ASSERT(conn->conn_state == XQC_CONN_STATE_DRAINING);
+    CU_ASSERT(xqc_conn_continue_send(engine, &conn->scid_set.user_scid)
+              == XQC_OK);
+}
+
+/*
+ * A short header packet that the connection cannot decrypt arrives now, as
+ * from a sender that knows no more than the connection ID.
+ */
+static void
+xqc_test_closing_undecryptable(xqc_engine_t *engine, const xqc_cid_t *cid)
+{
+    unsigned char      datagram[64];
+    struct sockaddr_in addr;
+
+    memset(datagram, 0, sizeof(datagram));
+    datagram[0] = 0x40;
+    memcpy(datagram + 1, cid->cid_buf, cid->cid_len);
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(4433);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+    xqc_engine_packet_process(engine, datagram, sizeof(datagram),
+                              (struct sockaddr *)&addr, sizeof(addr),
+                              (struct sockaddr *)&addr, sizeof(addr),
+                              xqc_test_clock_now(), NULL);
+    xqc_engine_finish_recv(engine);
+}
+
+/*
+ * RFC 9000 Section 10.2.2: the draining state lasts three times the PTO. A
+ * connection whose closing timer expired before the socket took its
+ * CONNECTION_CLOSE has no timer left but its idle timer: the peer's
+ * CONNECTION_CLOSE that moves it to draining starts the timer again, and
+ * the connection ends three PTOs later.
+ */
+void
+xqc_test_conn_close_blocked_then_peer_close(void)
+{
+    xqc_connection_t *conn;
+    xqc_engine_t     *engine;
+    xqc_cid_t         cid;
+    xqc_usec_t        pto;
+
+    engine = xqc_test_closing_conn(xqc_test_closing_write_blocked, &cid, &pto);
+    if (engine == NULL) {
+        return;
+    }
+
+    conn = xqc_test_closing_blocked_past_timer(engine, &cid, pto);
+    if (conn != NULL) {
+        xqc_test_clock_advance(pto);
+        xqc_test_closing_peer_close(engine, conn);
+        xqc_test_closing_ends_at(engine, &cid, xqc_test_clock_now() + 3 * pto);
+    }
+
+    xqc_engine_destroy(engine);
+    xqc_test_clock_stop();
+}
+
+/* The same with a stateless reset, which moves the connection to draining. */
+void
+xqc_test_conn_close_blocked_then_reset(void)
+{
+    xqc_connection_t *conn;
+    xqc_engine_t     *engine;
+    xqc_cid_t         cid;
+    xqc_usec_t        pto;
+
+    engine = xqc_test_closing_conn(xqc_test_closing_write_blocked, &cid, &pto);
+    if (engine == NULL) {
+        return;
+    }
+
+    conn = xqc_test_closing_blocked_past_timer(engine, &cid, pto);
+    if (conn != NULL) {
+        xqc_test_clock_advance(pto);
+        xqc_test_closing_stateless_reset(engine, conn);
+        xqc_test_closing_ends_at(engine, &cid, xqc_test_clock_now() + 3 * pto);
+    }
+
+    xqc_engine_destroy(engine);
+    xqc_test_clock_stop();
+}
+
+/*
+ * While the socket refuses its CONNECTION_CLOSE, the idle timeout bounds a
+ * closing connection, from the last packet received before it closed. The
+ * packets that it receives once closing do not restart it: a sender that
+ * knows the connection ID could keep it for ever.
+ */
+void
+xqc_test_conn_close_blocked_idle_timeout(void)
+{
+    xqc_connection_t *conn;
+    xqc_engine_t     *engine;
+    xqc_cid_t         cid;
+    xqc_usec_t        pto, idle_end, t;
+
+    engine = xqc_test_closing_conn(xqc_test_closing_write_blocked, &cid, &pto);
+    if (engine == NULL) {
+        return;
+    }
+
+    /* the connection has received nothing since it started */
+    conn = xqc_engine_conns_hash_find(engine, &cid, 's');
+    idle_end = xqc_test_clock_now()
+               + (xqc_usec_t)xqc_conn_get_idle_timeout(conn) * 1000;
+
+    conn = xqc_test_closing_blocked_past_timer(engine, &cid, pto);
+    if (conn != NULL) {
+        for (t = xqc_test_clock_now() + XQC_TEST_CLOSING_RECV_INTERVAL;
+             t + XQC_TEST_CLOSING_RECV_INTERVAL < idle_end;
+             t += XQC_TEST_CLOSING_RECV_INTERVAL)
+        {
+            xqc_test_clock_set(t);
+            xqc_test_closing_undecryptable(engine, &cid);
+        }
+        xqc_test_closing_ends_at(engine, &cid, idle_end);
+    }
+
+    xqc_engine_destroy(engine);
+    xqc_test_clock_stop();
+}
+
+/*
+ * RFC 9000 Section 10.2.2: an open connection that receives the peer's
+ * CONNECTION_CLOSE drains for three PTOs from then. Its own CONNECTION_CLOSE
+ * in reply does not start them again.
+ */
+void
+xqc_test_conn_peer_close_draining(void)
+{
+    xqc_connection_t *conn;
+    xqc_engine_t     *engine;
+    xqc_cid_t         cid;
+    xqc_usec_t        pto;
+
+    engine = xqc_test_closing_conn(xqc_test_closing_write, &cid, &pto);
+    if (engine == NULL) {
+        return;
+    }
+
+    xqc_test_clock_advance(pto);
+    conn = xqc_engine_conns_hash_find(engine, &cid, 's');
+    CU_ASSERT_PTR_NOT_NULL(conn);
+    if (conn != NULL) {
+        xqc_test_closing_peer_close(engine, conn);
+        xqc_test_closing_ends_at(engine, &cid, xqc_test_clock_now() + 3 * pto);
+    }
+
+    xqc_engine_destroy(engine);
+    xqc_test_clock_stop();
+}
+
+/*
+ * RFC 9000 Section 10.3.1: an open connection that receives a stateless
+ * reset drains for three PTOs from then, and sends nothing.
+ */
+void
+xqc_test_conn_stateless_reset_draining(void)
+{
+    xqc_connection_t *conn;
+    xqc_engine_t     *engine;
+    xqc_cid_t         cid;
+    xqc_usec_t        pto;
+
+    engine = xqc_test_closing_conn(xqc_test_closing_write, &cid, &pto);
+    if (engine == NULL) {
+        return;
+    }
+
+    xqc_test_clock_advance(pto);
+    conn = xqc_engine_conns_hash_find(engine, &cid, 's');
+    CU_ASSERT_PTR_NOT_NULL(conn);
+    if (conn != NULL) {
+        xqc_test_closing_stateless_reset(engine, conn);
+        xqc_test_closing_ends_at(engine, &cid, xqc_test_clock_now() + 3 * pto);
+        CU_ASSERT(xqc_test_closing_datagrams == 0);
     }
 
     xqc_engine_destroy(engine);

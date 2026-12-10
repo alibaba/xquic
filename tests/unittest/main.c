@@ -1547,6 +1547,8 @@ main(int argc, char *argv[])
                         xqc_test_rfc9001_aes_hp_mask)
         || !CU_add_test(pSuite, "xqc_test_aes_hp_mask_bounds",
                         xqc_test_aes_hp_mask_bounds)
+        || !CU_add_test(pSuite, "xqc_test_crypto_aes_hp_mask_fast_path",
+                        xqc_test_crypto_aes_hp_mask_fast_path)
         /* issue #695: initial salt strlen fix */
         || !CU_add_test(pSuite, "xqc_test_initial_salt_length",
                         xqc_test_initial_salt_length)

@@ -1213,6 +1213,74 @@ xqc_test_conn_close_transport_crypto_namespace(void)
     xqc_engine_destroy(conn->engine);
 }
 
+/* what the save_session_cb of xqc_test_conn_session_ticket_saved() got */
+typedef struct {
+    size_t calls;
+    char   data[16];
+    size_t data_len;
+    void  *user_data;
+} xqc_test_saved_session_t;
+
+static xqc_test_saved_session_t xqc_test_saved_session;
+
+static void
+xqc_test_save_session_cb(const char *data, size_t data_len,
+                         void *conn_user_data)
+{
+    xqc_test_saved_session.calls++;
+    xqc_test_saved_session.data_len = data_len;
+    xqc_test_saved_session.user_data = conn_user_data;
+    if (data_len <= sizeof(xqc_test_saved_session.data)) {
+        memcpy(xqc_test_saved_session.data, data, data_len);
+    }
+}
+
+/*
+ * TLS hands each session ticket that a client receives to the connection,
+ * which passes it to the application's save_session_cb with the
+ * connection's user data.
+ */
+void
+xqc_test_conn_session_ticket_saved(void)
+{
+    static const char ticket[] = "ticket";
+    size_t            len = sizeof(ticket) - 1;
+    xqc_connection_t *conn;
+
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    conn->transport_cbs.save_session_cb = xqc_test_save_session_cb;
+    memset(&xqc_test_saved_session, 0, sizeof(xqc_test_saved_session));
+
+    xqc_conn_tls_cbs.session_cb(ticket, len, conn);
+    CU_ASSERT_EQUAL(xqc_test_saved_session.calls, 1);
+    CU_ASSERT_EQUAL(xqc_test_saved_session.data_len, len);
+    CU_ASSERT(memcmp(xqc_test_saved_session.data, ticket, len) == 0);
+    CU_ASSERT_PTR_EQUAL(xqc_test_saved_session.user_data,
+                        xqc_conn_get_user_data(conn));
+
+    xqc_engine_destroy(conn->engine);
+}
+
+/*
+ * save_session_cb is advised for a client, not required (docs/API.md): a
+ * client that does not set it receives a session ticket and goes on.
+ */
+void
+xqc_test_conn_session_ticket_without_save_session_cb(void)
+{
+    static const char ticket[] = "ticket";
+    xqc_connection_t *conn;
+
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    CU_ASSERT_PTR_NULL_FATAL(conn->transport_cbs.save_session_cb);
+
+    xqc_conn_tls_cbs.session_cb(ticket, sizeof(ticket) - 1, conn);
+    CU_ASSERT_EQUAL(conn->conn_err, 0);
+
+    xqc_engine_destroy(conn->engine);
+}
 
 void
 xqc_test_conn_close_application_namespace(void)

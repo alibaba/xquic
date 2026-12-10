@@ -1982,8 +1982,10 @@ xqc_process_new_token_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
         return ret;
     }
 
-    conn->transport_cbs.save_token(conn->conn_token, conn->conn_token_len,
-                                   xqc_conn_get_user_data(conn));
+    if (conn->transport_cbs.save_token) {
+        conn->transport_cbs.save_token(conn->conn_token, conn->conn_token_len,
+                                       xqc_conn_get_user_data(conn));
+    }
 
     return XQC_OK;
 }

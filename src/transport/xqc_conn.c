@@ -6764,7 +6764,10 @@ void
 xqc_conn_tls_session_cb(const char *data, size_t data_len, void *user_data)
 {
     xqc_connection_t *conn = (xqc_connection_t *)user_data;
-    conn->transport_cbs.save_session_cb(data, data_len, conn->user_data);
+
+    if (conn->transport_cbs.save_session_cb) {
+        conn->transport_cbs.save_session_cb(data, data_len, conn->user_data);
+    }
 }
 
 void

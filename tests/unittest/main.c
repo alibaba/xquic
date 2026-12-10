@@ -518,6 +518,11 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_conn_close_transport_crypto_namespace",
                         xqc_test_conn_close_transport_crypto_namespace)
+        || !CU_add_test(pSuite, "xqc_test_conn_session_ticket_saved",
+                        xqc_test_conn_session_ticket_saved)
+        || !CU_add_test(pSuite,
+                        "xqc_test_conn_session_ticket_without_save_session_cb",
+                        xqc_test_conn_session_ticket_without_save_session_cb)
         || !CU_add_test(pSuite, "xqc_test_conn_close_application_namespace",
                         xqc_test_conn_close_application_namespace)
         || !CU_add_test(pSuite, "xqc_test_conn_close_reason_phrase",
@@ -1102,6 +1107,10 @@ main(int argc, char *argv[])
                         xqc_test_conn_close_transport_error_type_overlap)
         || !CU_add_test(pSuite, "xqc_test_new_token_frame_qlog",
                         xqc_test_new_token_frame_qlog)
+        || !CU_add_test(pSuite, "xqc_test_new_token_frame_saved",
+                        xqc_test_new_token_frame_saved)
+        || !CU_add_test(pSuite, "xqc_test_new_token_frame_without_save_token",
+                        xqc_test_new_token_frame_without_save_token)
         || !CU_add_test(pSuite, "xqc_test_conn_close_reason_truncated",
                         xqc_test_conn_close_reason_truncated)
         || !CU_add_test(pSuite, "xqc_test_conn_close_valid_packet_types",

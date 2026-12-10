@@ -68,16 +68,22 @@ case_test_enter_work_dir()
     CLIENT_BIN="${CASE_TEST_CLIENT_BIN:-${build_dir}/tests/test_client ${CASE_TEST_PORT_ARG} -o ${CASE_TEST_CLIENT_LOG}}"
     SERVER_BIN="${CASE_TEST_SERVER_BIN:-${build_dir}/tests/test_server ${CASE_TEST_PORT_ARG} -o ${CASE_TEST_SERVER_LOG}}"
     CASE_TEST_SERVER_PID=""
+    CASE_TEST_SERVER_OWNER=""
     trap 'case_test_stop_server; case_test_cleanup_udp_port' EXIT
 }
 
 # Stop the server with SIGTERM and wait for it. A server that still runs
 # CASE_TEST_SERVER_STOP_TIMEOUT seconds later (10 by default, 0 waits without a
-# limit), such as one stuck in its signal handler, gets SIGKILL and fails the
-# running case, instead of holding the runner and its shard for ever.
+# limit), such as one stuck in its signal handler, gets SIGKILL instead of
+# holding the runner and its shard for ever. The timeout fails the case that
+# started the server, or the running case for a server that no case started,
+# and is reported on stderr, which the redirections of the cases keep. The
+# stop returns 1 only when the case that it fails is running: later cases
+# and the EXIT traps, which stop the servers that earlier cases left, go on.
 case_test_stop_server()
 {
     local pid="${CASE_TEST_SERVER_PID:-}"
+    local owner="${CASE_TEST_SERVER_OWNER:-}"
     local timeout_s="${CASE_TEST_SERVER_STOP_TIMEOUT:-10}"
     local deadline_pid=""
     local deadline_status=0
@@ -86,6 +92,7 @@ case_test_stop_server()
         return 0
     fi
     CASE_TEST_SERVER_PID=""
+    CASE_TEST_SERVER_OWNER=""
 
     kill "${pid}" 2> /dev/null || true
     if [[ "${timeout_s}" -gt 0 ]]; then
@@ -116,9 +123,18 @@ case_test_stop_server()
         return 0
     fi
 
-    echo "[case-test] server-stop-timeout group=${CASE_TEST_GROUP:-} case=${CASE_TEST_RUNNING_CASE:-} pid=${pid} limit=${timeout_s}s"
-    if [[ -n "${CASE_TEST_RUNNING_CASE:-}" && -n "${CASE_TEST_EVENT_FILE:-}" ]]; then
-        printf '%s\t%s\n' "${CASE_TEST_RUNNING_CASE}" "fail" >> "${CASE_TEST_EVENT_FILE}"
+    if [[ -z "${owner}" ]]; then
+        owner="${CASE_TEST_RUNNING_CASE:-}"
+    fi
+    echo "[case-test] server-stop-timeout group=${CASE_TEST_GROUP:-} case=${owner} pid=${pid} limit=${timeout_s}s" >&2
+    if [[ -z "${owner}" ]]; then
+        return 0
+    fi
+    if [[ -n "${CASE_TEST_EVENT_FILE:-}" ]]; then
+        printf '%s\t%s\n' "${owner}" "fail" >> "${CASE_TEST_EVENT_FILE}"
+    fi
+    if [[ "${owner}" != "${CASE_TEST_RUNNING_CASE:-}" ]]; then
+        return 0
     fi
     return 1
 }
@@ -229,7 +245,7 @@ case_test_case_begin()
     local id="$2"
     local timeout_s="${3:-}"
 
-    # the case that a server stop fails when the server must be killed
+    # the case that starts a server owns it (case_test_stop_server)
     CASE_TEST_RUNNING_CASE="${name}"
     echo "[case-test] case-start group=${CASE_TEST_GROUP:-} case=${name} id=${id} ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     case_test_case_watchdog_start "${name}" "${id}" "${timeout_s}"
@@ -242,6 +258,7 @@ case_test_case_end()
     local status="$3"
 
     case_test_case_watchdog_stop
+    CASE_TEST_RUNNING_CASE=""
     echo "[case-test] case-end group=${CASE_TEST_GROUP:-} case=${name} id=${id} status=${status} ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     if [[ -n "${CASE_TEST_EVENT_FILE:-}" ]]; then
         printf '%s\t%s\n' "${name}" "${status}" >> "${CASE_TEST_EVENT_FILE}"
@@ -311,17 +328,32 @@ case_test_run_self_reporting_case()
     local case_file_id
     local output_file
     local status
+    local errexit=0
+    local pipefail=0
 
     case_file_id="$(case_test_sanitize_id "${name}")"
     output_file="${CASE_TEST_WORK_DIR:-.}/case-output-${case_file_id}.log"
     : > "${output_file}"
 
+    # The case runs without errexit and pipefail, and the runner gets back
+    # the options that it had: a runner without errexit does not get it
+    # from a self-reporting case, and its EXIT trap runs to its end.
+    if [[ "$-" == *e* ]]; then
+        errexit=1
+    fi
+    if [[ -o pipefail ]]; then
+        pipefail=1
+    fi
     set +e
     set +o pipefail
     "${run_func}" > "${output_file}" 2>&1
     status="$?"
-    set -e
-    set -o pipefail
+    if [[ "${errexit}" -eq 1 ]]; then
+        set -e
+    fi
+    if [[ "${pipefail}" -eq 1 ]]; then
+        set -o pipefail
+    fi
 
     cat "${output_file}"
     case_test_snapshot_case_logs "${case_file_id}"
@@ -433,6 +465,7 @@ case_test_start_server()
     case_test_stop_server
     "$@" &
     CASE_TEST_SERVER_PID="$!"
+    CASE_TEST_SERVER_OWNER="${CASE_TEST_RUNNING_CASE:-}"
     sleep "${CASE_TEST_SERVER_WAIT:-1}"
 }
 

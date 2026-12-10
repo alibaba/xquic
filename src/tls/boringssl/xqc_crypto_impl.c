@@ -149,7 +149,7 @@ xqc_bssl_hp_mask(const xqc_hdr_protect_cipher_t *hp_cipher, void *hp_ctx,
         return -XQC_TLS_ENCRYPT_DATA_ERROR;
     }
 
-    AES_encrypt(sample, block, (const AES_KEY *)hp_ctx);
+    AES_ecb_encrypt(sample, block, (const AES_KEY *)hp_ctx, AES_ENCRYPT);
 
     for (i = 0; i < plaintextlen; i++) {
         dest[i] = block[i] ^ plaintext[i];

@@ -416,6 +416,8 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite, "xqc_test_get_random", xqc_test_get_random)
         || !CU_add_test(pSuite, "xqc_test_engine_create",
                         xqc_test_engine_create)
+        || !CU_add_test(pSuite, "xqc_test_engine_unregister_alpn",
+                        xqc_test_engine_unregister_alpn)
         || !CU_add_test(pSuite, "xqc_test_engine_drop_small_initial",
                         xqc_test_engine_drop_small_initial)
         || !CU_add_test(pSuite, "xqc_test_engine_drop_small_unknown_0rtt",
@@ -458,6 +460,11 @@ main(int argc, char *argv[])
                         xqc_test_conn_client_peer_addr_too_long)
         || !CU_add_test(pSuite, "xqc_test_datagram_transport_param_65536",
                         xqc_test_datagram_transport_param_65536)
+        || !CU_add_test(pSuite, "xqc_test_conn_public_local_trans_settings",
+                        xqc_test_conn_public_local_trans_settings)
+        || !CU_add_test(pSuite,
+                        "xqc_test_conn_public_local_trans_settings_no_conn",
+                        xqc_test_conn_public_local_trans_settings_no_conn)
         || !CU_add_test(pSuite, "xqc_test_datagram_transport_param_varint_max",
                         xqc_test_datagram_transport_param_varint_max)
         || !CU_add_test(pSuite, "xqc_test_conn_idle_timeout",
@@ -493,6 +500,11 @@ main(int argc, char *argv[])
                         xqc_test_conn_closed_path_perf_class)
         || !CU_add_test(pSuite, "xqc_test_conn_open_path_perf_class",
                         xqc_test_conn_open_path_perf_class)
+        || !CU_add_test(pSuite, "xqc_test_conn_sched_min_srtt_of_active_paths",
+                        xqc_test_conn_sched_min_srtt_of_active_paths)
+        || !CU_add_test(pSuite,
+                        "xqc_test_conn_sched_min_srtt_skips_inactive_paths",
+                        xqc_test_conn_sched_min_srtt_skips_inactive_paths)
         /* RFC 9000 §20.1 CRYPTO_ERROR dynamic construction */
         || !CU_add_test(pSuite,
                         "xqc_test_conn_tls_error_cb_constructs_crypto_error",
@@ -966,6 +978,8 @@ main(int argc, char *argv[])
                         xqc_test_max_udp_payload_size_invalid_boundary)
         || !CU_add_test(pSuite, "xqc_test_tp_value_not_longer_than_len",
                         xqc_test_tp_value_not_longer_than_len)
+        || !CU_add_test(pSuite, "xqc_test_tp_len_past_end",
+                        xqc_test_tp_len_past_end)
         || !CU_add_test(pSuite, "xqc_test_tp_value_matches_len_decodes",
                         xqc_test_tp_value_matches_len_decodes)
         || !CU_add_test(pSuite, "xqc_test_tp_cid_overflow",
@@ -1054,6 +1068,8 @@ main(int argc, char *argv[])
                         xqc_test_ack_range_zero_boundary)
         || !CU_add_test(pSuite, "xqc_test_ack_range_negative_rejected",
                         xqc_test_ack_range_negative_rejected)
+        || !CU_add_test(pSuite, "xqc_test_ack_frame_64_bit_ranges",
+                        xqc_test_ack_frame_64_bit_ranges)
         /* issue #632: ACK_ECN frame parsing (RFC 9000 19.3) */
         || !CU_add_test(pSuite, "xqc_test_ack_ecn_normal_parse",
                         xqc_test_ack_ecn_normal_parse)
@@ -1338,7 +1354,13 @@ main(int argc, char *argv[])
                         xqc_test_qpack_dtable_duplicate_log)
         || !CU_add_test(pSuite, "xqc_test_prefixed_str", xqc_test_prefixed_str)
         || !CU_add_test(pSuite, "xqc_test_id_hash", xqc_test_id_hash)
+        || !CU_add_test(pSuite, "xqc_test_str_hash_release",
+                        xqc_test_str_hash_release)
+        || !CU_add_test(pSuite, "xqc_test_str_hash_release_after_add_failure",
+                        xqc_test_str_hash_release_after_add_failure)
         || !CU_add_test(pSuite, "xqc_test_retry", xqc_test_retry)
+        || !CU_add_test(pSuite, "xqc_test_retry_pseudo_packet_size",
+                        xqc_test_retry_pseudo_packet_size)
         || !CU_add_test(pSuite, "xqc_test_retry_same_length_dcid",
                         xqc_test_retry_same_length_dcid)
         || !CU_add_test(pSuite, "xqc_test_retry_invalid_token_close",
@@ -1346,6 +1368,10 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_retry_invalid_token_ignore_original_dcid",
                         xqc_test_retry_invalid_token_ignore_original_dcid)
+        || !CU_add_test(pSuite, "xqc_test_retry_valid_tag_token",
+                        xqc_test_retry_valid_tag_token)
+        || !CU_add_test(pSuite, "xqc_test_retry_invalid_tag_token",
+                        xqc_test_retry_invalid_tag_token)
         || !CU_add_test(pSuite, "xqc_test_receive_invalid_dgram",
                         xqc_test_receive_invalid_dgram)
         || !CU_add_test(pSuite,
@@ -1418,6 +1444,8 @@ main(int argc, char *argv[])
             xqc_test_send_ctl_persistent_congestion_no_rtt_sample_early_return)
         || !CU_add_test(pSuite, "xqc_test_send_ctl_lost_interval_log",
                         xqc_test_send_ctl_lost_interval_log)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_pto_log",
+                        xqc_test_send_ctl_pto_log)
         /* RFC 9000 14.4: no congestion reaction to a lost PMTU probe */
         || !CU_add_test(pSuite,
                         "xqc_test_send_ctl_lost_pmtud_probe_no_cc_reaction",
@@ -1433,6 +1461,12 @@ main(int argc, char *argv[])
                         xqc_test_pto_backoff_doubles)
         || !CU_add_test(pSuite, "xqc_test_pto_backoff_capped_after_30_ptos",
                         xqc_test_pto_backoff_capped_after_30_ptos)
+        || !CU_add_test(pSuite,
+                        "xqc_test_send_ctl_small_clock_marks_at_loss_delay",
+                        xqc_test_send_ctl_small_clock_marks_at_loss_delay)
+        || !CU_add_test(
+            pSuite, "xqc_test_send_ctl_small_clock_defers_before_loss_delay",
+            xqc_test_send_ctl_small_clock_defers_before_loss_delay)
         || !CU_add_test(pSuite, "xqc_test_send_ctl_rtt_sample_in_order",
                         xqc_test_send_ctl_rtt_sample_in_order)
         || !CU_add_test(pSuite, "xqc_test_send_ctl_rtt_sample_reordered_ack",

@@ -1833,7 +1833,7 @@ xqc_client_bind_to_interface(int fd, const char *interface_name)
     }
     memset(&ifr, 0x00, sizeof(ifr));
     memcpy(ifr.ifr_name, interface_name, name_len + 1);
-#if !defined(__APPLE__)
+#if defined(SO_BINDTODEVICE) && !defined(__APPLE__)
     printf("fd: %d. bind to nic: %s\n", fd, interface_name);
     if (setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, (char *)&ifr, sizeof(ifr)) < 0) {
         printf("bind to nic error: %d, try use sudo\n", errno);
@@ -1882,7 +1882,7 @@ xqc_client_create_socket(int type,
         goto err;
     }
 
-#if !defined(__APPLE__)
+#if defined(IP_MTU_DISCOVER) && defined(IP_PMTUDISC_DO)
     int val = IP_PMTUDISC_DO;
     setsockopt(fd, IPPROTO_IP, IP_MTU_DISCOVER, &val, sizeof(val));
 #endif
@@ -7425,6 +7425,24 @@ skip_data:
         event_free(user_conn->ev_socket);
     }
     event_free(user_conn->ev_timeout);
+
+    /*
+     * the other timers of the connection: one that fired for the last time
+     * is no longer in the event base, and its memory would only be reachable
+     * through user_conn
+     */
+    if (user_conn->ev_epoch) {
+        event_free(user_conn->ev_epoch);
+    }
+    if (user_conn->ev_abs_timeout) {
+        event_free(user_conn->ev_abs_timeout);
+    }
+    if (user_conn->ev_path) {
+        event_free(user_conn->ev_path);
+    }
+    if (user_conn->ev_request) {
+        event_free(user_conn->ev_request);
+    }
 
     if (user_conn->dgram_blk) {
         if (user_conn->dgram_blk->data) {

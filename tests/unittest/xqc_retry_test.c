@@ -6,6 +6,7 @@
 #include "xqc_retry_test.h"
 
 #include "xqc_common_test.h"
+#include "xqc_test_clock.h"
 #include "src/transport/xqc_conn.h"
 #include "src/transport/xqc_packet_parser.h"
 
@@ -52,6 +53,41 @@ xqc_test_retry()
                                &packet_in->pi_pkt.pkt_scid) == XQC_OK);
     CU_ASSERT(xqc_cid_is_equal(&conn->conn_initial_path->path_dcid,
                                &packet_in->pi_pkt.pkt_scid) == XQC_OK);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+
+/*
+ * RFC 9001 Section 5.8: the Retry Pseudo-Packet is the ODCID Length, the
+ * ODCID and the Retry packet without its tag. The longest Retry, with
+ * connection IDs of XQC_MAX_CID_LEN bytes and a token of XQC_MAX_TOKEN_LEN
+ * bytes, gets its tag; a Retry one byte longer does not fit the
+ * pseudo-packet and is refused.
+ */
+void
+xqc_test_retry_pseudo_packet_size()
+{
+    unsigned char cid[XQC_MAX_CID_LEN];
+    unsigned char token[XQC_MAX_TOKEN_LEN + 1];
+    unsigned char buf[512];
+
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_FATAL(conn != NULL);
+
+    memset(cid, 0xc1, sizeof(cid));
+    memset(token, 0x7e, sizeof(token));
+
+    CU_ASSERT(xqc_gen_retry_packet(conn, buf, cid, sizeof(cid), cid,
+                                   sizeof(cid), cid, sizeof(cid), token,
+                                   XQC_MAX_TOKEN_LEN, XQC_VERSION_V1)
+              == 1 + 4 + 2 * (1 + XQC_MAX_CID_LEN) + XQC_MAX_TOKEN_LEN
+                 + XQC_RETRY_INTEGRITY_TAG_LEN);
+
+    CU_ASSERT(xqc_gen_retry_packet(conn, buf, cid, sizeof(cid), cid,
+                                   sizeof(cid), cid, sizeof(cid), token,
+                                   XQC_MAX_TOKEN_LEN + 1, XQC_VERSION_V1)
+              == XQC_ERROR);
 
     xqc_engine_destroy(conn->engine);
 }
@@ -138,4 +174,74 @@ xqc_test_retry_invalid_token_ignore_original_dcid()
     CU_ASSERT(!(conn->conn_flag & XQC_CONN_FLAG_ERROR));
 
     xqc_engine_destroy(conn->engine);
+}
+
+/*
+ * The Retry of XQC_TEST_RETRY_PACKET, as the client receives it, with its
+ * integrity tag intact or broken: return what parsing it returned.
+ */
+static xqc_int_t
+xqc_test_retry_parse(xqc_connection_t *conn, xqc_bool_t break_tag)
+{
+    unsigned char   retry[sizeof(XQC_TEST_RETRY_PACKET) - 1];
+    xqc_packet_in_t packet_in;
+
+    memcpy(retry, XQC_TEST_RETRY_PACKET, sizeof(retry));
+    if (break_tag) {
+        retry[sizeof(retry) - 1] ^= 0x01;
+    }
+
+    memset(&packet_in, 0, sizeof(packet_in));
+    xqc_packet_in_init(&packet_in, retry, sizeof(retry), NULL,
+                       XQC_MAX_PACKET_LEN, xqc_test_clock_now());
+    xqc_cid_set(&conn->original_dcid, XQC_TEST_RETRY_ODCID,
+                sizeof(XQC_TEST_RETRY_ODCID) - 1);
+
+    return xqc_packet_parse_long_header(conn, &packet_in);
+}
+
+/* the token of a Retry with a valid integrity tag is kept for the Initial */
+void
+xqc_test_retry_valid_tag_token(void)
+{
+    /* flags, version, DCID length and DCID, SCID length and SCID */
+    size_t token_off = 1 + 4 + 1 + 8 + 1 + 4;
+    size_t token_len = sizeof(XQC_TEST_RETRY_PACKET) - 1 - token_off
+                       - XQC_RETRY_INTEGRITY_TAG_LEN;
+    xqc_connection_t *conn;
+
+    xqc_test_clock_start();
+    conn = test_engine_connect();
+    CU_ASSERT_FATAL(conn != NULL);
+    CU_ASSERT(xqc_test_retry_parse(conn, XQC_FALSE) == XQC_OK);
+    CU_ASSERT(conn->conn_flag & XQC_CONN_FLAG_RETRY_RECVD);
+    CU_ASSERT(conn->conn_token_len == token_len);
+    CU_ASSERT(
+        memcmp(conn->conn_token, &XQC_TEST_RETRY_PACKET[token_off], token_len)
+        == 0);
+
+    xqc_engine_destroy(conn->engine);
+    xqc_test_clock_stop();
+}
+
+/*
+ * RFC 9000 Section 17.2.5.2: a client discards a Retry whose integrity tag
+ * cannot be validated, and keeps the token that it had.
+ */
+void
+xqc_test_retry_invalid_tag_token(void)
+{
+    xqc_connection_t *conn;
+
+    xqc_test_clock_start();
+    conn = test_engine_connect();
+    CU_ASSERT_FATAL(conn != NULL);
+    conn->conn_token_len = 0;
+
+    CU_ASSERT(xqc_test_retry_parse(conn, XQC_TRUE) == XQC_OK);
+    CU_ASSERT(!(conn->conn_flag & XQC_CONN_FLAG_RETRY_RECVD));
+    CU_ASSERT(conn->conn_token_len == 0);
+
+    xqc_engine_destroy(conn->engine);
+    xqc_test_clock_stop();
 }

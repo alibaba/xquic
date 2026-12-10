@@ -75,6 +75,12 @@ void xqc_test_send_ctl_persistent_congestion_no_rtt_sample_early_return(void);
 void xqc_test_send_ctl_lost_interval_log(void);
 
 /*
+ * The PTO line logs its 64-bit values, and the peer's max_ack_delay after
+ * them, in full.
+ */
+void xqc_test_send_ctl_pto_log(void);
+
+/*
  * RFC 9000 14.4: a lost PMTU probe is dropped without a congestion
  * reaction or a loss sample, while an ordinary lost packet still gets
  * both.
@@ -95,6 +101,13 @@ void xqc_test_send_ctl_indirect_ack_or_drop_keeps(void);
  */
 void xqc_test_pto_backoff_doubles(void);
 void xqc_test_pto_backoff_capped_after_30_ptos(void);
+
+/*
+ * RFC 9002 Appendix A.10: time threshold loss detection with a clock that
+ * started less than loss_delay ago.
+ */
+void xqc_test_send_ctl_small_clock_marks_at_loss_delay(void);
+void xqc_test_send_ctl_small_clock_defers_before_loss_delay(void);
 
 /*
  * RFC 9002 Section 5.1: RTT samples come from an ACK frame whose Largest

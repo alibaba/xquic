@@ -1339,8 +1339,12 @@ xqc_send_ctl_detect_lost(xqc_send_ctl_t *send_ctl, xqc_send_queue_t *send_queue,
     /* Minimum time of kGranularity before packets are deemed lost. */
     loss_delay = xqc_max(loss_delay, XQC_kGranularity * 1000);
 
-    /* Packets sent before this time are deemed lost. */
-    xqc_usec_t lost_send_time = now - loss_delay;
+    /*
+     * Packets sent before this time are deemed lost: sent_time + loss_delay
+     * <= now, which is compared without now - loss_delay, as that wraps
+     * around when now is below loss_delay (RFC 9002 Appendix A.10).
+     */
+    xqc_usec_t lost_send_time = now > loss_delay ? now - loss_delay : 0;
 
     /* Packets with packet numbers before this are deemed lost. */
     /* 若 lost_pn == XQC_MAX_UINT64_VALUE, 无丢包 */
@@ -1369,9 +1373,10 @@ xqc_send_ctl_detect_lost(xqc_send_ctl_t *send_ctl, xqc_send_queue_t *send_queue,
         }
 
         /* Mark packet as lost, or set time when it should be marked. */
-        if (po->po_sent_time <= lost_send_time
-			|| (lost_pn != XQC_MAX_UINT64_VALUE && po->po_pkt.pkt_num <= lost_pn))
-		{
+        if (po->po_sent_time + loss_delay <= now
+            || (lost_pn != XQC_MAX_UINT64_VALUE
+                && po->po_pkt.pkt_num <= lost_pn))
+        {
             if (po->po_flag & XQC_POF_IN_FLIGHT) {
 
                 /* RFC 9000 Section 14.4: the loss of a PMTU probe is not a
@@ -1797,11 +1802,13 @@ xqc_send_ctl_get_pto_time_and_space(xqc_send_ctl_t *send_ctl, xqc_usec_t now, xq
     }
 
     duration *= backoff;
-    
-    xqc_log(c->log, XQC_LOG_DEBUG, 
-            "|srtt:%ud|rtt_var:%ud|pto_duration:%ud|backoff_factor:%.2f|backoff:%.2f|pto_cnt:%d|max_ack_delay:%d|",
-            send_ctl->ctl_srtt, send_ctl->ctl_rttvar, duration, 
-            c->conn_settings.pto_backoff_factor, backoff, pto_cnt, c->remote_settings.max_ack_delay);
+
+    xqc_log(
+        c->log, XQC_LOG_DEBUG,
+        "|srtt:%ui|rtt_var:%ui|pto_duration:%ui|backoff_factor:%.2f|backoff:%.2f|pto_cnt:%d|max_ack_delay:%ui|",
+        send_ctl->ctl_srtt, send_ctl->ctl_rttvar, duration,
+        c->conn_settings.pto_backoff_factor, backoff, pto_cnt,
+        c->remote_settings.max_ack_delay);
 
     /* Arm PTO from now when there are no inflight packets */
     if (send_ctl->ctl_bytes_in_flight == 0) {

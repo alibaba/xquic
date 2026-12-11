@@ -7,8 +7,9 @@
 
 /*
  * Maximum configurable receive timestamps per ACK_EXTENDED frame. Larger
- * local values are clamped to it and larger peer transport parameter values
- * are rejected, keeping the limit within the fixed report array capacity.
+ * local values are clamped to it, keeping the limit within the fixed report
+ * array capacity. A peer can ask for more; the frames sent to it carry this
+ * many at most.
  */
 #define XQC_MAX_RECEIVE_TIMESTAMPS_PER_ACK                                     \
     (XQC_RECV_TIMESTAMPS_INFO_MAX_LENGTH - 1)

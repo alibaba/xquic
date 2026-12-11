@@ -2719,7 +2719,7 @@ xqc_test_ack_delay_from_largest_packet(void)
     xqc_packet_number_t largest_ack = 0;
     ssize_t             len = xqc_gen_ack_frame(
         conn, packet_out, 10000, 0, &pn_ctl->ctl_recv_record[XQC_PNS_APP_DATA],
-        send_ctl->ctl_largest_recv_time[XQC_PNS_APP_DATA], &has_gap,
+        NULL, send_ctl->ctl_largest_recv_time[XQC_PNS_APP_DATA], &has_gap,
         &largest_ack);
     CU_ASSERT(len > 0);
     if (len > 0) {
@@ -2771,7 +2771,7 @@ xqc_test_ack_delay_write_ack_mp(xqc_connection_t *conn, xqc_path_ctx_t *path,
 
     packet_out->po_pkt.pkt_pns = XQC_PNS_APP_DATA;
     return xqc_gen_ack_mp_frame(conn, path->path_id, packet_out, now, 0, ranges,
-                                recv_time, &has_gap, largest_ack);
+                                NULL, recv_time, &has_gap, largest_ack);
 }
 
 /*

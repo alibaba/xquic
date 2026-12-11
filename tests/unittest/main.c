@@ -1135,6 +1135,14 @@ main(int argc, char *argv[])
                         xqc_test_new_token_frame_without_save_token)
         || !CU_add_test(pSuite, "xqc_test_conn_close_reason_truncated",
                         xqc_test_conn_close_reason_truncated)
+        || !CU_add_test(pSuite, "xqc_test_path_abandon_reason_phrase",
+                        xqc_test_path_abandon_reason_phrase)
+        || !CU_add_test(pSuite, "xqc_test_path_abandon_reason_past_packet",
+                        xqc_test_path_abandon_reason_past_packet)
+        || !CU_add_test(pSuite, "xqc_test_frame_length_past_packet",
+                        xqc_test_frame_length_past_packet)
+        || !CU_add_test(pSuite, "xqc_test_new_token_longer_than_buffer",
+                        xqc_test_new_token_longer_than_buffer)
         || !CU_add_test(pSuite, "xqc_test_conn_close_valid_packet_types",
                         xqc_test_conn_close_valid_packet_types)
         || !CU_add_test(pSuite,
@@ -1425,8 +1433,7 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite, "xqc_test_dgram_mss_zero_notified_once",
                         xqc_test_dgram_mss_zero_notified_once)
         || !CU_add_test(pSuite, "xqc_test_h3_ext_frame", xqc_test_h3_ext_frame)
-        || !CU_add_test(pSuite,
-                        "xqc_test_h3_ext_bytestream_read_frees_message",
+        || !CU_add_test(pSuite, "xqc_test_h3_ext_bytestream_read_frees_message",
                         xqc_test_h3_ext_bytestream_read_frees_message)
 #ifdef XQC_ENABLE_FEC
         || !CU_add_test(pSuite, "xqc_test_galois_calculation",

@@ -537,6 +537,22 @@ main(int argc, char *argv[])
                         xqc_test_conn_close_reason_no_space)
         || !CU_add_test(pSuite, "xqc_test_conn_close_reason_too_long",
                         xqc_test_conn_close_reason_too_long)
+        || !CU_add_test(pSuite, "xqc_test_conn_closing_state_from_close_sent",
+                        xqc_test_conn_closing_state_from_close_sent)
+        || !CU_add_test(pSuite, "xqc_test_conn_close_sent_after_closing_period",
+                        xqc_test_conn_close_sent_after_closing_period)
+        || !CU_add_test(pSuite, "xqc_test_conn_close_blocked_until_sent",
+                        xqc_test_conn_close_blocked_until_sent)
+        || !CU_add_test(pSuite, "xqc_test_conn_close_blocked_then_peer_close",
+                        xqc_test_conn_close_blocked_then_peer_close)
+        || !CU_add_test(pSuite, "xqc_test_conn_close_blocked_then_reset",
+                        xqc_test_conn_close_blocked_then_reset)
+        || !CU_add_test(pSuite, "xqc_test_conn_close_blocked_idle_timeout",
+                        xqc_test_conn_close_blocked_idle_timeout)
+        || !CU_add_test(pSuite, "xqc_test_conn_peer_close_draining",
+                        xqc_test_conn_peer_close_draining)
+        || !CU_add_test(pSuite, "xqc_test_conn_stateless_reset_draining",
+                        xqc_test_conn_stateless_reset_draining)
         || !CU_add_test(pSuite, "xqc_test_conn_tls_error_first_writer_wins",
                         xqc_test_conn_tls_error_first_writer_wins)
         || !CU_add_test(pSuite, "xqc_test_conn_cert_verify_by_application",
@@ -1426,6 +1442,8 @@ main(int argc, char *argv[])
                         xqc_test_pto_remote_default_when_unset)
         || !CU_add_test(pSuite, "xqc_test_pn_ctl_create_alloc_failures",
                         xqc_test_pn_ctl_create_alloc_failures)
+        || !CU_add_test(pSuite, "xqc_test_path_validation_timeout_initial_rtt",
+                        xqc_test_path_validation_timeout_initial_rtt)
         || !CU_add_test(pSuite,
                         "xqc_test_path_validation_timeout_"
                         "current_pto_dominates",
@@ -1449,6 +1467,17 @@ main(int argc, char *argv[])
                         xqc_test_multipath_mark_at_round_end_unchanged)
         || !CU_add_test(pSuite, "xqc_test_multipath_mark_in_destroy_refused",
                         xqc_test_multipath_mark_in_destroy_refused)
+        || !CU_add_test(pSuite,
+                        "xqc_test_multipath_close_path_at_round_end_sent",
+                        xqc_test_multipath_close_path_at_round_end_sent)
+        || !CU_add_test(pSuite,
+                        "xqc_test_multipath_close_path_at_round_end_closing",
+                        xqc_test_multipath_close_path_at_round_end_closing)
+        || !CU_add_test(pSuite, "xqc_test_multipath_ping_at_round_end_sent",
+                        xqc_test_multipath_ping_at_round_end_sent)
+        || !CU_add_test(pSuite,
+                        "xqc_test_multipath_ping_at_round_end_conn_closing",
+                        xqc_test_multipath_ping_at_round_end_conn_closing)
         || !CU_add_test(pSuite, "xqc_test_send_ctl_update_rtt_ack_delay_cap",
                         xqc_test_send_ctl_update_rtt_ack_delay_cap)
         || !CU_add_test(pSuite,
@@ -1615,6 +1644,10 @@ main(int argc, char *argv[])
                         xqc_test_alpn_server_cb_propagates_error)
         || !CU_add_test(pSuite, "xqc_test_alpn_client_handshake_no_alpn",
                         xqc_test_alpn_client_handshake_no_alpn)
+        || !CU_add_test(pSuite, "xqc_test_ack_delay_from_largest_packet",
+                        xqc_test_ack_delay_from_largest_packet)
+        || !CU_add_test(pSuite, "xqc_test_ack_delay_after_ranges_pruned",
+                        xqc_test_ack_delay_after_ranges_pruned)
         /* ADD TESTS HERE */)
     {
         CU_cleanup_registry();

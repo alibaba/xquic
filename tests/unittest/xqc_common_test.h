@@ -42,9 +42,11 @@ extern const xqc_log_callbacks_t xqc_null_log_cb;
 /* the datagrams that a side of a test pair can write between deliveries */
 #define XQC_TEST_PAIR_MAX_DGRAMS 64
 
+/* a datagram that a side of a test pair wrote, and the path it was sent on */
 typedef struct xqc_test_dgram_s {
     unsigned char buf[XQC_CONN_MAX_UDP_PAYLOAD_SIZE];
     size_t        len;
+    uint64_t      path_id;
 } xqc_test_dgram_t;
 
 typedef struct xqc_test_endpoint_s xqc_test_endpoint_t;
@@ -53,9 +55,12 @@ typedef struct xqc_test_endpoint_s xqc_test_endpoint_t;
 typedef void (*xqc_test_endpoint_close_pt)(xqc_test_endpoint_t *ep);
 
 /*
- * A side of a client and server pair connected in memory: out holds the
- * datagrams written since the last delivery, and wake_after the last event
- * timer that the engine set, in microseconds.
+ * A side of a client and server pair connected in memory: addr is its
+ * address, the client's on path 0, each other path of the client using the
+ * port of addr plus the path ID. out holds the datagrams written since the
+ * last delivery, wake_after the last event timer that the engine set, in
+ * microseconds, and ping_acked the user data of the last PING that the
+ * peer acknowledged.
  */
 struct xqc_test_endpoint_s {
     xqc_engine_t              *engine;
@@ -64,6 +69,7 @@ struct xqc_test_endpoint_s {
     xqc_test_dgram_t           out[XQC_TEST_PAIR_MAX_DGRAMS];
     size_t                     out_cnt;
     xqc_usec_t                 wake_after;
+    void                      *ping_acked;
     xqc_test_endpoint_close_pt on_close;
 };
 

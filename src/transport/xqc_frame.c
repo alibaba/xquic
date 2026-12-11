@@ -1384,6 +1384,18 @@ xqc_process_conn_close_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
                     "|xqc_conn_immediate_close error|");
         }
     }
+
+    /*
+     * RFC 9000 Section 10.2.2: the draining state lasts three times the
+     * PTO, and ends when the closing state would have when it follows it.
+     * A closing connection whose CONNECTION_CLOSE was not sent before its
+     * closing timer expired has no timer left to end it.
+     */
+    if (!xqc_timer_is_set(&conn->conn_timer_manager, XQC_TIMER_CONN_DRAINING)) {
+        xqc_timer_set(&conn->conn_timer_manager, XQC_TIMER_CONN_DRAINING,
+                      xqc_monotonic_timestamp(),
+                      3 * xqc_conn_get_max_pto(conn));
+    }
     conn->conn_state = XQC_CONN_STATE_DRAINING;
     xqc_log_event(conn->log, CON_CONNECTION_STATE_UPDATED, conn);
     xqc_conn_closing(conn);

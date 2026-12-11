@@ -228,11 +228,13 @@ xqc_path_rebinding_is_same_candidate(xqc_path_rebinding_t *rebinding,
 }
 
 
+/* the validation of the peer's new address, whose RTT is not known yet */
 static void
 xqc_path_rebinding_set_timer(xqc_path_ctx_t *path, xqc_usec_t now)
 {
-    xqc_timer_set(&path->path_send_ctl->path_timer_manager, XQC_TIMER_NAT_REBINDING,
-                  now, 3 * xqc_conn_get_max_pto(path->parent_conn));
+    xqc_timer_set(&path->path_send_ctl->path_timer_manager,
+                  XQC_TIMER_NAT_REBINDING, now,
+                  xqc_path_get_validation_timeout(path));
 }
 
 
@@ -919,6 +921,8 @@ xqc_conn_close_path(xqc_engine_t *engine, const xqc_cid_t *scid, uint64_t closed
         return -XQC_EMP_PATH_NOT_FOUND;
     }
 
+    xqc_path_state_t state = path->path_state;
+
     /* don't close the only active path */
     if (conn->active_path_count < 2 && path->path_state == XQC_PATH_STATE_ACTIVE) {
         xqc_log(engine->log, XQC_LOG_WARN,
@@ -931,6 +935,18 @@ xqc_conn_close_path(xqc_engine_t *engine, const xqc_cid_t *scid, uint64_t closed
     if (ret != XQC_OK) {
         xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_path_immediate_close error|%d|", ret);
         return ret;
+    }
+
+    /*
+     * The PATH_ABANDON frame, and the packets that the path hands over to
+     * the other paths, leave in a pass of the connection. Closed from an
+     * engine callback once the pass has scheduled its packets, as from the
+     * scheduler's XQC_SCHED_EVENT_CONN_ROUND_FIN, the path needs another
+     * pass: XQC_CONN_FLAG_NEED_RUN asks for it. A path that was closing
+     * already queues nothing and asks for none.
+     */
+    if (state < XQC_PATH_STATE_CLOSING) {
+        conn->conn_flag |= XQC_CONN_FLAG_NEED_RUN;
     }
 
     xqc_engine_remove_wakeup_queue(engine, conn);
@@ -1487,13 +1503,18 @@ xqc_path_get_idle_timeout(xqc_path_ctx_t *path)
     return xqc_conn_get_idle_timeout(path->parent_conn);
 }
 
+/*
+ * RFC 9000 Section 8.2.4: three times the larger of the current PTO and the
+ * PTO of the new path with the initial RTT, as the new path can have a
+ * longer RTT than the current one. A new path_ctx has no RTT sample yet,
+ * but a path whose peer address changed keeps the samples of the old one.
+ */
 xqc_usec_t
 xqc_path_get_validation_timeout(xqc_path_ctx_t *path)
 {
     xqc_usec_t current_pto = xqc_conn_get_max_pto(path->parent_conn);
-    xqc_usec_t new_path_pto = xqc_send_ctl_calc_pto(path->path_send_ctl);
+    xqc_usec_t new_path_pto = xqc_send_ctl_calc_initial_pto(path->parent_conn);
 
-    /* RFC 9000 Section 8.2.4: allow multiple PTOs before abandoning. */
     return 3 * xqc_max(current_pto, new_path_pto);
 }
 

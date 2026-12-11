@@ -16,12 +16,15 @@
 #include "xquic/xquic_typedef.h"
 #include "src/common/xqc_str.h"
 #include "src/common/xqc_list.h"
+#include "src/common/xqc_time.h"
 #include "src/congestion_control/xqc_new_reno.h"
 #include "xqc_common_test.h"
+#include "xqc_test_clock.h"
 #include "src/transport/xqc_engine.h"
 #include "src/transport/xqc_transport_params.h"
 #include "src/transport/xqc_cid.h"
 #include "src/transport/xqc_send_ctl.h"
+#include "src/transport/xqc_frame.h"
 #include "src/transport/xqc_frame_parser.h"
 #include "src/transport/xqc_packet_in.h"
 #include "src/transport/xqc_packet_out.h"
@@ -1446,6 +1449,437 @@ xqc_test_conn_close_reason_too_long(void)
 }
 
 
+/* the datagrams written by the connections of the closing state tests */
+static int xqc_test_closing_datagrams;
+
+static ssize_t
+xqc_test_closing_write(uint64_t path_id, const unsigned char *buf, size_t size,
+                       const struct sockaddr *peer_addr, socklen_t peer_addrlen,
+                       void *conn_user_data)
+{
+    xqc_test_closing_datagrams++;
+    return size;
+}
+
+static ssize_t
+xqc_test_closing_write_blocked(uint64_t path_id, const unsigned char *buf,
+                               size_t size, const struct sockaddr *peer_addr,
+                               socklen_t peer_addrlen, void *conn_user_data)
+{
+    return XQC_SOCKET_EAGAIN;
+}
+
+/*
+ * A client connection on the virtual clock, whose datagrams are written by
+ * write. Returns its engine, or NULL with the clock stopped.
+ */
+static xqc_engine_t *
+xqc_test_closing_conn(xqc_socket_write_ex_pt write, xqc_cid_t *cid,
+                      xqc_usec_t *pto)
+{
+    xqc_connection_t *conn;
+
+    xqc_test_clock_start();
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL(conn);
+    if (conn == NULL) {
+        xqc_test_clock_stop();
+        return NULL;
+    }
+
+    conn->transport_cbs.write_socket_ex = write;
+    xqc_cid_copy(cid, &conn->scid_set.user_scid);
+    *pto = xqc_conn_get_max_pto(conn);
+    CU_ASSERT(*pto > 0);
+    xqc_test_closing_datagrams = 0;
+    return conn->engine;
+}
+
+/*
+ * The connection sent its CONNECTION_CLOSE at the current time, and stays
+ * in its closing state for three PTOs, without sending anything else.
+ */
+static void
+xqc_test_closing_state_from_now(xqc_engine_t *engine, const xqc_cid_t *cid,
+                                xqc_usec_t pto)
+{
+    xqc_connection_t *conn;
+    xqc_usec_t        sent = xqc_test_clock_now();
+
+    CU_ASSERT(xqc_test_closing_datagrams == 1);
+    conn = xqc_engine_conns_hash_find(engine, cid, 's');
+    CU_ASSERT_PTR_NOT_NULL(conn);
+    if (conn == NULL) {
+        return;
+    }
+    CU_ASSERT(conn->conn_state == XQC_CONN_STATE_CLOSING);
+    CU_ASSERT(conn->conn_close_send_time == sent);
+
+    xqc_test_clock_set(sent + 3 * pto - 1);
+    xqc_engine_main_logic(engine);
+    CU_ASSERT_PTR_NOT_NULL(xqc_engine_conns_hash_find(engine, cid, 's'));
+
+    xqc_test_clock_set(sent + 3 * pto);
+    xqc_engine_main_logic(engine);
+    CU_ASSERT_PTR_NULL(xqc_engine_conns_hash_find(engine, cid, 's'));
+    CU_ASSERT(xqc_test_closing_datagrams == 1);
+}
+
+/*
+ * RFC 9000 Section 10.2: an endpoint enters the closing state after sending
+ * CONNECTION_CLOSE, and that state lasts three times the PTO. The
+ * application closes the connection outside of the engine's run: the
+ * engine sends the CONNECTION_CLOSE when it runs next, here one PTO later,
+ * and the closing state lasts three PTOs from then.
+ */
+void
+xqc_test_conn_closing_state_from_close_sent(void)
+{
+    xqc_engine_t *engine;
+    xqc_cid_t     cid;
+    xqc_usec_t    pto;
+
+    engine = xqc_test_closing_conn(xqc_test_closing_write, &cid, &pto);
+    if (engine == NULL) {
+        return;
+    }
+
+    CU_ASSERT(xqc_conn_close(engine, &cid) == XQC_OK);
+    xqc_test_clock_advance(pto);
+    xqc_engine_main_logic(engine);
+    xqc_test_closing_state_from_now(engine, &cid, pto);
+
+    xqc_engine_destroy(engine);
+    xqc_test_clock_stop();
+}
+
+/*
+ * The engine runs only once three PTOs have passed since xqc_conn_close():
+ * that run still sends the CONNECTION_CLOSE, so that the peer does not keep
+ * the connection until its idle timeout, and the closing state starts then.
+ */
+void
+xqc_test_conn_close_sent_after_closing_period(void)
+{
+    xqc_engine_t *engine;
+    xqc_cid_t     cid;
+    xqc_usec_t    pto;
+
+    engine = xqc_test_closing_conn(xqc_test_closing_write, &cid, &pto);
+    if (engine == NULL) {
+        return;
+    }
+
+    CU_ASSERT(xqc_conn_close(engine, &cid) == XQC_OK);
+    xqc_test_clock_advance(3 * pto + 1);
+    xqc_engine_main_logic(engine);
+    xqc_test_closing_state_from_now(engine, &cid, pto);
+
+    xqc_engine_destroy(engine);
+    xqc_test_clock_stop();
+}
+
+/*
+ * The socket refuses the CONNECTION_CLOSE (EAGAIN): three PTOs later, the
+ * connection is still there to send it. The application continues sending
+ * once the socket can take it, and the closing state starts then.
+ */
+void
+xqc_test_conn_close_blocked_until_sent(void)
+{
+    xqc_connection_t *conn;
+    xqc_engine_t     *engine;
+    xqc_cid_t         cid;
+    xqc_usec_t        pto;
+
+    engine = xqc_test_closing_conn(xqc_test_closing_write_blocked, &cid, &pto);
+    if (engine == NULL) {
+        return;
+    }
+
+    CU_ASSERT(xqc_conn_close(engine, &cid) == XQC_OK);
+    xqc_engine_main_logic(engine);
+    xqc_test_clock_advance(3 * pto);
+    xqc_engine_main_logic(engine);
+
+    conn = xqc_engine_conns_hash_find(engine, &cid, 's');
+    CU_ASSERT_PTR_NOT_NULL(conn);
+    if (conn != NULL) {
+        CU_ASSERT(conn->conn_close_send_time == 0);
+        conn->transport_cbs.write_socket_ex = xqc_test_closing_write;
+        xqc_test_clock_advance(pto);
+        CU_ASSERT(xqc_conn_continue_send(engine, &cid) == XQC_OK);
+        xqc_test_closing_state_from_now(engine, &cid, pto);
+    }
+
+    xqc_engine_destroy(engine);
+    xqc_test_clock_stop();
+}
+
+/* the time between the packets that a closing connection receives, in us */
+#define XQC_TEST_CLOSING_RECV_INTERVAL 10000000
+
+/*
+ * The connection is destroyed at end, and not before: it is due then, and
+ * the engine runs at every timer of the connection until then.
+ */
+static void
+xqc_test_closing_ends_at(xqc_engine_t *engine, const xqc_cid_t *cid,
+                         xqc_usec_t end)
+{
+    xqc_test_clock_set(end - 1);
+    xqc_engine_main_logic(engine);
+    CU_ASSERT_PTR_NOT_NULL(xqc_engine_conns_hash_find(engine, cid, 's'));
+
+    xqc_test_clock_set(end);
+    xqc_engine_main_logic(engine);
+    CU_ASSERT_PTR_NULL(xqc_engine_conns_hash_find(engine, cid, 's'));
+}
+
+/*
+ * The application closes the connection, the socket refuses its
+ * CONNECTION_CLOSE, and three PTOs pass: the connection is still closing,
+ * to send it, and its closing timer has expired.
+ */
+static xqc_connection_t *
+xqc_test_closing_blocked_past_timer(xqc_engine_t *engine, const xqc_cid_t *cid,
+                                    xqc_usec_t pto)
+{
+    xqc_connection_t *conn;
+
+    CU_ASSERT(xqc_conn_close(engine, cid) == XQC_OK);
+    xqc_engine_main_logic(engine);
+    xqc_test_clock_advance(3 * pto);
+    xqc_engine_main_logic(engine);
+
+    conn = xqc_engine_conns_hash_find(engine, cid, 's');
+    CU_ASSERT_PTR_NOT_NULL(conn);
+    if (conn != NULL) {
+        CU_ASSERT(conn->conn_state == XQC_CONN_STATE_CLOSING);
+        CU_ASSERT(conn->conn_close_send_time == 0);
+    }
+    return conn;
+}
+
+/*
+ * The peer's CONNECTION_CLOSE (NO_ERROR, in an Initial packet) arrives now.
+ * xqc_conn_continue_send() then has the engine process the connection, as
+ * it does after a received packet.
+ */
+static void
+xqc_test_closing_peer_close(xqc_engine_t *engine, xqc_connection_t *conn)
+{
+    unsigned char   frame[] = {0x1c, 0x00, 0x00, 0x00};
+    xqc_packet_in_t packet_in;
+
+    memset(&packet_in, 0, sizeof(packet_in));
+    packet_in.pi_pkt.pkt_type = XQC_PTYPE_INIT;
+    packet_in.pi_pkt.pkt_pns = XQC_PNS_INIT;
+    packet_in.pos = frame;
+    packet_in.last = frame + sizeof(frame);
+    CU_ASSERT(xqc_process_frames(conn, &packet_in) == XQC_OK);
+    CU_ASSERT(conn->conn_state == XQC_CONN_STATE_DRAINING);
+    CU_ASSERT(xqc_conn_continue_send(engine, &conn->scid_set.user_scid)
+              == XQC_OK);
+}
+
+/*
+ * A stateless reset with the token of the connection ID that the
+ * connection sends to arrives now (RFC 9000 Section 10.3.1), then the
+ * engine processes the connection.
+ */
+static void
+xqc_test_closing_stateless_reset(xqc_engine_t *engine, xqc_connection_t *conn)
+{
+    CU_ASSERT(xqc_conn_handle_stateless_reset(
+                  conn, conn->dcid_set.current_dcid.sr_token)
+              == XQC_OK);
+    CU_ASSERT(conn->conn_state == XQC_CONN_STATE_DRAINING);
+    CU_ASSERT(xqc_conn_continue_send(engine, &conn->scid_set.user_scid)
+              == XQC_OK);
+}
+
+/*
+ * A short header packet that the connection cannot decrypt arrives now, as
+ * from a sender that knows no more than the connection ID.
+ */
+static void
+xqc_test_closing_undecryptable(xqc_engine_t *engine, const xqc_cid_t *cid)
+{
+    unsigned char      datagram[64];
+    struct sockaddr_in addr;
+
+    memset(datagram, 0, sizeof(datagram));
+    datagram[0] = 0x40;
+    memcpy(datagram + 1, cid->cid_buf, cid->cid_len);
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(4433);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+    xqc_engine_packet_process(engine, datagram, sizeof(datagram),
+                              (struct sockaddr *)&addr, sizeof(addr),
+                              (struct sockaddr *)&addr, sizeof(addr),
+                              xqc_test_clock_now(), NULL);
+    xqc_engine_finish_recv(engine);
+}
+
+/*
+ * RFC 9000 Section 10.2.2: the draining state lasts three times the PTO. A
+ * connection whose closing timer expired before the socket took its
+ * CONNECTION_CLOSE has no timer left but its idle timer: the peer's
+ * CONNECTION_CLOSE that moves it to draining starts the timer again, and
+ * the connection ends three PTOs later.
+ */
+void
+xqc_test_conn_close_blocked_then_peer_close(void)
+{
+    xqc_connection_t *conn;
+    xqc_engine_t     *engine;
+    xqc_cid_t         cid;
+    xqc_usec_t        pto;
+
+    engine = xqc_test_closing_conn(xqc_test_closing_write_blocked, &cid, &pto);
+    if (engine == NULL) {
+        return;
+    }
+
+    conn = xqc_test_closing_blocked_past_timer(engine, &cid, pto);
+    if (conn != NULL) {
+        xqc_test_clock_advance(pto);
+        xqc_test_closing_peer_close(engine, conn);
+        xqc_test_closing_ends_at(engine, &cid, xqc_test_clock_now() + 3 * pto);
+    }
+
+    xqc_engine_destroy(engine);
+    xqc_test_clock_stop();
+}
+
+/* The same with a stateless reset, which moves the connection to draining. */
+void
+xqc_test_conn_close_blocked_then_reset(void)
+{
+    xqc_connection_t *conn;
+    xqc_engine_t     *engine;
+    xqc_cid_t         cid;
+    xqc_usec_t        pto;
+
+    engine = xqc_test_closing_conn(xqc_test_closing_write_blocked, &cid, &pto);
+    if (engine == NULL) {
+        return;
+    }
+
+    conn = xqc_test_closing_blocked_past_timer(engine, &cid, pto);
+    if (conn != NULL) {
+        xqc_test_clock_advance(pto);
+        xqc_test_closing_stateless_reset(engine, conn);
+        xqc_test_closing_ends_at(engine, &cid, xqc_test_clock_now() + 3 * pto);
+    }
+
+    xqc_engine_destroy(engine);
+    xqc_test_clock_stop();
+}
+
+/*
+ * While the socket refuses its CONNECTION_CLOSE, the idle timeout bounds a
+ * closing connection, from the last packet received before it closed. The
+ * packets that it receives once closing do not restart it: a sender that
+ * knows the connection ID could keep it for ever.
+ */
+void
+xqc_test_conn_close_blocked_idle_timeout(void)
+{
+    xqc_connection_t *conn;
+    xqc_engine_t     *engine;
+    xqc_cid_t         cid;
+    xqc_usec_t        pto, idle_end, t;
+
+    engine = xqc_test_closing_conn(xqc_test_closing_write_blocked, &cid, &pto);
+    if (engine == NULL) {
+        return;
+    }
+
+    /* the connection has received nothing since it started */
+    conn = xqc_engine_conns_hash_find(engine, &cid, 's');
+    idle_end = xqc_test_clock_now()
+               + (xqc_usec_t)xqc_conn_get_idle_timeout(conn) * 1000;
+
+    conn = xqc_test_closing_blocked_past_timer(engine, &cid, pto);
+    if (conn != NULL) {
+        for (t = xqc_test_clock_now() + XQC_TEST_CLOSING_RECV_INTERVAL;
+             t + XQC_TEST_CLOSING_RECV_INTERVAL < idle_end;
+             t += XQC_TEST_CLOSING_RECV_INTERVAL)
+        {
+            xqc_test_clock_set(t);
+            xqc_test_closing_undecryptable(engine, &cid);
+        }
+        xqc_test_closing_ends_at(engine, &cid, idle_end);
+    }
+
+    xqc_engine_destroy(engine);
+    xqc_test_clock_stop();
+}
+
+/*
+ * RFC 9000 Section 10.2.2: an open connection that receives the peer's
+ * CONNECTION_CLOSE drains for three PTOs from then. Its own CONNECTION_CLOSE
+ * in reply does not start them again.
+ */
+void
+xqc_test_conn_peer_close_draining(void)
+{
+    xqc_connection_t *conn;
+    xqc_engine_t     *engine;
+    xqc_cid_t         cid;
+    xqc_usec_t        pto;
+
+    engine = xqc_test_closing_conn(xqc_test_closing_write, &cid, &pto);
+    if (engine == NULL) {
+        return;
+    }
+
+    xqc_test_clock_advance(pto);
+    conn = xqc_engine_conns_hash_find(engine, &cid, 's');
+    CU_ASSERT_PTR_NOT_NULL(conn);
+    if (conn != NULL) {
+        xqc_test_closing_peer_close(engine, conn);
+        xqc_test_closing_ends_at(engine, &cid, xqc_test_clock_now() + 3 * pto);
+    }
+
+    xqc_engine_destroy(engine);
+    xqc_test_clock_stop();
+}
+
+/*
+ * RFC 9000 Section 10.3.1: an open connection that receives a stateless
+ * reset drains for three PTOs from then, and sends nothing.
+ */
+void
+xqc_test_conn_stateless_reset_draining(void)
+{
+    xqc_connection_t *conn;
+    xqc_engine_t     *engine;
+    xqc_cid_t         cid;
+    xqc_usec_t        pto;
+
+    engine = xqc_test_closing_conn(xqc_test_closing_write, &cid, &pto);
+    if (engine == NULL) {
+        return;
+    }
+
+    xqc_test_clock_advance(pto);
+    conn = xqc_engine_conns_hash_find(engine, &cid, 's');
+    CU_ASSERT_PTR_NOT_NULL(conn);
+    if (conn != NULL) {
+        xqc_test_closing_stateless_reset(engine, conn);
+        xqc_test_closing_ends_at(engine, &cid, xqc_test_clock_now() + 3 * pto);
+        CU_ASSERT(xqc_test_closing_datagrams == 0);
+    }
+
+    xqc_engine_destroy(engine);
+    xqc_test_clock_stop();
+}
+
 void
 xqc_test_conn_tls_error_first_writer_wins()
 {
@@ -2240,5 +2674,206 @@ xqc_test_conn_sched_min_srtt_skips_inactive_paths(void)
     xqc_test_conn_sched_expect(conn, fast);
 
     xqc_set_path_state(slow, state);
+    xqc_engine_destroy(conn->engine);
+}
+
+/*
+ * RFC 9000 Section 13.2.5: the ACK Delay counts from the receipt of the
+ * packet with the largest packet number, the Largest Acknowledged, also
+ * when that packet elicits no acknowledgment.
+ */
+void
+xqc_test_ack_delay_from_largest_packet(void)
+{
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    xqc_path_ctx_t *path = conn->conn_initial_path;
+    xqc_send_ctl_t *send_ctl = path->path_send_ctl;
+    xqc_pn_ctl_t   *pn_ctl = xqc_get_pn_ctl(conn, path);
+
+    xqc_packet_in_t pi;
+    memset(&pi, 0, sizeof(pi));
+    pi.pi_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+    pi.pi_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    pi.pi_path_id = path->path_id;
+
+    /* packet 5 elicits an acknowledgment and arrives at 1000 us */
+    pi.pi_pkt.pkt_num = 5;
+    pi.pi_frame_types = XQC_FRAME_BIT_STREAM;
+    pi.pkt_recv_time = 1000;
+    xqc_conn_record_single(conn, &pi);
+
+    /* packet 6 only acknowledges and arrives at 4000 us */
+    pi.pi_pkt.pkt_num = 6;
+    pi.pi_frame_types = XQC_FRAME_BIT_ACK;
+    pi.pkt_recv_time = 4000;
+    xqc_conn_record_single(conn, &pi);
+
+    CU_ASSERT_EQUAL(send_ctl->ctl_largest_received[XQC_PNS_APP_DATA], 6);
+    CU_ASSERT_EQUAL(send_ctl->ctl_largest_recv_time[XQC_PNS_APP_DATA], 4000);
+
+    /* the ACK frame sent at 10000 us acknowledges packet 6 after 6000 us */
+    xqc_packet_out_t *packet_out = xqc_packet_out_create(XQC_QUIC_MAX_MSS);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(packet_out);
+    int                 has_gap = 0;
+    xqc_packet_number_t largest_ack = 0;
+    ssize_t             len = xqc_gen_ack_frame(
+        conn, packet_out, 10000, 0, &pn_ctl->ctl_recv_record[XQC_PNS_APP_DATA],
+        send_ctl->ctl_largest_recv_time[XQC_PNS_APP_DATA], &has_gap,
+        &largest_ack);
+    CU_ASSERT(len > 0);
+    if (len > 0) {
+        xqc_packet_in_t ack_in;
+        xqc_ack_info_t  ack_info;
+        memset(&ack_in, 0, sizeof(ack_in));
+        memset(&ack_info, 0, sizeof(ack_info));
+        ack_in.pos = packet_out->po_buf;
+        ack_in.last = packet_out->po_buf + len;
+        conn->remote_settings.ack_delay_exponent = 0;
+        CU_ASSERT_EQUAL(xqc_parse_ack_frame(&ack_in, conn, &ack_info), XQC_OK);
+        CU_ASSERT_EQUAL(ack_info.largest_acked, 6);
+        CU_ASSERT_EQUAL(ack_info.ack_delay, 6000);
+    }
+
+    xqc_packet_out_destroy(packet_out);
+    xqc_engine_destroy(conn->engine);
+}
+
+/* packet pkt_num of path, in the application data space, is recorded */
+static void
+xqc_test_ack_delay_recv(xqc_connection_t *conn, xqc_path_ctx_t *path,
+                        xqc_packet_number_t pkt_num, uint64_t frame_types,
+                        xqc_usec_t recv_time)
+{
+    xqc_packet_in_t pi;
+
+    memset(&pi, 0, sizeof(pi));
+    pi.pi_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+    pi.pi_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    pi.pi_pkt.pkt_num = pkt_num;
+    pi.pi_path_id = path->path_id;
+    pi.pi_frame_types = frame_types;
+    pi.pkt_recv_time = recv_time;
+    xqc_conn_record_single(conn, &pi);
+}
+
+/*
+ * An ACK_MP frame written at now into packet_out, for the application data
+ * packets of path in ranges, the largest of them received at recv_time.
+ */
+static ssize_t
+xqc_test_ack_delay_write_ack_mp(xqc_connection_t *conn, xqc_path_ctx_t *path,
+                                xqc_recv_record_t *ranges, xqc_usec_t recv_time,
+                                xqc_usec_t now, xqc_packet_out_t *packet_out,
+                                xqc_packet_number_t *largest_ack)
+{
+    int has_gap = 0;
+
+    packet_out->po_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    return xqc_gen_ack_mp_frame(conn, path->path_id, packet_out, now, 0, ranges,
+                                recv_time, &has_gap, largest_ack);
+}
+
+/*
+ * RFC 9000 Section 13.2.5: the ACK Delay counts from the receipt of the
+ * largest packet in the ACK ranges, also when an acknowledged ACK frame
+ * pruned the ranges below an earlier largest packet. Path A receives
+ * packet 5, ack-eliciting, then packet 10, which only acknowledges, at
+ * 4000 us, and A's packet 3 acknowledges both in an ACK_MP frame. The peer
+ * acknowledges packet 3 on path B, which prunes A's ranges up to packet
+ * 10, and packet 7, reordered, arrives on A at 8000 us. At 10000 us, A's
+ * ACK_MP frame acknowledges packet 7 with an ACK Delay of 2000 us.
+ */
+void
+xqc_test_ack_delay_after_ranges_pruned(void)
+{
+    xqc_connection_t   *conn;
+    xqc_path_ctx_t     *a, *b;
+    xqc_pn_ctl_t       *pn_ctl;
+    xqc_send_ctl_t     *send_ctl;
+    xqc_send_queue_t   *sq;
+    xqc_recv_record_t  *ranges;
+    xqc_recv_record_t   peer_ranges;
+    xqc_packet_out_t   *sent, *frame;
+    xqc_packet_in_t     pi;
+    xqc_ack_info_t      ack_info;
+    xqc_packet_number_t largest_ack;
+    uint64_t            path_id;
+    ssize_t             len;
+
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    conn->conn_settings.multipath_version = XQC_MULTIPATH_10;
+    conn->remote_settings.ack_delay_exponent = 0;
+    a = conn->conn_initial_path;
+    b = xqc_test_conn_sched_path(conn, 1, XQC_PATH_STATE_ACTIVE, 0,
+                                 XQC_APP_PATH_STATUS_AVAILABLE);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(b);
+    pn_ctl = xqc_get_pn_ctl(conn, a);
+    send_ctl = a->path_send_ctl;
+    sq = conn->conn_send_queue;
+    ranges = &pn_ctl->ctl_recv_record[XQC_PNS_APP_DATA];
+
+    xqc_test_ack_delay_recv(conn, a, 5, XQC_FRAME_BIT_STREAM, 1000);
+    xqc_test_ack_delay_recv(conn, a, 10, XQC_FRAME_BIT_ACK_MP, 4000);
+
+    /* A sends its packet 3, a PING and an ACK_MP frame for 5 and 10 */
+    sent = xqc_packet_out_get(sq);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(sent);
+    len = xqc_test_ack_delay_write_ack_mp(
+        conn, a, ranges, send_ctl->ctl_largest_recv_time[XQC_PNS_APP_DATA],
+        5000, sent, &largest_ack);
+    CU_ASSERT_FATAL(len > 0);
+    CU_ASSERT_EQUAL(largest_ack, 10);
+    sent->po_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+    sent->po_pkt.pkt_num = 3;
+    sent->po_path_id = a->path_id;
+    sent->po_frame_types = XQC_FRAME_BIT_PING | XQC_FRAME_BIT_ACK_MP;
+    sent->po_largest_ack = largest_ack;
+    sent->po_sent_time = 5000;
+    xqc_send_queue_insert_unacked(
+        sent, &sq->sndq_unacked_packets[XQC_PNS_APP_DATA], sq);
+    pn_ctl->ctl_largest_sent[XQC_PNS_APP_DATA] = 3;
+
+    /* the peer acknowledges A's packet 3 in an ACK_MP frame on path B */
+    memset(&peer_ranges, 0, sizeof(peer_ranges));
+    xqc_init_list_head(&peer_ranges.list_head);
+    CU_ASSERT_EQUAL(xqc_recv_record_add(&peer_ranges, 3), XQC_PKTRANGE_OK);
+    frame = xqc_packet_out_create(XQC_QUIC_MAX_MSS);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(frame);
+    len = xqc_test_ack_delay_write_ack_mp(conn, a, &peer_ranges, 6000, 6000,
+                                          frame, &largest_ack);
+    xqc_recv_record_destroy(&peer_ranges);
+    CU_ASSERT_FATAL(len > 0);
+    memset(&pi, 0, sizeof(pi));
+    pi.pos = frame->po_buf;
+    pi.last = frame->po_buf + len;
+    pi.pi_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    pi.pi_path_id = b->path_id;
+    pi.pkt_recv_time = 6000;
+    CU_ASSERT_EQUAL(xqc_process_ack_mp_frame(conn, &pi), XQC_OK);
+
+    /* packet 7, sent before packet 10, arrives on A at 8000 us */
+    xqc_test_ack_delay_recv(conn, a, 7, XQC_FRAME_BIT_PING, 8000);
+
+    /* the ACK_MP frame of A at 10000 us acknowledges 7 after 2000 us */
+    len = xqc_test_ack_delay_write_ack_mp(
+        conn, a, ranges, send_ctl->ctl_largest_recv_time[XQC_PNS_APP_DATA],
+        10000, frame, &largest_ack);
+    CU_ASSERT_FATAL(len > 0);
+    memset(&pi, 0, sizeof(pi));
+    pi.pos = frame->po_buf;
+    pi.last = frame->po_buf + len;
+    pi.pi_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    memset(&ack_info, 0, sizeof(ack_info));
+    CU_ASSERT_EQUAL(xqc_parse_ack_mp_frame(&pi, conn, &path_id, &ack_info),
+                    XQC_OK);
+    CU_ASSERT_EQUAL(path_id, a->path_id);
+    /* the first ACK Range starts at the Largest Acknowledged */
+    CU_ASSERT_EQUAL(ack_info.n_ranges, 1);
+    CU_ASSERT_EQUAL(ack_info.ranges[0].high, 7);
+    CU_ASSERT_EQUAL(ack_info.ack_delay, 2000);
+
+    xqc_packet_out_destroy(frame);
     xqc_engine_destroy(conn->engine);
 }

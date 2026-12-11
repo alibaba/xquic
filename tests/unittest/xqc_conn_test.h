@@ -40,6 +40,14 @@ void xqc_test_conn_close_application_namespace(void);
 void xqc_test_conn_close_reason_phrase(void);
 void xqc_test_conn_close_reason_no_space(void);
 void xqc_test_conn_close_reason_too_long(void);
+void xqc_test_conn_closing_state_from_close_sent(void);
+void xqc_test_conn_close_sent_after_closing_period(void);
+void xqc_test_conn_close_blocked_until_sent(void);
+void xqc_test_conn_close_blocked_then_peer_close(void);
+void xqc_test_conn_close_blocked_then_reset(void);
+void xqc_test_conn_close_blocked_idle_timeout(void);
+void xqc_test_conn_peer_close_draining(void);
+void xqc_test_conn_stateless_reset_draining(void);
 void xqc_test_conn_tls_error_first_writer_wins();
 void xqc_test_conn_cert_verify_by_application(void);
 void xqc_test_conn_cert_verify_without_callback(void);
@@ -65,5 +73,7 @@ void xqc_test_0rtt_remote_mad_timeline(void);
 void xqc_test_alpn_error_code_value(void);
 void xqc_test_alpn_server_cb_propagates_error(void);
 void xqc_test_alpn_client_handshake_no_alpn(void);
+void xqc_test_ack_delay_from_largest_packet(void);
+void xqc_test_ack_delay_after_ranges_pruned(void);
 
 #endif

@@ -295,6 +295,8 @@ run_group()
     local end_epoch
     local runner_pid
     local heartbeat_pid
+    local unowned_stops
+    local unowned_stop
 
     shard_id="$(case_test_sanitize_id "${group_id}")"
     if [[ -n "${case_filter}" ]]; then
@@ -428,6 +430,18 @@ run_group()
     if [[ "${expected_count}" -gt 0 && "${run_count}" -ne "${expected_count}" ]]; then
         echo "[case-test:${group_id}] coverage-mismatch expected=${expected_count} actual=${run_count}" >> "${failures_file}"
         fail_count=$((fail_count + 1))
+    fi
+
+    # A server stop timeout fails the case that started the server, or the
+    # running case. One with neither, as for the server of
+    # case_test_group_setup in the EXIT trap, is reported with an empty case
+    # and fails the shard.
+    unowned_stops="$(grep -E '^\[case-test\] server-stop-timeout group=[^ ]* case= ' "${log_file}" || true)"
+    if [[ -n "${unowned_stops}" ]]; then
+        while IFS= read -r unowned_stop; do
+            echo "[case-test:${group_id}] ${unowned_stop#\[case-test\] }" >> "${failures_file}"
+            fail_count=$((fail_count + 1))
+        done <<< "${unowned_stops}"
     fi
 
     echo "[case-test] ${group_id} result=$([[ "${runner_status}" -eq 0 && "${fail_count}" -eq 0 ]] && echo pass || echo fail) exit=${runner_status} elapsed=$((end_epoch - start_epoch))s run=${run_count} expected=${expected_count} ok=${ok_count} fail=${fail_count} log=${log_file}"

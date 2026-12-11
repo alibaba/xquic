@@ -6,7 +6,7 @@ require "io/wait"
 require "open3"
 require "yaml"
 
-root = ARGV.shift || abort("usage: architecture_check.rb <repo-root> [--ownership|--runner-syntax|--parallel-selftest|--run-dir-selftest|--case-filter-run-dir-selftest|--case-filter-missing-selftest|--case-filter-id-selftest|--event-dedupe-selftest|--coverage-mismatch-selftest|--build-gate-selftest|--parallel-budget-selftest|--parallel-failure-selftest|--case-timeout-selftest|--server-stop-selftest|--server-owner-selftest|--server-stop-exit-selftest|--shard-kill-selftest|--shard-orphan-selftest|--background-fd-selftest|--wait-for-log-selftest|--binary-log-selftest|--all]")
+root = ARGV.shift || abort("usage: architecture_check.rb <repo-root> [--ownership|--runner-syntax|--parallel-selftest|--run-dir-selftest|--case-filter-run-dir-selftest|--case-filter-missing-selftest|--case-filter-id-selftest|--event-dedupe-selftest|--coverage-mismatch-selftest|--build-gate-selftest|--parallel-budget-selftest|--parallel-failure-selftest|--case-timeout-selftest|--server-stop-selftest|--server-owner-selftest|--server-stop-exit-selftest|--server-setup-exit-selftest|--shard-kill-selftest|--shard-orphan-selftest|--background-fd-selftest|--wait-for-log-selftest|--binary-log-selftest|--all]")
 modes = ARGV.empty? ? ["--all"] : ARGV
 
 def run!(env, *cmd)
@@ -1169,6 +1169,40 @@ def server_stop_exit_check(root, name, options, port_base)
   File.read(options_path)
 end
 
+# The server that case_test_group_setup starts belongs to no case. The case
+# that uses it passes, and the EXIT trap of the runner stops it: a stop
+# timeout there fails the shard, which adds no case to its results.
+def server_setup_exit_selftest(root)
+  output, status, server_running, = server_group_selftest(
+    root, "server_setup_exit",
+    <<~SH,
+      case_test_group_setup()
+      {
+      #{SELFTEST_START_SERVER.gsub(/^/, "    ")}}
+      selftest_uses_server()
+      {
+          true
+      }
+      case_test_case "selftest.uses_server" --id native --run selftest_uses_server
+    SH
+    { "CASE_TEST_PORT_BASE" => "19970" }
+  )
+
+  raise "server setup exit selftest unexpectedly passed\n#{output}" if status.success?
+  unless output.include?("[case-test:selftest.server_setup_exit] selftest.uses_server >>>>>>>> pass:1")
+    raise "the case that used the group's server did not pass\n#{output}"
+  end
+  unless output.match?(/^\[case-test:selftest\.server_setup_exit\] server-stop-timeout group=\S+ case= /)
+    raise "stop timeout of the group's server is not a failure of the shard\n#{output}"
+  end
+  unless output.match?(/\[case-test\] selftest\.server_setup_exit result=fail exit=0 .* run=1 expected=1 ok=1 fail=1 /)
+    raise "stop timeout in the EXIT trap did not fail the shard\n#{output}"
+  end
+  raise "server that ignored SIGTERM still runs\n#{output}" if server_running
+
+  puts "server_setup_exit_selftest=pass"
+end
+
 def shard_kill_selftest(root)
   output, status, elapsed, child_running = sigterm_ignoring_child_selftest(
     root, "shard_kill",
@@ -1543,6 +1577,10 @@ end
 
 if modes.include?("--all") || modes.include?("--server-stop-exit-selftest")
   server_stop_exit_selftest(root)
+end
+
+if modes.include?("--all") || modes.include?("--server-setup-exit-selftest")
+  server_setup_exit_selftest(root)
 end
 
 if modes.include?("--all") || modes.include?("--shard-kill-selftest")

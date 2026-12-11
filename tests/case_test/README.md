@@ -103,7 +103,9 @@ Shard observability is controlled by environment variables:
   for the server after SIGTERM; default `10`, `0` waits without a limit. A
   server that still runs then gets SIGKILL, the shard log records
   `server-stop-timeout` from stderr, and the case that started the server
-  fails, or the running case for a server that no case started.
+  fails, or the running case for a server that no case started. With neither,
+  as for the server of `case_test_group_setup` stopped in the runner's EXIT
+  trap, the shard fails.
 - `CASE_TEST_CASE_TIMEOUT`: per-case timeout in seconds; default `0`
   disables it. When it fires, the shard log records the active case as
   `case-timeout`, terminates that case's subprocess tree, and reports the case

@@ -77,9 +77,11 @@ case_test_enter_work_dir()
 # limit), such as one stuck in its signal handler, gets SIGKILL instead of
 # holding the runner and its shard for ever. The timeout fails the case that
 # started the server, or the running case for a server that no case started,
-# and is reported on stderr, which the redirections of the cases keep. The
-# stop returns 1 only when the case that it fails is running: later cases
-# and the EXIT traps, which stop the servers that earlier cases left, go on.
+# and is reported on stderr, which the redirections of the cases keep. With
+# neither, as for the server of case_test_group_setup in the EXIT trap, the
+# report has an empty case, and runner.sh fails the shard for it. The stop
+# returns 1 only when the case that it fails is running: later cases and the
+# EXIT traps, which stop the servers that earlier cases left, go on.
 case_test_stop_server()
 {
     local pid="${CASE_TEST_SERVER_PID:-}"

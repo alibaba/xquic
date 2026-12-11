@@ -110,4 +110,14 @@ void xqc_test_pto_backoff_capped_after_30_ptos(void);
 void xqc_test_send_ctl_small_clock_marks_at_loss_delay(void);
 void xqc_test_send_ctl_small_clock_defers_before_loss_delay(void);
 
+/*
+ * The congestion window is 64-bit: a CUBIC window above 2^32 bytes is
+ * compared whole, not by its low 32 bits, when deciding whether a packet
+ * fits, whether the path is cwnd-limited and whether it is
+ * application-limited.
+ */
+void xqc_test_send_ctl_can_send_window(void);
+void xqc_test_send_ctl_can_send_window_above_4g(void);
+void xqc_test_send_ctl_cwnd_limited_window_above_4g(void);
+
 #endif

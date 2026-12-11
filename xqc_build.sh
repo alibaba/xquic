@@ -1,5 +1,5 @@
+#!/bin/bash
 # Copyright (c) 2022, Alibaba Group Holding Limited
-#!/bin/sh
 
 android_archs=(armeabi-v7a arm64-v8a)
 ios_archs=(armv7 arm64 x86_64)
@@ -78,10 +78,10 @@ common_configures="-DSSL_TYPE=${ssl_type}
 if [ x"$platform" == xios ] ; then
     if [ x"$IOS_CMAKE_TOOLCHAIN" == x ] ; then
         echo "IOS_CMAKE_TOOLCHAIN MUST be defined"
-        exit 0
+        exit 1
     fi
 
-    archs=${ios_archs[@]}
+    archs=("${ios_archs[@]}")
     configures="${common_configures}
                 -DCMAKE_TOOLCHAIN_FILE=${IOS_CMAKE_TOOLCHAIN}
                 -DDEPLOYMENT_TARGET=10.0
@@ -90,10 +90,10 @@ if [ x"$platform" == xios ] ; then
 elif [ x"$platform" == xandroid ] ; then
     if [ x"$ANDROID_NDK" == x ] ; then
         echo "ANDROID_NDK MUST be defined"
-        exit 0
+        exit 1
     fi
 
-    archs=${android_archs[@]}
+    archs=("${android_archs[@]}")
     configures="${common_configures}
                 -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK/build/cmake/android.toolchain.cmake
                 -DANDROID_STL=c++_shared
@@ -102,24 +102,24 @@ elif [ x"$platform" == xandroid ] ; then
 elif [ x"$platform" == xharmony ] ; then
     if [ x"$HMOS_CMAKE_TOOLCHAIN" == x ] ; then
         echo "HMOS_CMAKE_TOOLCHAIN MUST be defined"
-        exit 0
+        exit 1
     fi
     echo "HMOS_CMAKE_TOOLCHAIN: ${HMOS_CMAKE_TOOLCHAIN}"
 
     if [ x"$HMOS_CMAKE_PATH" == x ] ; then
         echo "HMOS_CMAKE_PATH MUST be defined"
-        exit 0
+        exit 1
     fi
     echo "HMOS_CMAKE_PATH: ${HMOS_CMAKE_PATH}"
     CMAKE_CMD=${HMOS_CMAKE_PATH}
 
-    archs=${hmos_archs[@]}
+    archs=("${hmos_archs[@]}")
     configures="${common_configures}
                 -DCMAKE_TOOLCHAIN_FILE=${HMOS_CMAKE_TOOLCHAIN}
                 -DDISABLE_WARNINGS=ON"
 else
     echo "no support platform"
-    exit 0
+    exit 1
 fi
 
 
@@ -140,16 +140,25 @@ generate_plat_spec() {
     echo $plat_spec
 }
 
+# The absolute path of a directory that create_dir_force made: a relative
+# path is relative to the current directory, like the one it was made in.
+abs_dir() {
+    case $1 in
+        /*) echo "$1" ;;
+        *) echo "$PWD/$1" ;;
+    esac
+}
+
 create_dir_force build $build_dir
-# to absoulute path 
-build_dir=$cur_dir/$build_dir
+build_dir=$(abs_dir "$build_dir")
 
 create_dir_force artifact $artifact_dir
-artifact_dir=$cur_dir/$artifact_dir
+artifact_dir=$(abs_dir "$artifact_dir")
 
-cd $build_dir 
+# The loop below deletes files in the current directory.
+cd "$build_dir" || exit 1
 
-for i in ${archs[@]} ;
+for i in "${archs[@]}" ;
 do
     rm -f  CMakeCache.txt
     rm -rf CMakeFiles
@@ -164,10 +173,10 @@ do
     # space-separated flags and $configures is expanded unquoted.
     "${CMAKE_CMD}"  $configures  $(generate_plat_spec $i ) \
         ${extra_c_flags:+"-DCMAKE_C_FLAGS=$extra_c_flags"} \
-        -DLIBRARY_OUTPUT_PATH=`pwd`/outputs/ ..
+        -DLIBRARY_OUTPUT_PATH=`pwd`/outputs/ "$cur_dir"
     make -j 4
     if [ $? != 0 ] ; then
-        exit 0
+        exit 1
     fi
 
     if [ ! -d  ${artifact_dir}/$i ] ; then
@@ -187,7 +196,7 @@ done
 make_fat() {
     lib_name=$1
     lipo_args=
-    for i in ${archs[@]} ;
+    for i in "${archs[@]}" ;
     do
         lipo_args="$lipo_args -arch $i $artifact_dir/$i/$lib_name"
     done

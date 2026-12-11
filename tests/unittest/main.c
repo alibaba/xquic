@@ -443,6 +443,10 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_rebinding_ignores_unauthenticated_packet",
                         xqc_test_rebinding_ignores_unauthenticated_packet)
+        || !CU_add_test(pSuite, "xqc_test_rebinding_moved_to_other_path_addr",
+                        xqc_test_rebinding_moved_to_other_path_addr)
+        || !CU_add_test(pSuite, "xqc_test_rebinding_not_moved",
+                        xqc_test_rebinding_not_moved)
         || !CU_add_test(pSuite,
                         "xqc_test_rebinding_path_challenge_requires_confirmed",
                         xqc_test_rebinding_path_challenge_requires_confirmed)

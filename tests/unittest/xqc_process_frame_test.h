@@ -97,6 +97,12 @@ void xqc_test_new_token_frame_without_save_token(void);
 
 void xqc_test_conn_close_reason_truncated(void);
 
+void xqc_test_path_abandon_reason_phrase(void);
+
+void xqc_test_path_abandon_reason_past_packet(void);
+
+void xqc_test_frame_length_past_packet(void);
+
 void xqc_test_conn_close_valid_packet_types(void);
 
 void xqc_test_conn_close_app_error_in_handshake_rejected(void);

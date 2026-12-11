@@ -110,4 +110,11 @@ void xqc_test_pto_backoff_capped_after_30_ptos(void);
 void xqc_test_send_ctl_small_clock_marks_at_loss_delay(void);
 void xqc_test_send_ctl_small_clock_defers_before_loss_delay(void);
 
+/*
+ * RFC 9002 Section 7: the congestion window, the pacer and the scheduler
+ * check a packet that needs padding with the size it is sent with.
+ */
+void xqc_test_send_ctl_cwnd_fits_padded_packet(void);
+void xqc_test_send_ctl_cwnd_blocks_padded_packet(void);
+
 #endif

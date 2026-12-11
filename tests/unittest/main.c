@@ -1405,6 +1405,10 @@ main(int argc, char *argv[])
                         xqc_test_retry_pseudo_packet_size)
         || !CU_add_test(pSuite, "xqc_test_retry_same_length_dcid",
                         xqc_test_retry_same_length_dcid)
+        || !CU_add_test(pSuite, "xqc_test_retry_resend_sent_0rtt",
+                        xqc_test_retry_resend_sent_0rtt)
+        || !CU_add_test(pSuite, "xqc_test_retry_resend_unsent_0rtt",
+                        xqc_test_retry_resend_unsent_0rtt)
         || !CU_add_test(pSuite, "xqc_test_retry_invalid_token_close",
                         xqc_test_retry_invalid_token_close)
         || !CU_add_test(pSuite,

@@ -4,9 +4,10 @@
 require "fileutils"
 require "io/wait"
 require "open3"
+require "rbconfig"
 require "yaml"
 
-root = ARGV.shift || abort("usage: architecture_check.rb <repo-root> [--ownership|--runner-syntax|--parallel-selftest|--run-dir-selftest|--case-filter-run-dir-selftest|--case-filter-missing-selftest|--case-filter-id-selftest|--event-dedupe-selftest|--coverage-mismatch-selftest|--build-gate-selftest|--parallel-budget-selftest|--parallel-failure-selftest|--case-timeout-selftest|--server-stop-selftest|--server-owner-selftest|--server-stop-exit-selftest|--server-setup-exit-selftest|--shard-kill-selftest|--shard-orphan-selftest|--background-fd-selftest|--wait-for-log-selftest|--binary-log-selftest|--all]")
+root = ARGV.shift || abort("usage: architecture_check.rb <repo-root> [--ownership|--runner-syntax|--parallel-selftest|--run-dir-selftest|--case-filter-run-dir-selftest|--case-filter-missing-selftest|--case-filter-id-selftest|--event-dedupe-selftest|--coverage-mismatch-selftest|--build-gate-selftest|--parallel-budget-selftest|--parallel-failure-selftest|--case-timeout-selftest|--server-stop-selftest|--server-owner-selftest|--server-stop-exit-selftest|--server-setup-exit-selftest|--shard-kill-selftest|--shard-orphan-selftest|--timeout-missing-selftest|--background-fd-selftest|--wait-for-log-selftest|--binary-log-selftest|--all]")
 modes = ARGV.empty? ? ["--all"] : ARGV
 
 def run!(env, *cmd)
@@ -1216,6 +1217,17 @@ def server_setup_exit_selftest(root)
   puts "server_setup_exit_selftest=pass"
 end
 
+# runner.sh bounds a shard with timeout where the platform has it. Without it,
+# as on stock macOS, a shard runs without a time limit, which the selftest
+# name cannot check: it is skipped, with a message, instead.
+def with_shard_timeout(name)
+  if system("bash", "-c", "command -v timeout", out: File::NULL, err: File::NULL)
+    yield
+  else
+    puts "#{name}=skip (timeout is not installed: runner.sh runs a shard without a time limit)"
+  end
+end
+
 def shard_kill_selftest(root)
   output, status, elapsed, child_running = sigterm_ignoring_child_selftest(
     root, "shard_kill",
@@ -1291,6 +1303,45 @@ def shard_runner_kill_check(root, env)
   end
   raise "child left by the killed runner still runs\n#{output}" if child_running
   raise "killed runner waited for the shard timeout\n#{output}" if elapsed >= 20
+end
+
+# Links in dir the commands of PATH, the first of each name, but command.
+def link_path_commands_but(dir, command)
+  ENV.fetch("PATH", "").split(File::PATH_SEPARATOR).select { |path| File.directory?(path) }.each do |path|
+    Dir.each_child(path) do |name|
+      link = File.join(dir, name)
+      File.symlink(File.join(path, name), link) unless name == command || File.symlink?(link)
+    end
+  end
+end
+
+# Without timeout, as on stock macOS, runner.sh runs a shard without a time
+# limit, which the shard timeout selftests cannot check: they are skipped,
+# with a message, instead of failing once their child has run 30 seconds.
+def timeout_missing_selftest(root)
+  bin_dir = File.join(root, "build/case_test_arch_check_timeout_missing/bin")
+  FileUtils.rm_rf(File.dirname(bin_dir))
+  FileUtils.mkdir_p(bin_dir)
+  link_path_commands_but(bin_dir, "timeout")
+
+  started_at = Time.now
+  output, status = Open3.capture2e(
+    { "PATH" => bin_dir },
+    RbConfig.ruby, File.join(root, "tests/case_test/lib/architecture_check.rb"), root,
+    "--shard-kill-selftest", "--shard-orphan-selftest"
+  )
+  elapsed = Time.now - started_at
+
+  raise "shard timeout selftests failed without timeout\n#{output}" unless status.success?
+
+  %w[shard_kill_selftest shard_orphan_selftest].each do |name|
+    unless output.include?("#{name}=skip (timeout is not installed")
+      raise "#{name} was not skipped without timeout\n#{output}"
+    end
+  end
+  raise "shard timeout selftests waited without timeout\n#{output}" if elapsed >= 20
+
+  puts "timeout_missing_selftest=pass"
 end
 
 def background_fd_selftest(root)
@@ -1597,11 +1648,15 @@ if modes.include?("--all") || modes.include?("--server-setup-exit-selftest")
 end
 
 if modes.include?("--all") || modes.include?("--shard-kill-selftest")
-  shard_kill_selftest(root)
+  with_shard_timeout("shard_kill_selftest") { shard_kill_selftest(root) }
 end
 
 if modes.include?("--all") || modes.include?("--shard-orphan-selftest")
-  shard_orphan_selftest(root)
+  with_shard_timeout("shard_orphan_selftest") { shard_orphan_selftest(root) }
+end
+
+if modes.include?("--all") || modes.include?("--timeout-missing-selftest")
+  timeout_missing_selftest(root)
 end
 
 if modes.include?("--all") || modes.include?("--background-fd-selftest")

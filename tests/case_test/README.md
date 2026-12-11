@@ -38,7 +38,9 @@ tests/case_test/lib/architecture_check.rb "$(pwd)" --all
 
 The architecture check verifies unique native ownership, runner syntax,
 parallel scheduling, stable shard ports and work directories, and failed-case
-reporting.
+reporting. Where `timeout` is not installed, as on stock macOS, shards run
+without a time limit, and the check skips the self-tests of the shard timeout
+with a message.
 
 ## Selected Execution
 

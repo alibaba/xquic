@@ -73,6 +73,8 @@ typedef enum {
     XQC_POF_INFLIGHT_CANCELED   = 1 << 23,  /* an inflight packet is dropped because of application cancelling. */
     XQC_POF_NO_PATH_PADDING     = 1 << 24,  /* skip path validation padding when limited by anti-amplification budget */
     XQC_POF_PATH_MIN_PADDING    = 1 << 25,  /* pad path validation packet only to RFC 9000 minimum datagram size */
+    /* sent with the ECT(0) codepoint, cleared once acknowledged */
+    XQC_POF_ECN_ECT0 = 1 << 26,
 } xqc_packet_out_flag_t;
 
 typedef struct xqc_po_stream_frame_s {

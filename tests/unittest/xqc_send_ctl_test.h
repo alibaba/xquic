@@ -110,4 +110,11 @@ void xqc_test_pto_backoff_capped_after_30_ptos(void);
 void xqc_test_send_ctl_small_clock_marks_at_loss_delay(void);
 void xqc_test_send_ctl_small_clock_defers_before_loss_delay(void);
 
+/*
+ * RFC 9002 Appendix A.9: a PTO re-arms the loss detection timer, also when
+ * the deadline it computes has already passed.
+ */
+void xqc_test_send_ctl_pto_rearm(void);
+void xqc_test_send_ctl_pto_rearm_past_deadline(void);
+
 #endif

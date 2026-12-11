@@ -46,6 +46,7 @@
 #include "xqc_tp_test.h"
 #include "xqc_tls_test.h"
 #include "xqc_crypto_test.h"
+#include "xqc_quic_v2_test.h"
 #include "xqc_h3_test.h"
 #include "xqc_hq_test.h"
 #include "xqc_stable_test.h"
@@ -1591,6 +1592,35 @@ main(int argc, char *argv[])
                         xqc_test_aes_hp_mask_bounds)
         || !CU_add_test(pSuite, "xqc_test_crypto_aes_hp_mask_fast_path",
                         xqc_test_crypto_aes_hp_mask_fast_path)
+        /* RFC 9369: QUIC version 2 */
+        || !CU_add_test(pSuite, "xqc_test_quic_v2_version",
+                        xqc_test_quic_v2_version)
+        || !CU_add_test(pSuite, "xqc_test_quic_v2_packet_types",
+                        xqc_test_quic_v2_packet_types)
+        || !CU_add_test(pSuite, "xqc_test_quic_v2_initial_keys",
+                        xqc_test_quic_v2_initial_keys)
+        || !CU_add_test(pSuite, "xqc_test_quic_v2_server_initial",
+                        xqc_test_quic_v2_server_initial)
+        || !CU_add_test(pSuite, "xqc_test_quic_v2_retry_tag",
+                        xqc_test_quic_v2_retry_tag)
+        || !CU_add_test(pSuite, "xqc_test_quic_v2_chacha20",
+                        xqc_test_quic_v2_chacha20)
+        || !CU_add_test(pSuite, "xqc_test_quic_v2_version_info_codec",
+                        xqc_test_quic_v2_version_info_codec)
+        || !CU_add_test(pSuite, "xqc_test_quic_v2_version_info_malformed",
+                        xqc_test_quic_v2_version_info_malformed)
+        || !CU_add_test(pSuite, "xqc_test_quic_v2_version_info_conn",
+                        xqc_test_quic_v2_version_info_conn)
+        || !CU_add_test(pSuite, "xqc_test_quic_v2_token_version",
+                        xqc_test_quic_v2_token_version)
+        || !CU_add_test(pSuite, "xqc_test_quic_v2_cvn_select",
+                        xqc_test_quic_v2_cvn_select)
+        || !CU_add_test(pSuite, "xqc_test_quic_v2_cvn_client",
+                        xqc_test_quic_v2_cvn_client)
+        || !CU_add_test(pSuite, "xqc_test_quic_v2_cvn_header",
+                        xqc_test_quic_v2_cvn_header)
+        || !CU_add_test(pSuite, "xqc_test_quic_v2_cvn_initial_keys",
+                        xqc_test_quic_v2_cvn_initial_keys)
         /* issue #695: initial salt strlen fix */
         || !CU_add_test(pSuite, "xqc_test_initial_salt_length",
                         xqc_test_initial_salt_length)

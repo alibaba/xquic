@@ -70,6 +70,7 @@
 #include "xqc_crypto_frame_test.h"
 #include "xqc_send_ctl_test.h"
 #include "xqc_multipath_test.h"
+#include "xqc_new_path_test.h"
 #include "xqc_vn_test.h"
 #include "xqc_frame_type_bit_test.h"
 #include "xqc_flow_ctl_test.h"
@@ -1425,8 +1426,7 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite, "xqc_test_dgram_mss_zero_notified_once",
                         xqc_test_dgram_mss_zero_notified_once)
         || !CU_add_test(pSuite, "xqc_test_h3_ext_frame", xqc_test_h3_ext_frame)
-        || !CU_add_test(pSuite,
-                        "xqc_test_h3_ext_bytestream_read_frees_message",
+        || !CU_add_test(pSuite, "xqc_test_h3_ext_bytestream_read_frees_message",
                         xqc_test_h3_ext_bytestream_read_frees_message)
 #ifdef XQC_ENABLE_FEC
         || !CU_add_test(pSuite, "xqc_test_galois_calculation",
@@ -1452,6 +1452,20 @@ main(int argc, char *argv[])
                         "xqc_test_path_validation_timeout_"
                         "new_path_pto_dominates",
                         xqc_test_path_validation_timeout_new_path_pto_dominates)
+        || !CU_add_test(pSuite, "xqc_test_new_path_anti_amplification",
+                        xqc_test_new_path_anti_amplification)
+        || !CU_add_test(pSuite, "xqc_test_new_path_anti_amplification_resend",
+                        xqc_test_new_path_anti_amplification_resend)
+        || !CU_add_test(pSuite, "xqc_test_new_path_mtu_validation",
+                        xqc_test_new_path_mtu_validation)
+        || !CU_add_test(pSuite, "xqc_test_new_path_mtu_challenge_keeps_payload",
+                        xqc_test_new_path_mtu_challenge_keeps_payload)
+        || !CU_add_test(pSuite, "xqc_test_new_path_validated_by_both_ends",
+                        xqc_test_new_path_validated_by_both_ends)
+        || !CU_add_test(pSuite, "xqc_test_new_path_challenge_resent_unexpanded",
+                        xqc_test_new_path_challenge_resent_unexpanded)
+        || !CU_add_test(pSuite, "xqc_test_new_path_burst_within_limit",
+                        xqc_test_new_path_burst_within_limit)
         || !CU_add_test(pSuite,
                         "xqc_test_path_validation_timer_not_extended_by_packet",
                         xqc_test_path_validation_timer_not_extended_by_packet)

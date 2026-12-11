@@ -1252,6 +1252,10 @@ main(int argc, char *argv[])
                         xqc_test_h3_settings_validation_log_errors)
         || !CU_add_test(pSuite, "xqc_test_h3_stream_send_buf_error_log",
                         xqc_test_h3_stream_send_buf_error_log)
+        || !CU_add_test(pSuite, "xqc_test_h3_priority_write",
+                        xqc_test_h3_priority_write)
+        || !CU_add_test(pSuite, "xqc_test_h3_priority_write_too_small",
+                        xqc_test_h3_priority_write_too_small)
         || !CU_add_test(pSuite, "xqc_test_h3_frame_created_log_headers",
                         xqc_test_h3_frame_created_log_headers)
         || !CU_add_test(pSuite, "xqc_test_h3_frame_created_log_no_headers",
@@ -1425,8 +1429,7 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite, "xqc_test_dgram_mss_zero_notified_once",
                         xqc_test_dgram_mss_zero_notified_once)
         || !CU_add_test(pSuite, "xqc_test_h3_ext_frame", xqc_test_h3_ext_frame)
-        || !CU_add_test(pSuite,
-                        "xqc_test_h3_ext_bytestream_read_frees_message",
+        || !CU_add_test(pSuite, "xqc_test_h3_ext_bytestream_read_frees_message",
                         xqc_test_h3_ext_bytestream_read_frees_message)
 #ifdef XQC_ENABLE_FEC
         || !CU_add_test(pSuite, "xqc_test_galois_calculation",

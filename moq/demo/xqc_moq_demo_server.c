@@ -147,6 +147,13 @@ xqc_server_socket_write_handler(xqc_app_ctx_t *ctx)
     DEBUG
 }
 
+/*
+ * the most datagrams that one readable event processes: the event loop runs
+ * its other events, such as stop() on SIGINT and SIGTERM, between two
+ * batches, and the persistent read event reads the rest of a busy queue
+ */
+#define XQC_RECV_BATCH_MAX 256
+
 int g_recv_total = 0;
 void
 xqc_server_socket_read_handler(xqc_app_ctx_t *ctx)
@@ -160,7 +167,7 @@ xqc_server_socket_read_handler(xqc_app_ctx_t *ctx)
     uint64_t recv_time;
     xqc_int_t ret;
 
-    do {
+    for (int recv_cnt = 0; recv_cnt < XQC_RECV_BATCH_MAX; recv_cnt++) {
         recv_size = recvfrom(ctx->listen_fd, packet_buf, sizeof(packet_buf), 0, (struct sockaddr *) &peer_addr,
                              &peer_addrlen);
         if (recv_size < 0 && get_sys_errno() == EAGAIN) {
@@ -186,9 +193,9 @@ xqc_server_socket_read_handler(xqc_app_ctx_t *ctx)
         if (ret != XQC_OK)
         {
             printf("xqc_server_read_handler: packet process err: %d\n", ret);
-            return;
+            break;
         }
-    } while (recv_size > 0);
+    }
 
 finish_recv:
     // mpshell
@@ -700,20 +707,18 @@ xqc_app_send_callback(int fd, short what, void* arg)
     event_add(user_conn->ev_send_timer, &time);
 }
 
+/*
+ * SIGINT and SIGTERM, run by the event loop: main() destroys the engine
+ * once the loop has returned, never in the middle of an engine call
+ */
 void
-stop(int signo)
+stop(evutil_socket_t signo, short what, void *arg)
 {
     event_base_loopbreak(eb);
-    xqc_engine_destroy(ctx.engine);
-    fflush(stdout);
-    exit(0);
 }
 
 int main(int argc, char *argv[])
 {
-    signal(SIGINT, stop);
-    signal(SIGTERM, stop);
-    
     char c_log_level = 'd';
     int ch = 0;
     char server_addr[64] = TEST_ADDR;
@@ -883,6 +888,25 @@ int main(int argc, char *argv[])
     ctx.ev_engine = event_new(eb, -1, 0, xqc_app_engine_callback, &ctx);
     ctx.ev_socket = event_new(eb, ctx.listen_fd, EV_READ | EV_PERSIST, xqc_server_socket_event_callback, &ctx);
     event_add(ctx.ev_socket, NULL);
+
+    /* SIGINT and SIGTERM leave the event loop through stop() */
+    struct event *ev_sigint = evsignal_new(eb, SIGINT, stop, NULL);
+    struct event *ev_sigterm = evsignal_new(eb, SIGTERM, stop, NULL);
+    if (ev_sigint == NULL || ev_sigterm == NULL
+        || event_add(ev_sigint, NULL) != 0 || event_add(ev_sigterm, NULL) != 0)
+    {
+        printf("error add SIGINT and SIGTERM events\n");
+        if (ev_sigint != NULL) {
+            event_free(ev_sigint);
+        }
+
+        if (ev_sigterm != NULL) {
+            event_free(ev_sigterm);
+        }
+
+        xqc_engine_destroy(ctx.engine);
+        return -1;
+    }
 
     event_base_dispatch(eb);
 

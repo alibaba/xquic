@@ -44,7 +44,6 @@ typedef struct xqc_tls_test_buff_s {
         xqc_connection_t conn;
     };
     int                  cert_cb_called;
-    int                  msg_cb_called;
 } xqc_tls_test_buff_t;
 
 static inline xqc_tls_test_buff_t*
@@ -67,7 +66,6 @@ xqc_create_tls_test_buffer()
     ttbuf->error_code = 0;
     ttbuf->transport_error_code = 0;
     ttbuf->cert_cb_called = 0;
-    ttbuf->msg_cb_called = 0;
 
     return ttbuf;
 }
@@ -247,8 +245,6 @@ xqc_tt_handshake_completed_cb(void *user_data)
 static void
 xqc_tt_msg_cb(int msg_type, const void *msg, size_t msg_len, void *user_data)
 {
-    xqc_tls_test_buff_t *ttbuf = (xqc_tls_test_buff_t *)user_data;
-    ttbuf->msg_cb_called++;
 }
 
 xqc_tls_callbacks_t tls_test_cbs = {
@@ -2091,133 +2087,179 @@ xqc_test_tls(void)
     xqc_test_tls_resume_without_early_data();
     xqc_test_tls_process_truncated_crypto_handshake();
     xqc_test_tls_failure();
-    
+
     xqc_test_destroy_tls_ctx();
     xqc_free(test_log);
 }
 
-
 /*
- * Build a minimal ClientHello handshake message: 4-byte header,
- * legacy_version, random, then the legacy_session_id length and value.
- * The message callback runs before TLS parsing, so no extensions are
- * needed to exercise the RFC 9001 Section 8.4 check.
+ * Feed a ClientHello to a fresh server of the context, the way
+ * xqc_read_crypto_stream does. Returns the server tls for further checks.
  */
-static size_t
-xqc_test_build_client_hello(uint8_t *buf, uint8_t sid_len)
+static xqc_tls_t *
+xqc_test_server_process_client_hello(xqc_tls_ctx_t       *ctx,
+                                     xqc_tls_config_t    *tls_config,
+                                     xqc_tls_test_buff_t *ttbuf, xqc_log_t *log,
+                                     const uint8_t *data, size_t len,
+                                     xqc_int_t *ret)
 {
-    size_t body_len = 2 + 32 + 1 + sid_len;
-    size_t pos = 0;
+    xqc_cid_t  odcid = {1};
+    xqc_tls_t *tls_svr = xqc_tls_create(ctx, tls_config, log, ttbuf);
 
-    buf[pos++] = SSL3_MT_CLIENT_HELLO;
-    buf[pos++] = (uint8_t)(body_len >> 16);
-    buf[pos++] = (uint8_t)(body_len >> 8);
-    buf[pos++] = (uint8_t)body_len;
-
-    /* legacy_version */
-    buf[pos++] = 0x03;
-    buf[pos++] = 0x03;
-
-    /* random */
-    memset(buf + pos, 0x5A, 32);
-    pos += 32;
-
-    /* legacy_session_id */
-    buf[pos++] = sid_len;
-    memset(buf + pos, 0xA5, sid_len);
-    pos += sid_len;
-
-    return pos;
+    *ret = xqc_tls_init(tls_svr, XQC_VERSION_V1, &odcid);
+    CU_ASSERT(*ret == XQC_OK);
+    *ret = xqc_tls_process_crypto_data(tls_svr, XQC_ENC_LEV_INIT, data, len);
+    return tls_svr;
 }
 
 /*
  * RFC 9001 Section 8.4: a server SHOULD treat a ClientHello with a
  * non-empty legacy_session_id as a connection error of type
- * PROTOCOL_VIOLATION. Covers the accepted empty field, the rejected
- * non-empty field, a message truncated before the length byte, and the
- * server-only role guard.
+ * PROTOCOL_VIOLATION. The ClientHello is the real one of the client, with
+ * the field patched the way a middlebox-compatibility client sends it.
+ * Covers the accepted empty field, the rejected non-empty field, a server
+ * context with and without a message callback, a message truncated before
+ * the length byte, and the server-only role guard.
  */
 void
 xqc_test_tls_client_hello_legacy_session_id(void)
 {
-    uint8_t                ch[4 + 2 + 32 + 1 + 32];
-    size_t                 ch_len;
-    xqc_log_t             *log = NULL;
-    xqc_tls_ctx_t         *local_ctx_cli = NULL;
-    xqc_tls_ctx_t         *local_ctx_svr = NULL;
-    xqc_tls_t             *tls_cli = NULL;
-    xqc_tls_t             *tls_svr = NULL;
-    xqc_tls_test_buff_t   *ttbuf_cli = NULL;
-    xqc_tls_test_buff_t   *ttbuf_svr = NULL;
-    xqc_log_callbacks_t    log_cb = xqc_null_log_cb;
-    xqc_tls_callbacks_t    msg_test_cbs = tls_test_cbs;
-    xqc_tls_config_t       tls_config = {0};
+    /* offset of the legacy_session_id length byte in a ClientHello */
+    const size_t         sid_len_offset = 38;
+    size_t               data_len;
+    xqc_int_t            ret;
+    xqc_cid_t            odcid = {1};
+    uint8_t             *ch = malloc(XQC_TEST_MAX_CRYPTO_DATA_BUF);
+    uint8_t             *ch_patched = malloc(XQC_TEST_MAX_CRYPTO_DATA_BUF);
+    uint8_t              ch_short[38];
+    xqc_log_t           *log = NULL;
+    xqc_tls_ctx_t       *ctx_cli = NULL;
+    xqc_tls_ctx_t       *ctx_svr = NULL;
+    xqc_tls_ctx_t       *msg_ctx_svr = NULL;
+    xqc_tls_t           *tls_cli = NULL;
+    xqc_tls_t           *tls_svr = NULL;
+    xqc_tls_test_buff_t *ttbuf_cli = NULL;
+    xqc_tls_test_buff_t *ttbuf = NULL;
+    xqc_log_callbacks_t  log_cb = xqc_null_log_cb;
     def_engine_ssl_config_cli;
     def_engine_ssl_config_svr;
 
-    msg_test_cbs.msg_cb = xqc_tt_msg_cb;
-
+    xqc_tls_config_t tls_config = {0};
+    tls_config.session_ticket = NULL;
+    tls_config.session_ticket_len = 0;
+    tls_config.cert_verify_flag = 0;
     tls_config.hostname = "test.xquic.com";
     tls_config.alpn = TEST_ALPN_1;
-    tls_config.trans_params = "10086";
-    tls_config.trans_params_len = 5;
+    tls_config.no_crypto_flag = 0;
+    tls_config.trans_params = "test";
+    tls_config.trans_params_len = 4;
+
+    /* server callbacks with a message callback, as the connection has */
+    xqc_tls_callbacks_t msg_test_cbs = tls_test_cbs;
+    msg_test_cbs.msg_cb = xqc_tt_msg_cb;
 
     log = xqc_log_init(0, 0, 0, 0, 0, NULL, &log_cb, NULL);
     CU_ASSERT_FATAL(log != NULL);
 
-    local_ctx_cli = xqc_tls_ctx_create(XQC_TLS_TYPE_CLIENT,
-        &engine_ssl_config_cli, &msg_test_cbs, log);
-    local_ctx_svr = xqc_tls_ctx_create(XQC_TLS_TYPE_SERVER,
-        &engine_ssl_config_svr, &msg_test_cbs, log);
-    CU_ASSERT_FATAL(local_ctx_cli != NULL);
-    CU_ASSERT_FATAL(local_ctx_svr != NULL);
+    ctx_cli = xqc_tls_ctx_create(XQC_TLS_TYPE_CLIENT, &engine_ssl_config_cli,
+                                 &tls_test_cbs, log);
+    /* server contexts without and with a message callback */
+    ctx_svr = xqc_tls_ctx_create(XQC_TLS_TYPE_SERVER, &engine_ssl_config_svr,
+                                 &tls_test_cbs, log);
+    msg_ctx_svr = xqc_tls_ctx_create(
+        XQC_TLS_TYPE_SERVER, &engine_ssl_config_svr, &msg_test_cbs, log);
+    CU_ASSERT_FATAL(ctx_cli != NULL);
+    CU_ASSERT_FATAL(ctx_svr != NULL);
+    CU_ASSERT_FATAL(msg_ctx_svr != NULL);
+    ret = xqc_tls_ctx_register_alpn(ctx_svr, TEST_ALPN_1,
+                                    sizeof(TEST_ALPN_1) - 1);
+    CU_ASSERT(ret == XQC_OK);
+    ret = xqc_tls_ctx_register_alpn(msg_ctx_svr, TEST_ALPN_1,
+                                    sizeof(TEST_ALPN_1) - 1);
+    CU_ASSERT(ret == XQC_OK);
+    xqc_tls_ctx_t *ctxs[] = {ctx_svr, msg_ctx_svr};
 
+    /* client generates the ClientHello */
     ttbuf_cli = xqc_create_tls_test_buffer();
-    ttbuf_svr = xqc_create_tls_test_buffer();
-    CU_ASSERT_FATAL(ttbuf_cli != NULL);
-    CU_ASSERT_FATAL(ttbuf_svr != NULL);
+    tls_cli = xqc_tls_create(ctx_cli, &tls_config, log, ttbuf_cli);
 
-    tls_cli = xqc_tls_create(local_ctx_cli, &tls_config, log, ttbuf_cli);
-    tls_svr = xqc_tls_create(local_ctx_svr, &tls_config, log, ttbuf_svr);
-    CU_ASSERT_FATAL(tls_cli != NULL);
-    CU_ASSERT_FATAL(tls_svr != NULL);
+    ret = xqc_tls_init(tls_cli, XQC_VERSION_V1, &odcid);
+    CU_ASSERT(ret == XQC_OK);
+    data_len = xqc_crypto_data_list_get_buf(
+        &ttbuf_cli->initial_crypto_data_list, ch);
+    CU_ASSERT(data_len > sid_len_offset);
+    CU_ASSERT_EQUAL(ch[0], SSL3_MT_CLIENT_HELLO);
+    CU_ASSERT_EQUAL(ch[sid_len_offset], 0);
 
-    /* happy path: an empty legacy_session_id is accepted and forwarded */
-    ch_len = xqc_test_build_client_hello(ch, 0);
-    xqc_ssl_msg_cb(0, 0, SSL3_RT_HANDSHAKE, ch, ch_len,
-                   xqc_tls_get_ssl(tls_svr), NULL);
-    CU_ASSERT_EQUAL(ttbuf_svr->transport_error_code, 0);
-    CU_ASSERT_EQUAL(ttbuf_svr->error_code, 0);
-    CU_ASSERT_EQUAL(ttbuf_svr->msg_cb_called, 1);
+    /* patch legacy_session_id: length byte, value and message length */
+    memcpy(ch_patched, ch, data_len);
+    ch_patched[sid_len_offset] = 32;
+    memcpy(ch_patched + sid_len_offset + 1 + 32, ch + sid_len_offset + 1,
+           data_len - sid_len_offset - 1);
+    memset(ch_patched + sid_len_offset + 1, 0xA5, 32);
+    data_len += 32;
+    ch_patched[1] = (uint8_t)((data_len - 4) >> 16);
+    ch_patched[2] = (uint8_t)((data_len - 4) >> 8);
+    ch_patched[3] = (uint8_t)(data_len - 4);
 
-    /* abnormal path: a non-empty legacy_session_id is a protocol violation */
-    ttbuf_svr->msg_cb_called = 0;
-    ch_len = xqc_test_build_client_hello(ch, 32);
-    xqc_ssl_msg_cb(0, 0, SSL3_RT_HANDSHAKE, ch, ch_len,
-                   xqc_tls_get_ssl(tls_svr), NULL);
-    CU_ASSERT_EQUAL(ttbuf_svr->transport_error_code, TRA_PROTOCOL_VIOLATION);
-    CU_ASSERT_EQUAL(ttbuf_svr->msg_cb_called, 0);
+    /* a message whose declared body ends before the length byte */
+    memcpy(ch_short, ch_patched, sizeof(ch_short));
+    ch_short[1] = 0;
+    ch_short[2] = 0;
+    ch_short[3] = (uint8_t)(sizeof(ch_short) - 4);
 
-    /* boundary: a message truncated before the length byte is left to TLS */
-    ttbuf_svr->transport_error_code = 0;
-    ttbuf_svr->msg_cb_called = 0;
-    xqc_ssl_msg_cb(0, 0, SSL3_RT_HANDSHAKE, ch, 38,
-                   xqc_tls_get_ssl(tls_svr), NULL);
-    CU_ASSERT_EQUAL(ttbuf_svr->transport_error_code, 0);
-    CU_ASSERT_EQUAL(ttbuf_svr->msg_cb_called, 1);
+    for (size_t i = 0; i < sizeof(ctxs) / sizeof(ctxs[0]); i++) {
+
+        /* happy path: the original ClientHello is accepted */
+        ttbuf = xqc_create_tls_test_buffer();
+        tls_svr = xqc_test_server_process_client_hello(
+            ctxs[i], &tls_config, ttbuf, log, ch, data_len - 32, &ret);
+        CU_ASSERT(ret == XQC_OK);
+        CU_ASSERT_EQUAL(ttbuf->transport_error_code, 0);
+        CU_ASSERT_EQUAL(ttbuf->error_code, 0);
+        /* ServerHello */
+        CU_ASSERT(!xqc_list_empty(&ttbuf->initial_crypto_data_list));
+        CU_ASSERT(!xqc_list_empty(&ttbuf->hsk_crypto_data_list));
+        xqc_tls_destroy(tls_svr);
+        xqc_destroy_tls_test_buffer(ttbuf);
+
+        /* abnormal path: the handshake is aborted before keys are installed */
+        ttbuf = xqc_create_tls_test_buffer();
+        tls_svr = xqc_test_server_process_client_hello(
+            ctxs[i], &tls_config, ttbuf, log, ch_patched, data_len, &ret);
+        CU_ASSERT_EQUAL(ret, -XQC_TLS_DO_HANDSHAKE_ERROR);
+        CU_ASSERT_EQUAL(ttbuf->transport_error_code, TRA_PROTOCOL_VIOLATION);
+        CU_ASSERT_EQUAL(ttbuf->error_code, 0);
+        CU_ASSERT(xqc_list_empty(&ttbuf->initial_crypto_data_list));
+        CU_ASSERT(xqc_list_empty(&ttbuf->hsk_crypto_data_list));
+        CU_ASSERT(!xqc_tls_is_key_ready(tls_svr, XQC_ENC_LEV_HSK,
+                                        XQC_KEY_TYPE_TX_WRITE));
+        CU_ASSERT(ttbuf->handshake_completed == XQC_FALSE);
+        xqc_tls_destroy(tls_svr);
+        xqc_destroy_tls_test_buffer(ttbuf);
+
+        /* boundary: a message ending before the length byte is left to TLS */
+        ttbuf = xqc_create_tls_test_buffer();
+        tls_svr = xqc_test_server_process_client_hello(
+            ctxs[i], &tls_config, ttbuf, log, ch_short, sizeof(ch_short), &ret);
+        CU_ASSERT(ret != XQC_OK);
+        CU_ASSERT_EQUAL(ttbuf->transport_error_code, 0);
+        xqc_tls_destroy(tls_svr);
+        xqc_destroy_tls_test_buffer(ttbuf);
+    }
 
     /* role guard: the check applies to servers only */
-    ch_len = xqc_test_build_client_hello(ch, 32);
-    xqc_ssl_msg_cb(0, 0, SSL3_RT_HANDSHAKE, ch, ch_len,
-                   xqc_tls_get_ssl(tls_cli), NULL);
+    ret = xqc_tls_process_crypto_data(tls_cli, XQC_ENC_LEV_INIT, ch_patched,
+                                      data_len);
+    CU_ASSERT(ret != XQC_OK);
     CU_ASSERT_EQUAL(ttbuf_cli->transport_error_code, 0);
-    CU_ASSERT_EQUAL(ttbuf_cli->msg_cb_called, 1);
 
-    xqc_tls_destroy(tls_cli);
-    xqc_tls_destroy(tls_svr);
     xqc_destroy_tls_test_buffer(ttbuf_cli);
-    xqc_destroy_tls_test_buffer(ttbuf_svr);
-    xqc_tls_ctx_destroy(local_ctx_cli);
-    xqc_tls_ctx_destroy(local_ctx_svr);
+    xqc_tls_destroy(tls_cli);
+    xqc_tls_ctx_destroy(msg_ctx_svr);
+    xqc_tls_ctx_destroy(ctx_svr);
+    xqc_tls_ctx_destroy(ctx_cli);
     xqc_free(log);
+    free(ch);
+    free(ch_patched);
 }

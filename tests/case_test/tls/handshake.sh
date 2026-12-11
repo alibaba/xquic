@@ -738,8 +738,9 @@ case_tls_reset_0rtt_enabled()
 }
 
 ## RFC 9001 Section 8.4: a ClientHello with a non-empty legacy_session_id
-## is a PROTOCOL_VIOLATION. The probe sends a raw Initial built from the
-## public initial salt, so no compliant client stack is involved.
+## is a PROTOCOL_VIOLATION, reported in an Initial packet. The probe sends
+## a raw Initial built from the public initial salt, so no compliant client
+## stack is involved.
 case_tls_handshake_legacy_session_id_rejected()
 {
     case_test_stop_server
@@ -750,7 +751,7 @@ case_tls_handshake_legacy_session_id_rejected()
     echo -e "legacy_session_id rejected ...\c"
     python3 "${ROOT_DIR}/tests/case_test/tls/legacy_session_id_probe.py" \
         --port "${CASE_TEST_PORT:-8443}" > sid_probe.log 2>&1
-    probe=`grep -a "\[legacy-session-id-test\]|case:900|close_error:0xa|" sid_probe.log`
+    probe=`grep -a "\[legacy-session-id-test\]|case:900|close_error:0xa|cc_pkt:initial|" sid_probe.log`
     svrlog=`grep -a "non-empty legacy_session_id in ClientHello" slog`
     if [ -n "$probe" ] && [ -n "$svrlog" ]; then
         echo ">>>>>>>> pass:1"

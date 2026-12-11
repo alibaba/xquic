@@ -220,7 +220,8 @@ xqc_hq_request_send_rsp(xqc_hq_request_t *hqr, const uint8_t *res_buf, size_t re
     uint8_t fin)
 {
     ssize_t ret = xqc_stream_send(hqr->stream, (unsigned char *)res_buf, res_buf_len, fin);
-    if (ret == -XQC_EAGAIN) {
+    /* 0 also reports a FIN sent without data: keep EAGAIN for one that waits */
+    if (ret == -XQC_EAGAIN && res_buf_len > 0) {
         ret = 0;
     }
 

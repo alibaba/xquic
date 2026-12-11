@@ -1077,6 +1077,8 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_path_challenge_truncated_tail_budget_full",
                         xqc_test_path_challenge_truncated_tail_budget_full)
+        || !CU_add_test(pSuite, "xqc_test_unknown_frame_type",
+                        xqc_test_unknown_frame_type)
         || !CU_add_test(pSuite, "xqc_test_multipath_frames_require_negotiation",
                         xqc_test_multipath_frames_require_negotiation)
         || !CU_add_test(pSuite,

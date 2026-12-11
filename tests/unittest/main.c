@@ -459,6 +459,14 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_rebinding_mtu_probe_response_mismatch",
                         xqc_test_rebinding_mtu_probe_response_mismatch)
+        || !CU_add_test(pSuite, "xqc_test_rebinding_resend_before_deadline",
+                        xqc_test_rebinding_resend_before_deadline)
+        || !CU_add_test(pSuite,
+                        "xqc_test_rebinding_previous_challenge_validates",
+                        xqc_test_rebinding_previous_challenge_validates)
+        || !CU_add_test(pSuite,
+                        "xqc_test_rebinding_unsent_challenge_not_echoed",
+                        xqc_test_rebinding_unsent_challenge_not_echoed)
         || !CU_add_test(pSuite, "xqc_test_conn_create", xqc_test_conn_create)
         || !CU_add_test(pSuite, "xqc_test_conn_client_peer_addr",
                         xqc_test_conn_client_peer_addr)

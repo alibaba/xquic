@@ -5,7 +5,7 @@ require "fileutils"
 require "open3"
 require "yaml"
 
-root = ARGV.shift || abort("usage: architecture_check.rb <repo-root> [--ownership|--runner-syntax|--parallel-selftest|--run-dir-selftest|--case-filter-run-dir-selftest|--case-filter-missing-selftest|--case-filter-id-selftest|--event-dedupe-selftest|--coverage-mismatch-selftest|--build-gate-selftest|--parallel-budget-selftest|--parallel-failure-selftest|--case-timeout-selftest|--background-fd-selftest|--wait-for-log-selftest|--binary-log-selftest|--all]")
+root = ARGV.shift || abort("usage: architecture_check.rb <repo-root> [--ownership|--runner-syntax|--runner-locals-selftest|--parallel-selftest|--run-dir-selftest|--case-filter-run-dir-selftest|--case-filter-missing-selftest|--case-filter-id-selftest|--event-dedupe-selftest|--coverage-mismatch-selftest|--build-gate-selftest|--parallel-budget-selftest|--parallel-failure-selftest|--case-timeout-selftest|--background-fd-selftest|--wait-for-log-selftest|--binary-log-selftest|--all]")
 modes = ARGV.empty? ? ["--all"] : ARGV
 
 def run!(env, *cmd)
@@ -72,9 +72,305 @@ def ownership(root)
   puts "repeated_total=#{values.fetch("repeated_total")}"
 end
 
+# Bash scoping is dynamic. case_test_run runs each case function, directly or
+# through case_test_run_self_reporting_case, so a case function, or a helper
+# that it calls, that assigns a local variable of these two functions without
+# declaring it local changes the runner's variable: a case that set
+# `selected`, the case filter, made the runner skip every later case of its
+# group and still exit 0.
+RUNNER_FUNCTIONS = %w[case_test_run case_test_run_self_reporting_case].freeze
+SHELL_NAME = /[A-Za-z_][A-Za-z0-9_]*/
+STATEMENT_START = /(?:\A|[;&|(){}!`]|\b(?:then|do|else|elif|if|while|until))\s*/
+
+# Reads shell code line by line, replaces its quoted text by underscores and
+# drops its comments and here-documents, so that only shell code is matched.
+# A quoted string may span lines; an escape or a ${...} expansion ends with
+# its line.
+class ShellCodeScanner
+  # a here-document operator, not a here-string nor a shift
+  HEREDOC = /(?<!<)<<(?!<)-?\s*\\?['"]?(#{SHELL_NAME})/
+  ARITHMETIC_EXPRESSION = /\(\(.*?\)\)/
+
+  def initialize
+    @quote = nil
+    @heredoc = nil
+  end
+
+  def lines(text)
+    text.each_line.map { |line| scan_line(line) }
+  end
+
+  private
+
+  def scan_line(line)
+    return heredoc_line(line) if @heredoc
+
+    raw = line.chomp
+    code = code_of(raw)
+    @heredoc = heredoc_delimiter(raw, code)
+    code
+  end
+
+  # The code keeps each character of the line in place, with its quoted text
+  # replaced: read a quoted delimiter, such as 'EOF', from the line itself.
+  def heredoc_delimiter(raw, code)
+    outside_arithmetic = code.gsub(ARITHMETIC_EXPRESSION) { |expression| " " * expression.length }
+    operator = HEREDOC.match(outside_arithmetic)
+    raw[operator.begin(1), operator[1].length] if operator
+  end
+
+  def heredoc_line(line)
+    @heredoc = nil if line.strip == @heredoc
+    ""
+  end
+
+  def code_of(line)
+    @code = +""
+    @escaped = false
+    @expansion = nil
+    line.each_char.with_index do |char, index|
+      break unless scan_char(char, line[index + 1])
+    end
+    @code
+  end
+
+  # Appends char to the code; false at a comment, which ends the line.
+  def scan_char(char, following)
+    if @escaped
+      escaped_char(char)
+    elsif @expansion
+      expansion_char(char)
+    elsif char == "\\" && @quote != "'"
+      escape(char)
+    elsif @quote
+      quoted_char(char, following)
+    else
+      return unquoted_char(char)
+    end
+    true
+  end
+
+  def escape(char)
+    @code << (@quote ? "_" : char)
+    @escaped = true
+  end
+
+  def escaped_char(char)
+    @code << (@quote ? "_" : char)
+    @escaped = false
+  end
+
+  # a ${...} expansion in double quotes may assign: ${name:=value}
+  def expansion_char(char)
+    @code << char
+    @expansion += 1 if char == "{"
+    @expansion -= 1 if char == "}"
+    @expansion = nil if @expansion.zero?
+  end
+
+  def quoted_char(char, following)
+    if @quote == "\"" && char == "$" && following == "{"
+      @code << char
+      @expansion = 0
+    elsif char == @quote
+      @code << char
+      @quote = nil
+    else
+      @code << "_"
+    end
+  end
+
+  def unquoted_char(char)
+    if %w[' "].include?(char)
+      @quote = char
+    elsif comment?(char)
+      return false
+    end
+    @code << char
+    true
+  end
+
+  def comment?(char)
+    char == "#" && (@code.empty? || @code[-1].match?(/[\s;&|(]/))
+  end
+end
+
+# The script with its quoted text replaced by underscores and its comments
+# and here-documents removed, line for line, so that only shell code is
+# matched.
+def shell_code_lines(text)
+  ShellCodeScanner.new.lines(text)
+end
+
+DECLARATION = /#{STATEMENT_START}(local|declare|typeset|export|readonly|unset)((?:\s+-[A-Za-z]+)*)\s+([^;&|)]*)/
+DECLARATION_COMMANDS = %w[local declare typeset export readonly].freeze
+ASSIGNMENT = /#{STATEMENT_START}(#{SHELL_NAME})(?:\[[^\]]*\])?\+?=/
+LOOP_VARIABLE = /\bfor\s+(#{SHELL_NAME})\b/
+OPTION_VARIABLE = /\b(?:printf\s+-v|getopts\s+\S+)\s+(#{SHELL_NAME})\b/
+READ_COMMAND = /#{STATEMENT_START}(read|mapfile|readarray)\b((?:\s+[^\s;&|<>)]+)*)/
+# the options of each command that take the next word as their value; the
+# value of read -a is the array that it assigns
+READ_VALUE_OPTIONS = {
+  "read" => /\A-[^a]*[dinNptu]\z/,
+  "mapfile" => /\A-\w*[dnOsuCc]\z/,
+  "readarray" => /\A-\w*[dnOsuCc]\z/
+}.freeze
+ARITHMETIC = /\(\((.*?)\)\)|\blet\s+([^;&|]*)/
+ARITHMETIC_ASSIGNMENT = /
+  (#{SHELL_NAME})\s*(?:[-+*\/%&|^]|<<|>>)?=(?!=) |
+  (?:\+\+|--)\s*(#{SHELL_NAME}) |
+  (#{SHELL_NAME})\s*(?:\+\+|--)
+/x
+DEFAULT_ASSIGNMENT = /\$\{(#{SHELL_NAME}):?=/
+
+# The names that one line of shell code assigns, with whether a local,
+# declare or typeset statement declares them local.
+def shell_assigned_names(code)
+  assigned = [
+    code.scan(ASSIGNMENT).flatten - DECLARATION_COMMANDS,
+    code.scan(LOOP_VARIABLE).flatten,
+    code.scan(OPTION_VARIABLE).flatten,
+    read_names(code),
+    arithmetic_names(code),
+    code.scan(DEFAULT_ASSIGNMENT).flatten
+  ]
+  declared_names(code) + assigned.flatten.map { |name| [name, false] }
+end
+
+def declared_names(code)
+  code.scan(DECLARATION).flat_map do |command, flags, words|
+    # declare -f, -F and -p name functions or print variables
+    next [] if flags.match?(/[fFp]/)
+
+    local = %w[local declare typeset].include?(command) && !flags.include?("g")
+    words.split.filter_map do |word|
+      name = word[/\A(#{SHELL_NAME})(?:\[|\+?=|\z)/, 1]
+      [name, local] if name
+    end
+  end
+end
+
+def read_names(code)
+  code.scan(READ_COMMAND).flat_map do |command, words|
+    read_operands(READ_VALUE_OPTIONS.fetch(command), words.split)
+  end
+end
+
+def read_operands(value_option, words)
+  names = []
+  skip = false
+  words.each do |word|
+    if skip
+      skip = false
+    elsif word.match?(value_option)
+      skip = true
+    elsif word.match?(/\A#{SHELL_NAME}\z/)
+      names << word
+    end
+  end
+  names
+end
+
+def arithmetic_names(code)
+  code.scan(ARITHMETIC).flat_map do |arith, let|
+    (arith || let).scan(ARITHMETIC_ASSIGNMENT).flat_map(&:compact)
+  end
+end
+
+def runner_locals(root)
+  source = File.read(File.join(root, "tests/case_test/lib/common.sh"))
+  RUNNER_FUNCTIONS.flat_map do |function|
+    body = source[/^#{Regexp.escape(function)}\(\)\n\{.*?^\}/m]
+    raise "missing runner function #{function}" unless body
+
+    shell_code_lines(body).flat_map do |code|
+      shell_assigned_names(code).select { |_name, local| local }.map(&:first)
+    end
+  end.uniq
+end
+
+# Walks the functions of a script line by line, and records the line,
+# function and name of each assignment to one of the runner's local
+# variables that the function did not declare local before.
+class RunnerLocalAssignments
+  FUNCTION = /\A\s*(?:function\s+)?(#{SHELL_NAME})\s*\(\s*\)/
+
+  def initialize(runner_names, skip)
+    @runner_names = runner_names
+    @skip = skip
+    @violations = []
+    @function = nil
+    @depth = 0
+    @locals = []
+    @continued = false
+  end
+
+  def scan(lines)
+    lines.each_with_index { |code, index| visit(code, index + 1) }
+    @violations
+  end
+
+  private
+
+  def visit(code, line)
+    enter_function(code)
+    statement = @continued ? code.sub(/\A\s*\S*/, "") : code
+    @continued = code.end_with?("\\")
+    check(statement, line) if checked?(code)
+    @depth += code.count("{") - code.count("}")
+    @function = nil if @function && @depth.zero? && code.include?("}")
+  end
+
+  def enter_function(code)
+    return unless @depth.zero? && code =~ FUNCTION
+
+    @function = Regexp.last_match(1)
+    @locals = []
+  end
+
+  def checked?(code)
+    in_body = @depth.positive? || code.include?("{")
+    @function && in_body && !@skip.include?(@function)
+  end
+
+  def check(statement, line)
+    shell_assigned_names(statement).each do |name, local|
+      if local
+        @locals << name
+      elsif @runner_names.include?(name) && !@locals.include?(name)
+        @violations << [line, @function, name]
+      end
+    end
+  end
+end
+
+# The line, function and name of each assignment of a script's functions to
+# one of the runner's local variables that the function did not declare
+# local before.
+def runner_local_assignments(path, runner_names, skip = [])
+  RunnerLocalAssignments.new(runner_names, skip)
+                        .scan(shell_code_lines(File.read(path)))
+end
+
+def runner_local_messages(path, display_path, runner_names, skip = [])
+  runner_local_assignments(path, runner_names, skip).map do |line, function, name|
+    "#{display_path}:#{line}:#{function}() assigns #{name}, a local variable " \
+      "of the case runner, without declaring it local"
+  end
+end
+
 def runner_syntax(root)
   manifest = YAML.load_file(File.join(root, "tests/case_test/manifest.yml"))
   owners = Hash.new { |hash, key| hash[key] = [] }
+  runner_names = runner_locals(root)
+  helper_violations = runner_local_messages(
+    File.join(root, "tests/case_test/lib/common.sh"), "tests/case_test/lib/common.sh",
+    runner_names, RUNNER_FUNCTIONS
+  )
+  unless helper_violations.empty?
+    raise "case helpers change the runner's variables:\n#{helper_violations.join("\n")}"
+  end
+
   forbidden_helper_defs = [
     /^\s*(?:function\s+)?(?:clear_log|grep_err_log|case_print_result)\s*\(\s*\)/,
     /^\s*(?:BUILD_DIR|CASE_TEST_WORK_DIR|CASE_TEST_PORT_ARG|CLIENT_BIN|SERVER_BIN)=/,
@@ -121,6 +417,9 @@ def runner_syntax(root)
       end
     end
 
+    violations.concat(runner_local_messages(runner, group.fetch("runner"),
+                                            runner_names))
+
     unless violations.empty?
       raise "runner violates native runner structure:\n#{violations.join("\n")}"
     end
@@ -141,6 +440,104 @@ def runner_syntax(root)
 
   puts "runner_syntax=pass"
   puts "registered_cases=#{owners.length}"
+end
+
+def runner_locals_selftest(root)
+  work_dir = File.join(root, "build/case_test_arch_check_runner_locals")
+  FileUtils.rm_rf(work_dir)
+  FileUtils.mkdir_p(work_dir)
+
+  runner_names = runner_locals(root)
+  %w[selected status name id].each do |name|
+    raise "runner local #{name} was not found: #{runner_names.inspect}" unless runner_names.include?(name)
+  end
+
+  script_path = File.join(work_dir, "runner_locals.sh")
+  File.write(script_path, <<~'SH')
+    sets_filter()
+    {
+        selected=`grep -a "version selected" slog`
+    }
+
+    declares_first()
+    {
+        local status=0
+        local id="$1" name="$2"
+        run_client || status=1
+        name="${name}-retry"
+        [[ "${status}" -eq 0 ]]
+    }
+
+    declares_late()
+    {
+        status=1
+        local status
+    }
+
+    quotes_and_comments()
+    {
+        # status=1 in a comment
+        grep -q 'status=403' stdlog
+        echo "selected=none" \
+            mode=not-a-statement
+    }
+
+    loops_and_reads()
+    {
+        for name in a b; do :; done
+        while read -r id rest; do :; done < ids
+        printf -v mode '%s' x
+        ((index++))
+        : "${run_func:=missing}"
+        export matched=1
+    }
+
+    quoted_heredoc()
+    {
+        openssl req -config /dev/stdin <<'EOF'
+    status=1 in a here-document
+    EOF
+        (( id = 1 << bits ))
+        status=1
+    }
+
+    here_string()
+    {
+        read -r name <<< "$1"
+        mode=1
+    }
+
+    arrays()
+    {
+        mapfile -t matched < list
+        readarray -C callback -c 1 index < list
+        read -r -t 5 -a id
+    }
+
+    continued()
+    {
+        run_client -x 1 \
+            > stdlog 2>&1 || status=1
+    }
+  SH
+
+  expected = [
+    "sets_filter:selected", "declares_late:status", "loops_and_reads:name",
+    "loops_and_reads:id", "loops_and_reads:mode", "loops_and_reads:index",
+    "loops_and_reads:run_func", "loops_and_reads:matched",
+    "quoted_heredoc:id", "quoted_heredoc:status", "here_string:name",
+    "here_string:mode", "arrays:matched", "arrays:index", "arrays:id",
+    "continued:status"
+  ]
+  actual = runner_local_assignments(script_path, runner_names).map do |_line, function, name|
+    "#{function}:#{name}"
+  end
+  unless actual.sort == expected.sort
+    raise "runner local assignments: expected #{expected.sort.inspect}, got #{actual.sort.inspect}"
+  end
+
+  puts "runner_locals_selftest=pass"
+  puts "runner_locals=#{runner_names.join(",")}"
 end
 
 def write_selftest_runner(path, root, group_id, trace_path = nil, result: "pass")
@@ -1106,6 +1503,10 @@ end
 
 if modes.include?("--all") || modes.include?("--runner-syntax")
   runner_syntax(root)
+end
+
+if modes.include?("--all") || modes.include?("--runner-locals-selftest")
+  runner_locals_selftest(root)
 end
 
 if modes.include?("--all") || modes.include?("--parallel-selftest")

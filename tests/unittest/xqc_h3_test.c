@@ -2110,14 +2110,13 @@ xqc_test_h3_stream_send_buf_error_log(void)
     xqc_engine_destroy(engine);
 }
 
-
 /* every field of the Priority value the writer produces */
 void
 xqc_test_h3_priority_write(void)
 {
     xqc_h3_priority_t prio;
-    uint8_t buf[32];
-    ssize_t len;
+    uint8_t           buf[32];
+    ssize_t           len;
 
     xqc_h3_priority_init(&prio);
     prio.urgency = 1;
@@ -2138,14 +2137,13 @@ xqc_test_h3_priority_write(void)
     CU_ASSERT(memcmp(buf, "u=3, s=0, r=0, f=00000000", 25) == 0);
 }
 
-
 /* a buffer too small for the value: an error, nothing written or kept */
 void
 xqc_test_h3_priority_write_too_small(void)
 {
     xqc_h3_priority_t prio;
-    uint8_t buf[30];
-    size_t i;
+    uint8_t           buf[30];
+    size_t            i;
 
     memset(buf, 'x', sizeof(buf));
     xqc_h3_priority_init(&prio);
@@ -2165,7 +2163,6 @@ xqc_test_h3_priority_write_too_small(void)
         CU_ASSERT_EQUAL(buf[i], 'x');
     }
 }
-
 
 /*
  * Fill the stack below the caller with non-zero bytes, so that a formatter

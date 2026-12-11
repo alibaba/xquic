@@ -1429,8 +1429,7 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite, "xqc_test_dgram_mss_zero_notified_once",
                         xqc_test_dgram_mss_zero_notified_once)
         || !CU_add_test(pSuite, "xqc_test_h3_ext_frame", xqc_test_h3_ext_frame)
-        || !CU_add_test(pSuite,
-                        "xqc_test_h3_ext_bytestream_read_frees_message",
+        || !CU_add_test(pSuite, "xqc_test_h3_ext_bytestream_read_frees_message",
                         xqc_test_h3_ext_bytestream_read_frees_message)
 #ifdef XQC_ENABLE_FEC
         || !CU_add_test(pSuite, "xqc_test_galois_calculation",

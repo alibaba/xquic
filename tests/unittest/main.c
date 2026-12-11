@@ -1534,6 +1534,14 @@ main(int argc, char *argv[])
         || !CU_add_test(
             pSuite, "xqc_test_send_ctl_small_clock_defers_before_loss_delay",
             xqc_test_send_ctl_small_clock_defers_before_loss_delay)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_rtt_sample_in_order",
+                        xqc_test_send_ctl_rtt_sample_in_order)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_rtt_sample_reordered_ack",
+                        xqc_test_send_ctl_rtt_sample_reordered_ack)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_rtt_sample_after_copy_acked",
+                        xqc_test_send_ctl_rtt_sample_after_copy_acked)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_rtt_no_sample_old_largest",
+                        xqc_test_send_ctl_rtt_no_sample_old_largest)
         /* RFC 9000 §6.2 Version Negotiation abort suite */
         || !CU_add_test(pSuite, "xqc_test_vn_abort_on_unsupported_version",
                         xqc_test_vn_abort_on_unsupported_version)

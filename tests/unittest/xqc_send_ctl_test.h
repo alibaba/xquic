@@ -110,4 +110,13 @@ void xqc_test_pto_backoff_capped_after_30_ptos(void);
 void xqc_test_send_ctl_small_clock_marks_at_loss_delay(void);
 void xqc_test_send_ctl_small_clock_defers_before_loss_delay(void);
 
+/*
+ * RFC 9002 Section 5.1: RTT samples come from an ACK frame whose Largest
+ * Acknowledged is newly acknowledged, also when the frame was reordered.
+ */
+void xqc_test_send_ctl_rtt_sample_in_order(void);
+void xqc_test_send_ctl_rtt_sample_reordered_ack(void);
+void xqc_test_send_ctl_rtt_sample_after_copy_acked(void);
+void xqc_test_send_ctl_rtt_no_sample_old_largest(void);
+
 #endif

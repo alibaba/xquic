@@ -22,6 +22,7 @@
 #include "xqc_pq_test.h"
 #include "xqc_conn_test.h"
 #include "xqc_engine_test.h"
+#include "xqc_engine_keys_test.h"
 #include "xqc_common_test.h"
 #include "xqc_vint_test.h"
 #ifdef XQC_ENABLE_MOQ
@@ -419,6 +420,14 @@ main(int argc, char *argv[])
                         xqc_test_engine_create)
         || !CU_add_test(pSuite, "xqc_test_engine_unregister_alpn",
                         xqc_test_engine_unregister_alpn)
+        || !CU_add_test(pSuite, "xqc_test_engine_keys_random_reset_key",
+                        xqc_test_engine_keys_random_reset_key)
+        || !CU_add_test(pSuite, "xqc_test_engine_keys_configured_reset_key",
+                        xqc_test_engine_keys_configured_reset_key)
+        || !CU_add_test(pSuite, "xqc_test_engine_keys_random_token_key",
+                        xqc_test_engine_keys_random_token_key)
+        || !CU_add_test(pSuite, "xqc_test_engine_keys_public_token_key_refused",
+                        xqc_test_engine_keys_public_token_key_refused)
         || !CU_add_test(pSuite, "xqc_test_engine_drop_small_initial",
                         xqc_test_engine_drop_small_initial)
         || !CU_add_test(pSuite, "xqc_test_engine_drop_small_unknown_0rtt",

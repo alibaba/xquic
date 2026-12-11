@@ -717,7 +717,11 @@ xqc_try_process_fec_decode(xqc_connection_t *conn, xqc_int_t block_id)
                 goto after_decoder;
 
             } else if (recv_rpr_num > 0) {
+                /* recv_rpr_num counted the symbols that this lookup returns */
                 xqc_fec_rpr_syb_t *rpr_syb = xqc_get_rpr_syb(conn->fec_ctl, block_id);
+                if (rpr_syb == NULL) {
+                    return;
+                }
                 rpr_time = rpr_syb->recv_time;
                 ret = xqc_fec_bc_decoder(conn, block_id, max_src_symbol_num - recv_src_num, rpr_time);
                 if (ret != XQC_OK) {
@@ -1113,7 +1117,8 @@ xqc_gen_ack_frame(xqc_connection_t *conn, xqc_packet_out_t *packet_out, xqc_usec
     const unsigned char *begin = dst_buf;
     const unsigned char *end = dst_buf + dst_buf_len;
     unsigned char *p_range_count;
-    unsigned range_count = 0, first_ack_range, gap, acks, gap_bits, acks_bits, need;
+    unsigned range_count = 0, gap_bits, acks_bits, need;
+    uint64_t first_ack_range, gap, acks;
 
     xqc_list_head_t *pos, *next;
     xqc_pktno_range_node_t *range_node;
@@ -1134,7 +1139,7 @@ xqc_gen_ack_frame(xqc_connection_t *conn, xqc_packet_out_t *packet_out, xqc_usec
     first_ack_range = largest_recv - first_range->pktno_range.low;
     prev_low = first_range->pktno_range.low;
 
-    xqc_log(conn->log, XQC_LOG_DEBUG, "|largest_recv:%ui|ack_delay:%ui|first_ack_range:%ud|largest_pkt_recv_time:%ui|",
+    xqc_log(conn->log, XQC_LOG_DEBUG, "|largest_recv:%ui|ack_delay:%ui|first_ack_range:%ui|largest_pkt_recv_time:%ui|",
             largest_recv, ack_delay, first_ack_range, largest_pkt_recv_time);
 
     ack_delay = ack_delay >> ack_delay_exponent;
@@ -2271,14 +2276,14 @@ xqc_parse_new_conn_id_frame(xqc_packet_in_t *packet_in, xqc_cid_t *new_cid, uint
     }
 
     /* Connection ID (8..160) */
-    if (p + new_cid->cid_len > end) {
+    if (end - p < new_cid->cid_len) {
         return -XQC_EPROTO;
     }
     xqc_memcpy(new_cid->cid_buf, p, new_cid->cid_len);
     p += new_cid->cid_len;
 
     /* Stateless Reset Token (128) */
-    if (p + XQC_STATELESS_RESET_TOKENLEN > end) {
+    if (end - p < XQC_STATELESS_RESET_TOKENLEN) {
         return -XQC_EPROTO;
     }
     xqc_memcpy(new_cid->sr_token, p, XQC_STATELESS_RESET_TOKENLEN);
@@ -2392,7 +2397,7 @@ xqc_parse_path_challenge_frame(xqc_packet_in_t *packet_in, unsigned char *data)
     const unsigned char *end = packet_in->last;
     const unsigned char first_byte = *p++;
 
-    if (p + XQC_PATH_CHALLENGE_DATA_LEN > end) {
+    if (end - p < XQC_PATH_CHALLENGE_DATA_LEN) {
         return -XQC_EVINTREAD;
     }
     xqc_memcpy(data, p, XQC_PATH_CHALLENGE_DATA_LEN);
@@ -2452,7 +2457,7 @@ xqc_parse_path_response_frame(xqc_packet_in_t *packet_in, unsigned char *data)
     const unsigned char *end = packet_in->last;
     const unsigned char first_byte = *p++;
 
-    if (p + XQC_PATH_CHALLENGE_DATA_LEN > end) {
+    if (end - p < XQC_PATH_CHALLENGE_DATA_LEN) {
         return -XQC_EVINTREAD;
     }
 
@@ -2507,7 +2512,8 @@ xqc_gen_ack_mp_frame(xqc_connection_t *conn, uint64_t path_id,
     const unsigned char *begin = dst_buf;
     const unsigned char *end = dst_buf + dst_buf_len;
     unsigned char *p_range_count;
-    unsigned range_count = 0, first_ack_range, gap, acks, gap_bits, acks_bits, need;
+    unsigned range_count = 0, gap_bits, acks_bits, need;
+    uint64_t first_ack_range, gap, acks;
 
     xqc_list_head_t *pos, *next;
     xqc_pktno_range_node_t *range_node;
@@ -2536,7 +2542,7 @@ xqc_gen_ack_mp_frame(xqc_connection_t *conn, uint64_t path_id,
     first_ack_range = largest_recv - first_range->pktno_range.low;
     prev_low = first_range->pktno_range.low;
 
-    xqc_log(conn->log, XQC_LOG_DEBUG, "|largest_recv:%ui|ack_delay:%ui|first_ack_range:%ud|largest_pkt_recv_time:%ui|",
+    xqc_log(conn->log, XQC_LOG_DEBUG, "|largest_recv:%ui|ack_delay:%ui|first_ack_range:%ui|largest_pkt_recv_time:%ui|",
             largest_recv, ack_delay, first_ack_range, largest_pkt_recv_time);
 
     ack_delay = ack_delay >> ack_delay_exponent;
@@ -3093,14 +3099,14 @@ xqc_parse_mp_new_conn_id_frame(xqc_packet_in_t *packet_in,
     }
 
     /* Connection ID (8..160) */
-    if (p + new_cid->cid_len > end) {
+    if (end - p < new_cid->cid_len) {
         return -XQC_EPROTO;
     }
     xqc_memcpy(new_cid->cid_buf, p, new_cid->cid_len);
     p += new_cid->cid_len;
 
     /* Stateless Reset Token (128) */
-    if (p + XQC_STATELESS_RESET_TOKENLEN > end) {
+    if (end - p < XQC_STATELESS_RESET_TOKENLEN) {
         return -XQC_EPROTO;
     }
     xqc_memcpy(new_cid->sr_token, p, XQC_STATELESS_RESET_TOKENLEN);
@@ -3282,7 +3288,8 @@ xqc_gen_ack_ext_frame(xqc_connection_t *conn, xqc_packet_out_t *packet_out, xqc_
     const unsigned char *begin = dst_buf;
     const unsigned char *end = dst_buf + dst_buf_len;
     unsigned char *p_range_count;
-    unsigned range_count = 0, first_ack_range, gap, acks, gap_bits, acks_bits, need;
+    unsigned range_count = 0, gap_bits, acks_bits, need;
+    uint64_t first_ack_range, gap, acks;
 
     xqc_list_head_t *pos, *next;
     xqc_pktno_range_node_t *range_node;
@@ -3303,7 +3310,7 @@ xqc_gen_ack_ext_frame(xqc_connection_t *conn, xqc_packet_out_t *packet_out, xqc_
     first_ack_range = largest_recv - first_range->pktno_range.low;
     prev_low = first_range->pktno_range.low;
 
-    xqc_log(conn->log, XQC_LOG_DEBUG, "|largest_recv:%ui|ack_delay:%ui|first_ack_range:%ud|largest_pkt_recv_time:%ui|",
+    xqc_log(conn->log, XQC_LOG_DEBUG, "|largest_recv:%ui|ack_delay:%ui|first_ack_range:%ui|largest_pkt_recv_time:%ui|",
             largest_recv, ack_delay, first_ack_range, largest_pkt_recv_time);
 
     ack_delay = ack_delay >> ack_delay_exponent;
@@ -3440,7 +3447,8 @@ xqc_write_packet_receive_timestamps_into_buf(xqc_connection_t *conn, unsigned ch
     /* currently, only using one byte to write timestamp range count, which means the max count is 1 << 6 - 1 = 63 */
     dst_buf += 1;
 
-    uint32_t cur_range_gap, cur_range_delta_count = 0;
+    uint64_t cur_range_gap;
+    uint32_t cur_range_delta_count = 0;
     uint64_t cur_timestamp_delta;
     uint32_t total_report_num = 0;
     uint8_t is_first_pkt_in_cur_range = 1, is_first_range = 1;
@@ -3468,18 +3476,28 @@ xqc_write_packet_receive_timestamps_into_buf(xqc_connection_t *conn, unsigned ch
                  * for first pkt in first range: 
                  *     gap = largest_ack - cur_pkt_num
                  *     time_delta = cur_pkt_recv_time - conn_create_time
+                 *
+                 * draft-smith-quic-receive-ts-01 Section 5.1: timestamp
+                 * deltas are microseconds shifted by the exponent.
                  */
                 cur_range_gap = po_largest_ack - cur_pkt_num;
-                cur_timestamp_delta = ((cur_pkt_recv_time - conn->conn_create_time) / 1000) >> timestamp_exponent;
+                cur_timestamp_delta
+                    = (cur_pkt_recv_time - conn->conn_create_time)
+                      >> timestamp_exponent;
                 is_first_range = 0;
             } else {
                 /* 
                  * for first pkt other ranges:
-                 *      gap = last_pkt_num - cur_pkt_num
+                 *      gap = last_pkt_num - 2 - cur_pkt_num, counted from the
+                 *          packet number two lower than the smallest of the
+                 *          previous range (draft-smith-quic-receive-ts-01
+                 *          Section 5.1); a new range starts below a missing
+                 *          packet number, so cur_pkt_num <= last_pkt_num - 2
                  *      time_delta = last_pkt_recv_time - cur_pkt_recv_time
                 */
-                cur_range_gap = last_pkt_num - cur_pkt_num;
-                cur_timestamp_delta = ((last_pkt_recv_time - cur_pkt_recv_time) / 1000) >> timestamp_exponent;
+                cur_range_gap = last_pkt_num - 2 - cur_pkt_num;
+                cur_timestamp_delta = (last_pkt_recv_time - cur_pkt_recv_time)
+                                      >> timestamp_exponent;
             }
             /*
              * 1. write cur_range:gap
@@ -3518,7 +3536,8 @@ xqc_write_packet_receive_timestamps_into_buf(xqc_connection_t *conn, unsigned ch
                 timestamp_range_count += 1;
                 continue;
             }
-            cur_timestamp_delta = ((last_pkt_recv_time - cur_pkt_recv_time) / 1000) >> timestamp_exponent;
+            cur_timestamp_delta = (last_pkt_recv_time - cur_pkt_recv_time)
+                                  >> timestamp_exponent;
             cur_timestamp_delta_bits = xqc_vint_get_2bit(cur_timestamp_delta);
             need_for_cur_pkt = xqc_vint_len(cur_timestamp_delta_bits);
             if (dst_buf + need_for_cur_pkt > end) {
@@ -3553,6 +3572,15 @@ xqc_parse_timestamps_in_ack_ext(xqc_packet_in_t *packet_in, xqc_connection_t *co
     uint64_t timestamp_delta_exponent = conn->local_settings.receive_timestamps_exponent;
     xqc_packet_number_t pkt_num_base = largest_acked;
     uint8_t is_first_range = 1, is_first_pkt_in_range = 1;
+    /*
+     * Receive timestamps are best effort (draft-smith-quic-receive-ts-01
+     * Section 7.1). When a range reaches below packet number 0, as the
+     * ranges of xquic versions that counted the Gap from the smallest packet
+     * number of the previous range can, the rest of the frame is read but
+     * the frame reports no timestamp.
+     */
+    uint8_t  below_zero = 0;
+    uint64_t delta_count = 0;
     int vlen;
 
     vlen = xqc_vint_read(p, end, &timestamp_range_count);
@@ -3598,38 +3626,73 @@ xqc_parse_timestamps_in_ack_ext(xqc_packet_in_t *packet_in, xqc_connection_t *co
             {
                 return -XQC_EACK_EXT_ABN_VAL;
             }
+            if (below_zero) {
+                continue;
+            }
             if (is_first_pkt_in_range) {
                 if (is_first_range) {
+                    if (cur_range_gap > largest_acked) {
+                        below_zero = 1;
+                        continue;
+                    }
                     ack_ts_info->pkt_nums[ack_ts_info->report_num] = largest_acked - cur_range_gap;
                     /*
                     * The base of first timestamp delta is conn_create_time in sender side, 
                     * the receiver cannnot access it. But due to clock synchronization reason,
                     * it's meaningless to acess the base.
                     */
-                    ack_ts_info->recv_ts[ack_ts_info->report_num] = 
-                            (cur_time_delta << timestamp_delta_exponent) + conn->conn_create_time / 1000;
+                    ack_ts_info->recv_ts[ack_ts_info->report_num]
+                        = (cur_time_delta << timestamp_delta_exponent)
+                          + conn->conn_create_time;
                     is_first_range = 0;
                 } else {
-                    ack_ts_info->pkt_nums[ack_ts_info->report_num] = 
-                            ack_ts_info->pkt_nums[ack_ts_info->report_num - 1] - cur_range_gap;
+                    /*
+                     * draft-smith-quic-receive-ts-01 Section 5.1: the Gap
+                     * counts from the packet number two lower than the
+                     * smallest one of the previous range.
+                     */
+                    if (ack_ts_info->pkt_nums[ack_ts_info->report_num - 1]
+                        < cur_range_gap + 2)
+                    {
+                        below_zero = 1;
+                        continue;
+                    }
+                    ack_ts_info->pkt_nums[ack_ts_info->report_num]
+                        = ack_ts_info->pkt_nums[ack_ts_info->report_num - 1] - 2
+                          - cur_range_gap;
                     ack_ts_info->recv_ts[ack_ts_info->report_num] = 
                             ack_ts_info->recv_ts[ack_ts_info->report_num - 1] - (cur_time_delta << timestamp_delta_exponent);
                 }
                 is_first_pkt_in_range = 0;
             } else {
+                if (ack_ts_info->pkt_nums[ack_ts_info->report_num - 1] == 0) {
+                    below_zero = 1;
+                    continue;
+                }
                 ack_ts_info->pkt_nums[ack_ts_info->report_num] = 
                     ack_ts_info->pkt_nums[ack_ts_info->report_num - 1] - 1;
                 ack_ts_info->recv_ts[ack_ts_info->report_num] = 
                     ack_ts_info->recv_ts[ack_ts_info->report_num - 1] - (cur_time_delta << timestamp_delta_exponent);
             }
             ack_ts_info->report_num += 1;
-            if (ack_ts_info->report_num > conn->local_settings.max_receive_timestamps_per_ack) {
-                return -XQC_EACK_EXT_ABN_VAL;
-            }
+        }
+        /*
+         * draft-smith-quic-receive-ts-01 Section 5.1: the sum of the
+         * Timestamp Delta Counts of the frame, those of ranges below packet
+         * number 0 included, must not exceed max_receive_timestamps_per_ack.
+         */
+        delta_count += cur_range_length;
+        if (delta_count > conn->local_settings.max_receive_timestamps_per_ack) {
+            return -XQC_EACK_EXT_ABN_VAL;
         }
         is_first_range = 0;
     }
     packet_in->pos = p;
+    if (below_zero) {
+        xqc_log(conn->log, XQC_LOG_INFO,
+                "|receive timestamps below packet number 0 ignored|");
+        ack_ts_info->report_num = 0;
+    }
     xqc_log(conn->log, XQC_LOG_DEBUG, "|report_num:%d|", ack_ts_info->report_num);
     return XQC_OK;
 }

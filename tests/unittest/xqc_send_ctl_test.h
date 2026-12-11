@@ -20,6 +20,7 @@ void xqc_test_pto_remote_default_when_unset(void);
 void xqc_test_pn_ctl_create_alloc_failures(void);
 
 /* RFC 9000 Section 8.2.4 path-validation timeout behavior. */
+void xqc_test_path_validation_timeout_initial_rtt(void);
 void xqc_test_path_validation_timeout_current_pto_dominates(void);
 void xqc_test_path_validation_timeout_new_path_pto_dominates(void);
 void xqc_test_path_validation_timer_not_extended_by_packet(void);
@@ -75,6 +76,12 @@ void xqc_test_send_ctl_persistent_congestion_no_rtt_sample_early_return(void);
 void xqc_test_send_ctl_lost_interval_log(void);
 
 /*
+ * The PTO line logs its 64-bit values, and the peer's max_ack_delay after
+ * them, in full.
+ */
+void xqc_test_send_ctl_pto_log(void);
+
+/*
  * RFC 9000 14.4: a lost PMTU probe is dropped without a congestion
  * reaction or a loss sample, while an ordinary lost packet still gets
  * both.
@@ -95,5 +102,12 @@ void xqc_test_send_ctl_indirect_ack_or_drop_keeps(void);
  */
 void xqc_test_pto_backoff_doubles(void);
 void xqc_test_pto_backoff_capped_after_30_ptos(void);
+
+/*
+ * RFC 9002 Appendix A.10: time threshold loss detection with a clock that
+ * started less than loss_delay ago.
+ */
+void xqc_test_send_ctl_small_clock_marks_at_loss_delay(void);
+void xqc_test_send_ctl_small_clock_defers_before_loss_delay(void);
 
 #endif

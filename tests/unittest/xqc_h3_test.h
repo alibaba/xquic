@@ -97,4 +97,10 @@ void xqc_test_h3_pseudo_header_after_regular_rejected();
 /* RFC 9114 §4.1: final empty DATA ends the message */
 void xqc_test_h3_empty_data_fin();
 
+/* xqc_h3_request_create() failures, made through xqc_alloc_wrap.h */
+#ifdef XQC_TEST_ALLOC_WRAP
+void xqc_test_h3_request_create_alloc_failures(void);
+void xqc_test_h3_request_create_failure_keeps_stream_id(void);
+#endif
+
 #endif //XQUIC_XQC_H3_TEST_H

@@ -508,7 +508,7 @@ fi
 case_transport_stream_conn_rate_throttling()
 {
 case_test_stop_server
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -M > /dev/null
+case_test_start_server ${SERVER_BIN} -l d -e -M > /dev/null
 sleep 1
 
 rm -rf tp_localhost test_session xqc_token

@@ -11,7 +11,8 @@
 #include "xqc_configure.h"
 #include "xquic_typedef.h"
 
-#if defined(XQC_SYS_WINDOWS) && !defined(XQC_ON_MINGW)
+/* MinGW-w64 has the Windows socket headers, not the POSIX ones */
+#if defined(XQC_SYS_WINDOWS)
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #else
@@ -686,7 +687,8 @@ typedef struct xqc_transport_callbacks_s {
     xqc_save_trans_param_pt         save_tp_cb;
 
     /**
-     * tls certificate verify callback. REQUIRED for client
+     * tls certificate verify callback. OPTIONAL for client. Without it, a
+     * certificate chain that fails verification is always rejected
      */
     xqc_cert_verify_pt              cert_verify_cb;
 
@@ -1736,7 +1738,11 @@ xqc_engine_t *xqc_engine_create(xqc_engine_type_t engine_type,
 /**
  * @brief destroy engine. this is called after all connections are destroyed \n
  * NOTICE: MUST NOT be called in any xquic callback functions, for this function will destroy engine
- * immediately, result in segmentation fault.
+ * immediately, result in segmentation fault. For the same reason it MUST NOT be
+ * called from a signal handler: a signal can interrupt xquic at any point, and
+ * xquic is not async-signal-safe. Let the handler only wake the event loop in
+ * an async-signal-safe way (a self-pipe, or libevent's signal events), and
+ * destroy the engine once the loop has returned.
  */
 XQC_EXPORT_PUBLIC_API
 void xqc_engine_destroy(xqc_engine_t *engine);
@@ -2020,14 +2026,17 @@ void xqc_conn_unset_pkt_filter_callback(xqc_connection_t *conn);
 
 
 /**
- * @brief get public local transport settings.
+ * @brief get public local transport settings: the local
+ * max_datagram_frame_size and the connection's datagram_redundancy, or all
+ * zero when conn is NULL.
  */
 XQC_EXPORT_PUBLIC_API
 xqc_conn_public_local_trans_settings_t 
 xqc_conn_get_public_local_trans_settings(xqc_connection_t *conn);
 
 /**
- * @brief set public local transport settings
+ * @brief set public local transport settings. Only max_datagram_frame_size
+ * is applied.
  */
 XQC_EXPORT_PUBLIC_API
 void xqc_conn_set_public_local_trans_settings(xqc_connection_t *conn, 

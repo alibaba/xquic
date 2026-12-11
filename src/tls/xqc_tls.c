@@ -19,6 +19,7 @@
 /*
  * Offset of the legacy_session_id length byte in a ClientHello handshake
  * message: 4-byte handshake header + 2-byte legacy_version + 32-byte random.
+ * Only BoringSSL needs it, see xqc_ssl_msg_cb().
  */
 #define XQC_TLS_CH_SID_LEN_OFFSET          38
 
@@ -39,6 +40,12 @@ typedef enum xqc_tls_flag_e {
     /* TLS is processing an incoming NewSessionTicket */
     XQC_TLS_FLAG_RECV_NST               = 1 << 2,
 
+    /*
+     * the rejected ClientHello carried a non-empty legacy_session_id. The TLS
+     * stack fails the handshake with SSL_AD_ILLEGAL_PARAMETER, which
+     * xqc_tls_send_alert() keeps from being reported as a TLS error.
+     */
+    XQC_TLS_FLAG_CH_LEGACY_SESSION_ID = 1 << 3,
 } xqc_tls_flag_t;
 
 
@@ -965,6 +972,44 @@ xqc_ssl_keylog_cb(const SSL *ssl, const char *line)
     }
 }
 
+/*
+ * RFC 9001 Section 8.4: a server SHOULD treat a ClientHello with a
+ * non-empty legacy_session_id as a connection error of type
+ * PROTOCOL_VIOLATION. QUIC prohibits TLS middlebox compatibility mode, and
+ * OpenSSL and BabaSSL accept the field, so the server has to reject it.
+ * The caller makes the TLS stack fail the handshake, which keeps Handshake
+ * keys from being installed, so the CONNECTION_CLOSE goes out in an Initial
+ * packet the client can decrypt.
+ */
+static void
+xqc_tls_reject_legacy_session_id(xqc_tls_t *tls, size_t session_id_len)
+{
+    xqc_log(tls->log, XQC_LOG_ERROR,
+            "|non-empty legacy_session_id in ClientHello|sid_len:%uz|",
+            session_id_len);
+    tls->flag |= XQC_TLS_FLAG_CH_LEGACY_SESSION_ID;
+    tls->cbs->transport_error_cb(TRA_PROTOCOL_VIOLATION, tls->user_data);
+}
+
+#ifndef OPENSSL_IS_BORINGSSL
+int
+xqc_ssl_client_hello_cb(SSL *ssl, int *al, void *arg)
+{
+    xqc_tls_t           *tls = (xqc_tls_t *)SSL_get_app_data(ssl);
+    const unsigned char *session_id = NULL;
+    size_t session_id_len = SSL_client_hello_get0_session_id(ssl, &session_id);
+
+    if (session_id_len == 0 || tls->cbs->transport_error_cb == NULL) {
+        return SSL_CLIENT_HELLO_SUCCESS;
+    }
+
+    /* the callback runs before any extension, ALPN or key derivation */
+    xqc_tls_reject_legacy_session_id(tls, session_id_len);
+    *al = SSL_AD_ILLEGAL_PARAMETER;
+    return SSL_CLIENT_HELLO_ERROR;
+}
+#endif
+
 void
 xqc_ssl_msg_cb(int write_p, int version, int content_type, 
     const void *buf, size_t len, SSL *ssl, void *arg)
@@ -986,26 +1031,26 @@ xqc_ssl_msg_cb(int write_p, int version, int content_type,
         if (*p == SSL3_MT_CLIENT_HELLO && !write_p) {
             /* Incoming ClientHello. */
 
+#ifdef OPENSSL_IS_BORINGSSL
             /*
              * RFC 9001 Section 8.4: a server SHOULD treat a ClientHello
              * with a non-empty legacy_session_id as a connection error of
-             * type PROTOCOL_VIOLATION. QUIC prohibits TLS middlebox
-             * compatibility mode, and the TLS backends do not all reject
-             * the field. A message too short to hold the length byte is
-             * left to the TLS stack to reject.
+             * type PROTOCOL_VIOLATION. BoringSSL offers no ClientHello
+             * callback and rejects the field itself with
+             * SSL_AD_ILLEGAL_PARAMETER, so the check only has to report the
+             * transport error; xqc_tls_send_alert() maps the alert.
+             * A message too short to hold the length byte is left to the
+             * TLS stack to reject.
              */
             if (tls->type == XQC_TLS_TYPE_SERVER
                 && tls->cbs->transport_error_cb
                 && len > XQC_TLS_CH_SID_LEN_OFFSET
                 && p[XQC_TLS_CH_SID_LEN_OFFSET] > 0)
             {
-                xqc_log(tls->log, XQC_LOG_ERROR,
-                        "|non-empty legacy_session_id in ClientHello|sid_len:%d|",
-                        p[XQC_TLS_CH_SID_LEN_OFFSET]);
-                tls->cbs->transport_error_cb(TRA_PROTOCOL_VIOLATION,
-                                             tls->user_data);
-                return;
+                xqc_tls_reject_legacy_session_id(tls,
+                                                 p[XQC_TLS_CH_SID_LEN_OFFSET]);
             }
+#endif
 
             if (tls->cbs->msg_cb) {
                 tls->cbs->msg_cb(XQC_TLS_1_3_CLIENT_HELLO,
@@ -1484,6 +1529,14 @@ xqc_tls_send_alert(SSL *ssl, enum ssl_encryption_level_t level, uint8_t alert)
 
     xqc_log(tls->log, XQC_LOG_ERROR, "|ssl alert|level:%d|alert:%d|error:%s",
             level, alert, ERR_error_string(ERR_get_error(), NULL));
+
+    if (tls->type == XQC_TLS_TYPE_SERVER
+        && (tls->flag & XQC_TLS_FLAG_CH_LEGACY_SESSION_ID)
+        && alert == SSL_AD_ILLEGAL_PARAMETER)
+    {
+        /* RFC 9001 Section 8.4 requires PROTOCOL_VIOLATION, sent above. */
+        return XQC_SSL_SUCCESS;
+    }
 
     if (tls->type == XQC_TLS_TYPE_CLIENT
         && (tls->flag & XQC_TLS_FLAG_RECV_NST)

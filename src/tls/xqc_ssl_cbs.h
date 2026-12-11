@@ -59,6 +59,14 @@ SSL_TICKET_RETURN xqc_ssl_tp_ticket_decrypt_cb(SSL *ssl, SSL_SESSION *session,
  */
 int xqc_ssl_new_session_cb(SSL *ssl, SSL_SESSION *session);
 
+#ifndef OPENSSL_IS_BORINGSSL
+/**
+ * @brief reject a ClientHello that carries a non-empty legacy_session_id
+ * @see SSL_CTX_set_client_hello_cb
+ */
+int xqc_ssl_client_hello_cb(SSL *ssl, int *al, void *arg);
+#endif
+
 /**
  * @brief be called when server need to verify client's certificate
  */

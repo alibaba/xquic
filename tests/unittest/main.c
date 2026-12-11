@@ -448,6 +448,12 @@ main(int argc, char *argv[])
                         xqc_test_rebinding_path_challenge_requires_confirmed)
         || !CU_add_test(pSuite, "xqc_test_rebinding_timeout_retry_limit",
                         xqc_test_rebinding_timeout_retry_limit)
+        || !CU_add_test(pSuite, "xqc_test_rebinding_new_ip_resets_cubic",
+                        xqc_test_rebinding_new_ip_resets_cubic)
+        || !CU_add_test(pSuite, "xqc_test_rebinding_new_ip_resets_bbr",
+                        xqc_test_rebinding_new_ip_resets_bbr)
+        || !CU_add_test(pSuite, "xqc_test_rebinding_new_port_keeps_cc",
+                        xqc_test_rebinding_new_port_keeps_cc)
         || !CU_add_test(pSuite,
                         "xqc_test_rebinding_response_mismatch_preserves_state",
                         xqc_test_rebinding_response_mismatch_preserves_state)
@@ -1534,6 +1540,21 @@ main(int argc, char *argv[])
         || !CU_add_test(
             pSuite, "xqc_test_send_ctl_small_clock_defers_before_loss_delay",
             xqc_test_send_ctl_small_clock_defers_before_loss_delay)
+        /* RFC 9000 14.2: lost packets that no longer fit are split */
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_split_lost_stream_packet",
+                        xqc_test_send_ctl_split_lost_stream_packet)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_split_lost_packet_copied",
+                        xqc_test_send_ctl_split_lost_packet_copied)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_split_keeps_other_frames",
+                        xqc_test_send_ctl_split_keeps_other_frames)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_split_copy_not_acked",
+                        xqc_test_send_ctl_split_copy_not_acked)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_pto_pings_when_none_fits",
+                        xqc_test_send_ctl_pto_pings_when_none_fits)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_pto_probes_packet_that_fits",
+                        xqc_test_send_ctl_pto_probes_packet_that_fits)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_mss_follows_smallest_path",
+                        xqc_test_send_ctl_mss_follows_smallest_path)
         /* RFC 9000 §6.2 Version Negotiation abort suite */
         || !CU_add_test(pSuite, "xqc_test_vn_abort_on_unsupported_version",
                         xqc_test_vn_abort_on_unsupported_version)

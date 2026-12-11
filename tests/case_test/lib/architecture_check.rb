@@ -54,6 +54,18 @@ def stdbuf_violations(runner, lines)
   end
 end
 
+# case_test_stop_server stops the server that case_test_start_server or
+# case_test_record_server recorded, and a stop timeout fails the case that
+# started it. A runner that sets the server's PID itself leaves it to no case.
+def server_pid_violations(runner, lines)
+  lines.each_with_index.each_with_object([]) do |(line, index), violations|
+    next if line.lstrip.start_with?("#")
+    next unless line.match?(/(?:^|[\s;&|(`])CASE_TEST_SERVER_(?:PID|OWNER)=/)
+
+    violations << "#{runner}:#{index + 1}:record the server with case_test_record_server: #{line.strip}"
+  end
+end
+
 def ownership(root)
   output = run!({}, "bash", File.join(root, "scripts/case_test.sh"), "--inventory")
   values = parse_key_values(output)
@@ -95,6 +107,7 @@ def runner_syntax(root)
     end
 
     violations.concat(stdbuf_violations(group.fetch("runner"), lines))
+    violations.concat(server_pid_violations(group.fetch("runner"), lines))
 
     discovery_index = lines.rindex { |line| line.include?("if case_test_is_discovery; then") }
     if discovery_index.nil?

@@ -466,9 +466,17 @@ case_test_start_server()
 {
     case_test_stop_server
     "$@" &
-    CASE_TEST_SERVER_PID="$!"
-    CASE_TEST_SERVER_OWNER="${CASE_TEST_RUNNING_CASE:-}"
+    case_test_record_server "$!"
     sleep "${CASE_TEST_SERVER_WAIT:-1}"
+}
+
+# Record the server that runs with PID $1 as the one that case_test_stop_server
+# stops, owned by the running case, whose result a stop timeout fails. A runner
+# that starts a server itself, not with case_test_start_server, records it so.
+case_test_record_server()
+{
+    CASE_TEST_SERVER_PID="$1"
+    CASE_TEST_SERVER_OWNER="${CASE_TEST_RUNNING_CASE:-}"
 }
 
 case_test_wait_for_log()

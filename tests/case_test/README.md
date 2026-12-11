@@ -318,6 +318,11 @@ runtime, GCC's default, the library that `stdbuf` preloads comes before that
 runtime, and the server aborts at startup. The architecture check rejects
 `stdbuf` in group runners.
 
+A runner that starts another server itself, such as `demo_server`, records it
+with `case_test_record_server "$!"`: `case_test_stop_server` then stops it, and
+a stop timeout fails the case that started it. The architecture check rejects
+assignments to `CASE_TEST_SERVER_PID` in group runners.
+
 ### Add A New FEC Endpoint Case
 
 For a new FEC behavior, add the endpoint case to

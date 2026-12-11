@@ -116,14 +116,6 @@ xqc_frame_type_2_str(xqc_engine_t *engine, xqc_frame_type_bit_t type_bit)
 }
 
 unsigned int
-xqc_stream_frame_header_size(xqc_stream_id_t stream_id, uint64_t offset, size_t length)
-{
-    return 1 + xqc_vint_len_by_val(stream_id) +
-            offset ? xqc_vint_len_by_val(offset) : 0 +
-            xqc_vint_len_by_val(length);
-}
-
-unsigned int
 xqc_crypto_frame_header_size(uint64_t offset, size_t length)
 {
     return 1 +
@@ -135,18 +127,14 @@ xqc_crypto_frame_header_size(uint64_t offset, size_t length)
 xqc_int_t
 xqc_insert_stream_frame(xqc_connection_t *conn, xqc_stream_t *stream, xqc_stream_frame_t *new_frame)
 {
-
-    /* CWE-770 mitigation: reject if buffered frame count exceeds cap (RFC 9000 §21.7) */
-    if (stream->stream_data_in.buffered_frame_count >= XQC_MAX_STREAM_FRAME_BUFFERED_COUNT) {
-        xqc_log(conn->log, XQC_LOG_WARN,
-                "|stream frame buffered count exceed|stream_id:%ui|count:%ui|limit:%d|",
-                stream->stream_id, stream->stream_data_in.buffered_frame_count,
-                XQC_MAX_STREAM_FRAME_BUFFERED_COUNT);
-        return -XQC_ELIMIT;
-    }
-
-    /* insert xqc_stream_frame_t into stream->stream_data_in.frames_tailq in order of offset */
-    unsigned char inserted = 0;
+    /*
+     * Single reverse scan: detect an already buffered duplicate and locate the
+     * insertion point in offset order. Budget checks run only after the scan,
+     * right before the node is linked, so retransmitted data that adds no new
+     * node is never rejected for capacity (RFC 9000 Section 21.7 bounds the
+     * tracking structures, not retransmissions of already buffered data).
+     */
+    xqc_list_head_t    *insert_pos = &stream->stream_data_in.frames_tailq;
     xqc_list_head_t *pos;
     xqc_stream_frame_t *frame;
 
@@ -177,15 +165,51 @@ xqc_insert_stream_frame(xqc_connection_t *conn, xqc_stream_t *stream, xqc_stream
         }
 
         if (new_frame->data_offset >= frame->data_offset) {
-            xqc_list_add(&new_frame->sf_list, pos);
-            inserted = 1;
+            insert_pos = pos;
             break;
         }
     }
 
-    if (!inserted) {
-        xqc_list_add(&new_frame->sf_list, &stream->stream_data_in.frames_tailq);
+    /*
+     * CWE-770 mitigation: reject if buffered frame count exceeds cap
+     * (RFC 9000 §21.7)
+     */
+    if (stream->stream_data_in.buffered_frame_count
+        >= XQC_MAX_STREAM_FRAME_BUFFERED_COUNT)
+    {
+        xqc_log(conn->log, XQC_LOG_ERROR,
+                "|stream frame buffered count "
+                "exceed|stream_id:%ui|count:%ui|limit:%d|",
+                stream->stream_id, stream->stream_data_in.buffered_frame_count,
+                XQC_MAX_STREAM_FRAME_BUFFERED_COUNT);
+        return -XQC_ELIMIT;
     }
+
+    /*
+     * CWE-770 mitigation: aggregate cap of buffered STREAM frame nodes across
+     * all application streams of this connection (RFC 9000 §21.7). Each
+     * buffered node costs much more memory than its payload, so sparse
+     * fragments can amplify memory usage far beyond the flow-control credit
+     * they consume; flow control alone cannot bound this.
+     */
+    if (conn->buffered_stream_frame_count
+        >= conn->conn_settings.max_buffered_stream_frames)
+    {
+        xqc_log(conn->log, XQC_LOG_ERROR,
+                "|conn buffered stream frame count "
+                "exceed|stream_id:%ui|count:%ui|limit:%ud|",
+                stream->stream_id, conn->buffered_stream_frame_count,
+                conn->conn_settings.max_buffered_stream_frames);
+        /*
+         * RFC 9000 §11/§22.1: the frame itself is well-formed, so
+         * FRAME_ENCODING_ERROR does not apply; fall back to the generic
+         * INTERNAL_ERROR as permitted by Section 11
+         */
+        XQC_CONN_ERR(conn, TRA_INTERNAL_ERROR);
+        return -XQC_ELIMIT;
+    }
+
+    xqc_list_add(&new_frame->sf_list, insert_pos);
 
     /*
      * can merge
@@ -216,8 +240,9 @@ xqc_insert_stream_frame(xqc_connection_t *conn, xqc_stream_t *stream, xqc_stream
         }
     }
 
-    /* update buffered resource counter */
+    /* update buffered resource counters (per-stream and per-connection) */
     stream->stream_data_in.buffered_frame_count++;
+    conn->buffered_stream_frame_count++;
 
     return XQC_OK;
 }
@@ -1359,6 +1384,18 @@ xqc_process_conn_close_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
                     "|xqc_conn_immediate_close error|");
         }
     }
+
+    /*
+     * RFC 9000 Section 10.2.2: the draining state lasts three times the
+     * PTO, and ends when the closing state would have when it follows it.
+     * A closing connection whose CONNECTION_CLOSE was not sent before its
+     * closing timer expired has no timer left to end it.
+     */
+    if (!xqc_timer_is_set(&conn->conn_timer_manager, XQC_TIMER_CONN_DRAINING)) {
+        xqc_timer_set(&conn->conn_timer_manager, XQC_TIMER_CONN_DRAINING,
+                      xqc_monotonic_timestamp(),
+                      3 * xqc_conn_get_max_pto(conn));
+    }
     conn->conn_state = XQC_CONN_STATE_DRAINING;
     xqc_log_event(conn->log, CON_CONNECTION_STATE_UPDATED, conn);
     xqc_conn_closing(conn);
@@ -1593,7 +1630,7 @@ xqc_process_reset_stream_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_i
         conn->conn_flow_ctl.fc_data_recved += (int64_t)final_size - (int64_t)stream->stream_max_recv_offset;
         conn->conn_flow_ctl.fc_data_read += (int64_t)final_size - (int64_t)stream->stream_data_in.next_read_offset;
         xqc_destroy_frame_list(&stream->stream_data_in.frames_tailq);
-        stream->stream_data_in.buffered_frame_count = 0;
+        xqc_release_buffered_frames_budget(conn, stream);
         xqc_stream_ready_to_read(stream);
     }
 
@@ -1957,8 +1994,10 @@ xqc_process_new_token_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
         return ret;
     }
 
-    conn->transport_cbs.save_token(conn->conn_token, conn->conn_token_len,
-                                   xqc_conn_get_user_data(conn));
+    if (conn->transport_cbs.save_token) {
+        conn->transport_cbs.save_token(conn->conn_token, conn->conn_token_len,
+                                       xqc_conn_get_user_data(conn));
+    }
 
     return XQC_OK;
 }
@@ -2093,6 +2132,26 @@ xqc_process_path_challenge_frame(xqc_connection_t *conn, xqc_packet_in_t *packet
             path_challenge_data, xqc_dcid_str(conn->engine, &packet_in->pi_pkt.pkt_dcid));
 
     ret = xqc_write_path_response_frame_to_packet(conn, path, path_challenge_data);
+    if (ret == -XQC_ELIMIT) {
+        /*
+         * The per-connection send queue budget is exhausted and this response
+         * was already dropped and logged by the sender. Keep the parser cursor
+         * where it is (past this PATH_CHALLENGE) so the remaining frames of
+         * this packet are still processed: a packet MUST NOT be acknowledged
+         * until all of its frames have been processed or accounted for
+         * (RFC 9000 Section 13.1), and the datagram stays ack-eliciting
+         * because of this PATH_CHALLENGE. The dropped response is recovered
+         * by the peer's path validation timer (RFC 9000 Section 8.2.4).
+         * The sender logs the drop at warn level; this consumer site logs it
+         * at error level so the drop is visible on the parsing path too.
+         */
+        xqc_log(conn->log, XQC_LOG_ERROR,
+                "|path response dropped on budget exhaustion, keep parsing|"
+                "path:%ui|",
+                path->path_id);
+        return XQC_OK;
+    }
+
     if (ret != XQC_OK) {
         xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_write_path_response_frame_to_packet error|%d|", ret);
         return ret;
@@ -2134,7 +2193,7 @@ xqc_process_path_response_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_
         path = xqc_conn_find_path_by_path_id(conn, packet_in->pi_path_id);
         if (path == NULL) {
             xqc_log(conn->log, XQC_LOG_ERROR,
-                    "|ingnore path response|pkt_dcid:%s|path_id:%ui|",
+                    "|ignore path response|pkt_dcid:%s|path_id:%ui|",
                     xqc_scid_str(conn->engine, &packet_in->pi_pkt.pkt_dcid),
                     packet_in->pi_path_id);
             return XQC_OK;

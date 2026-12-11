@@ -20,6 +20,7 @@
 #ifndef XQC_SYS_WINDOWS
 #include <unistd.h>
 #include <sys/wait.h>
+#include <netinet/in.h>
 #else
 #include "../tests/getopt.h"
 #pragma comment(lib,"ws2_32.lib")
@@ -31,7 +32,11 @@
 
 
 #include "common.h"
+#include "xqc_demo_event.h"
 #include "xqc_hq.h"
+#ifdef XQC_ENABLE_MOQT_DEMO
+#include "xqc_moqt_demo.h"
+#endif
 #ifdef XQC_ENABLE_WEBTRANSPORT_INTEROP
 #include "xqc_webtrans_interop.h"
 #endif
@@ -44,7 +49,12 @@
 
 #define XQC_PACKET_TMP_BUF_LEN 1500
 #define MAX_BUF_SIZE (100*1024*1024)
-
+/*
+ * the most datagrams that one readable event processes: the event loop acts
+ * on a SIGTERM and runs its other events between two batches, and the
+ * persistent read event reads the rest of a busy queue
+ */
+#define XQC_DEMO_SVR_RECV_BATCH 256
 
 /**
  * ============================================================================
@@ -280,14 +290,11 @@ xqc_demo_svr_wt_schedule(void *user_data)
  ******************************************************************************/
 
 void
-xqc_demo_svr_set_event_timer(xqc_msec_t wake_after, void *eng_user_data)
+xqc_demo_svr_set_event_timer(xqc_usec_t wake_after, void *eng_user_data)
 {
     xqc_demo_svr_ctx_t *ctx = (xqc_demo_svr_ctx_t *)eng_user_data;
 
-    struct timeval tv;
-    tv.tv_sec = wake_after / 1000000;
-    tv.tv_usec = wake_after % 1000000;
-    event_add(ctx->ev_engine, &tv);
+    xqc_demo_arm_timer(ctx->ev_engine, wake_after);
 }
 
 
@@ -1024,6 +1031,14 @@ xqc_demo_svr_h3_request_read_notify(xqc_h3_request_t *h3_request, xqc_request_no
             user_stream->recv_body_len, fin);
     }
 
+    /*
+     * the request ends with a FIN that came alone, after the headers and
+     * body were read: answer it then
+     */
+    if ((flag & XQC_REQ_NOTIFY_READ_EMPTY_FIN) && user_stream->header_recvd) {
+        fin = 1;
+    }
+
     if (fin) {
         xqc_demo_svr_handle_h3_request(user_stream, headers);
     }
@@ -1094,6 +1109,7 @@ xqc_demo_svr_socket_read_handler(xqc_demo_svr_ctx_t *ctx, int fd)
     socklen_t peer_addrlen = sizeof(peer_addr);
     ssize_t recv_size = 0;
     unsigned char packet_buf[XQC_PACKET_TMP_BUF_LEN];
+    int                 recv_cnt = 0;
 
     ctx->current_fd = fd;
 
@@ -1119,7 +1135,7 @@ xqc_demo_svr_socket_read_handler(xqc_demo_svr_ctx_t *ctx, int fd)
             printf("server_read_handler: packet process err, ret: %d\n", ret);
             return;
         }
-    } while (recv_size > 0);
+    } while (recv_size > 0 && ++recv_cnt < XQC_DEMO_SVR_RECV_BATCH);
 
 finish_recv:
     // printf("recvfrom size:%zu\n", recv_sum);
@@ -1815,6 +1831,13 @@ th3_demo_proxy_sig_hndlr(int signo)
 int
 main(int argc, char *argv[])
 {
+#ifdef XQC_ENABLE_MOQT_DEMO
+    if (argc > 1 && (!strcmp(argv[1], "--moqt")
+                    || !strcmp(argv[1], "--moqt-relay")))
+    {
+        return xqc_demo_moqt_main(argc - 1, argv + 1);
+    }
+#endif
     setvbuf(stdout, NULL, _IOLBF, 0);
 
     /* init env if necessary */

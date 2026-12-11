@@ -846,7 +846,8 @@ wt_app_close(xqc_h3_request_t *request, void *ctx)
 }
 
 static int
-wt_accept(xqc_http_headers_t *headers, xqc_http_headers_t *response, void *data)
+wt_accept(xqc_wt_session_t *session, xqc_http_headers_t *headers,
+    xqc_http_headers_t *response, void *data)
 {
     CU_ASSERT_PTR_EQUAL(data, wt_app_conn_context);
     xqc_http_header_t *origin = &headers->headers[5];
@@ -869,6 +870,16 @@ wt_session_closed(xqc_wt_session_t *session, xqc_http_headers_t *headers,
     CU_ASSERT_PTR_NULL(headers);
     wt_session_closes++;
     return XQC_OK;
+}
+
+static void
+wt_close_after_connect_fin(xqc_wt_session_t *session, void *data)
+{
+    unsigned *calls = data;
+    (*calls)++;
+    CU_ASSERT(session->closed);
+    CU_ASSERT(session->request->h3_stream->flags
+              & XQC_HTTP3_STREAM_FLAG_FIN_SENT);
 }
 
 static void
@@ -896,6 +907,8 @@ wt_test_connect_request(int scenario)
     if (scenario == 6) {
         app.h3c_cbs.h3_conn_create_notify = NULL;
     }
+    /* replace the h3 context that test_create_engine() set up */
+    xqc_h3_ctx_destroy(engine);
     CU_ASSERT(xqc_h3_ctx_init(engine, &app) == XQC_OK);
     xqc_webtransport_session_callbacks_t cbs = {
         .webtransport_will_create_session_notify = wt_accept,
@@ -948,11 +961,12 @@ wt_test_connect_request(int scenario)
     }
     xqc_wt_conn_t *wt_conn = xqc_wt_get_conn_from_h3(h3c);
     CU_ASSERT_PTR_NOT_NULL_FATAL(wt_conn);
-    CU_ASSERT(h3c->local_h3_conn_settings.extern_settings_count == 7);
+    CU_ASSERT(h3c->local_h3_conn_settings.extern_settings_count == 8);
     if (scenario == 6) {
         xqc_wt_session_t *session = xqc_wt_session_init(4, wt_conn, NULL);
         CU_ASSERT_PTR_NOT_NULL_FATAL(session);
         session->open = XQC_TRUE;
+        session->upper_layer_exists = XQC_TRUE;
         wt_session_closes = 0;
         conn->conn_flag |= XQC_CONN_FLAG_UPPER_CONN_EXIST
             | XQC_CONN_FLAG_TLS_HSK_COMPLETED;
@@ -1060,7 +1074,7 @@ wt_test_connect_request(int scenario)
         /* QPACK-blocked H3 requests can outlive the WT connection state. */
         xqc_wt_conn_destroy(wt_conn);
         CU_ASSERT_PTR_NULL(xqc_wt_get_conn_from_h3(h3c));
-        CU_ASSERT(h3c->local_h3_conn_settings.extern_settings_count == 7);
+        CU_ASSERT(h3c->local_h3_conn_settings.extern_settings_count == 8);
         CU_ASSERT_PTR_NULL(h3c->extension_data);
         xqc_engine_destroy(engine);
         CU_ASSERT(wt_app_writes == 1 && wt_app_closings == 1);
@@ -1089,6 +1103,7 @@ wt_test_connect_request(int scenario)
         /* RFC 9114 Section 4.3.1: '*' is only valid for OPTIONS. */
         CU_ASSERT(h3s->stream->stream_err == H3_MESSAGE_ERROR);
     }
+    unsigned binding_closes = 0;
     if (scenario >= 12) {
         uint32_t expected = scenario == 15 ? H3_REQUEST_CANCELLED
             : scenario == 12 ? 0 : 7;
@@ -1097,8 +1112,27 @@ wt_test_connect_request(int scenario)
             CU_ASSERT(xqc_wt_session_recv_capsules(
                 session, close, sizeof(close), 0) == XQC_OK);
         } else if (scenario != 15) {
+            static const xqc_wt_session_binding_t binding = {
+                .closed = wt_close_after_connect_fin,
+            };
+            session->binding = &binding;
+            session->binding_data = &binding_closes;
+            conn->conn_flag |= XQC_CONN_FLAG_CAN_SEND_1RTT;
+            uint64_t limit = stream->stream_flow_ctl.fc_max_stream_data_can_send;
+            if (scenario == 16) {
+                stream->stream_flow_ctl.fc_max_stream_data_can_send =
+                    stream->stream_send_offset;
+            }
             CU_ASSERT(xqc_wt_session_close_with_error(
                 session, expected, NULL, 0) == XQC_OK);
+            if (scenario == 16) {
+                CU_ASSERT(session->send_fin && binding_closes == 0);
+                CU_ASSERT(!xqc_wt_session_is_writable(session));
+                stream->stream_flow_ctl.fc_max_stream_data_can_send = limit;
+                CU_ASSERT(request->request_if->h3_request_write_notify(
+                    request, request->user_data) == XQC_OK);
+            }
+            CU_ASSERT(!session->send_fin && binding_closes == 1);
         }
         xqc_h3_request_closing(request, H3_REQUEST_CANCELLED);
         CU_ASSERT(xqc_wt_session_get_close_error_code(session) == expected);
@@ -1137,7 +1171,7 @@ void
 xqc_test_wt_close_error_retained(void)
 {
     /* Draft-16 Section 6: retain the application code through final close. */
-    for (int scenario = 12; scenario <= 15; scenario++) {
+    for (int scenario = 12; scenario <= 16; scenario++) {
         wt_test_connect_request(scenario);
     }
 }
@@ -1202,6 +1236,7 @@ xqc_test_wt_settings_capacity(void)
     const uint64_t ids[] = {
         XQC_WT_SETTING_DATAGRAM, XQC_WT_SETTING_MAX_SESSIONS,
         XQC_WT_SETTING_CONNECT, XQC_WT_SETTING_ENABLED_16,
+        XQC_WT_SETTING_DRAFT00,
         XQC_WT_SETTING_INITIAL_MAX_STREAMS_UNI,
         XQC_WT_SETTING_INITIAL_MAX_STREAMS_BIDI,
         XQC_WT_SETTING_INITIAL_MAX_DATA,
@@ -1230,9 +1265,9 @@ xqc_test_wt_settings_capacity(void)
                 conn.h3_conn_callbacks = h3->h3_cbs.h3c_cbs;
                 xqc_h3_conn_settings_t settings =
                     default_local_h3_conn_settings;
-                size_t count = (pooled ? 7 : 4) - client;
+                size_t count = (pooled ? 8 : 5) - client;
                 if (mode == 2) {
-                    for (size_t i = 0; i < (pooled ? 7 : 4); i++) {
+                    for (size_t i = 0; i < (pooled ? 8 : 5); i++) {
                         if (client && ids[i] == XQC_WT_SETTING_CONNECT) {
                             continue;
                         }
@@ -1264,7 +1299,12 @@ xqc_test_wt_settings_capacity(void)
                     }
                     CU_ASSERT(memcmp(&before, &settings, sizeof(settings))
                               == 0);
-                    CU_ASSERT(wt_error_logs == 1 && ctx->started);
+                    CU_ASSERT(ctx->started);
+#ifndef XQC_DISABLE_LOG
+                    CU_ASSERT(wt_error_logs == 1);
+#else
+                    CU_ASSERT(wt_error_logs == 0);
+#endif
                     CU_ASSERT(conn.h3_conn_callbacks.h3_conn_create_notify
                               == ctx->app_conn_callbacks.h3_conn_create_notify);
                     xqc_stream_callbacks_t *stream_callbacks =
@@ -1327,6 +1367,12 @@ wt_dgram_destroy_on_read(xqc_wt_session_t *session,
 void
 xqc_test_wt_datagram_retirement(void)
 {
+#if !defined(XQC_DISABLE_LOG) && !defined(XQC_ONLY_ERROR_LOG)
+    const unsigned log_enabled = 1;
+#else
+    const unsigned log_enabled = 0;
+#endif
+
     /* Draft-16 Sections 4.5 and 6: closed sessions retain no early data. */
     xqc_wt_ctx_t ctx;
     xqc_memzero(&ctx, sizeof(ctx));
@@ -1352,13 +1398,15 @@ xqc_test_wt_datagram_retirement(void)
     cbs.datagram_read_notify(&transport, NULL, "\x02x", 2, 1);
     CU_ASSERT(conn->pending_count == 3 && conn->pending_bytes == 3);
     cbs.datagram_read_notify(&transport, NULL, "\x02x", 2, 1);
-    CU_ASSERT(wt_drop_limit == 1 && conn->pending_count == 3);
+    CU_ASSERT(conn->pending_count == 3);
+    CU_ASSERT(wt_drop_limit == log_enabled);
     xqc_wt_session_notify_closed(first);
     CU_ASSERT(conn->pending_count == 1 && conn->pending_bytes == 1);
     cbs.datagram_read_notify(&transport, NULL, "\x01x", 2, 1);
-    CU_ASSERT(wt_drop_normal == 1 && wt_drop_limit == 1);
+    CU_ASSERT(wt_drop_normal == log_enabled && wt_drop_limit == log_enabled);
     cbs.datagram_read_notify(&transport, NULL, "\x3fx", 2, 1);
-    CU_ASSERT(wt_drop_limit == 2 && conn->pending_count == 1);
+    CU_ASSERT(conn->pending_count == 1);
+    CU_ASSERT(wt_drop_limit == 2 * log_enabled);
     xqc_wt_session_t *second = xqc_wt_session_init(8, conn, NULL);
     CU_ASSERT_PTR_NOT_NULL_FATAL(second);
     second->open = XQC_TRUE;

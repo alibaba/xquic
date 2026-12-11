@@ -295,15 +295,16 @@ xqc_engine_conns_pq_create(xqc_config_t *config, uint8_t is_wakeup)
         capacity, xqc_default_allocator, 
         xqc_pq_revert_cmp, xqc_engine_conn_pq_operator))
     {
-        goto fail;
+        /*
+         * A failed xqc_pq_init() allocated nothing and set no allocator,
+         * so there is nothing for xqc_pq_destroy() to free, and its free
+         * callback is NULL.
+         */
+        xqc_free(q);
+        return NULL;
     }
 
     return q;
-
-fail:
-    xqc_pq_destroy(q);
-    xqc_free(q);
-    return NULL;
 }
 
 
@@ -1314,8 +1315,17 @@ process:
 
     xqc_conn_process_packet_recved_path(conn, &scid, packet_in_size, recv_time);
 
-    xqc_timer_set(&conn->conn_timer_manager, XQC_TIMER_CONN_IDLE,
-                  recv_time, xqc_conn_get_idle_timeout(conn) * 1000);
+    /*
+     * RFC 9000 Section 10.1: a received packet restarts the idle timer of an
+     * open connection. A closing or draining connection ends with its
+     * closing or draining timer, or with its idle timeout when the closing
+     * timer expired before its CONNECTION_CLOSE was sent: the packets that
+     * anyone who knows its connection ID can send must not keep it.
+     */
+    if (conn->conn_state < XQC_CONN_STATE_CLOSING) {
+        xqc_timer_set(&conn->conn_timer_manager, XQC_TIMER_CONN_IDLE, recv_time,
+                      xqc_conn_get_idle_timeout(conn) * 1000);
+    }
 
 after_process:
     xqc_engine_remove_wakeup_queue(engine, conn);
@@ -1445,18 +1455,21 @@ xqc_engine_unregister_alpn(xqc_engine_t *engine, const char *alpn, size_t alpn_l
     xqc_list_head_t *pos, *next;
     xqc_alpn_registration_t *alpn_reg;
 
+    if (NULL == alpn || 0 == alpn_len) {
+        return -XQC_EPARAM;
+    }
+
     xqc_list_for_each_safe(pos, next, &engine->alpn_reg_list) {
         alpn_reg = xqc_list_entry(pos, xqc_alpn_registration_t, head);
-        if (alpn_reg && alpn_len == alpn_reg->alpn_len
+        if (alpn_len == alpn_reg->alpn_len
             && xqc_memcmp(alpn, alpn_reg->alpn, alpn_len) == 0)
         {
             xqc_list_del(&alpn_reg->head);
 
-            /* remove registration */
-            if (alpn_reg->alpn) {
-                xqc_free(alpn_reg->alpn);
-            }
-
+            /*
+             * remove registration, whose alpn xqc_engine_add_alpn() allocated
+             */
+            xqc_free(alpn_reg->alpn);
             xqc_free(alpn_reg);
 
             return xqc_tls_ctx_unregister_alpn(engine->tls_ctx, alpn, alpn_len);

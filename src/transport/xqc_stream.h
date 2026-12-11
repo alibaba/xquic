@@ -360,6 +360,16 @@ void xqc_destroy_write_buff(xqc_stream_write_buff_t *write_buff);
 
 void xqc_destroy_frame_list(xqc_list_head_t *head);
 
+/*
+ * release the connection-level budget held by a stream's buffered
+ * frames (idempotent)
+ */
+void xqc_release_buffered_frames_budget(xqc_connection_t *conn,
+                                        xqc_stream_t     *stream);
+
+/* release the budget held by one buffered frame node after unlinking it */
+void xqc_release_buffered_frame(xqc_connection_t *conn, xqc_stream_t *stream);
+
 void xqc_destroy_write_buff_list(xqc_list_head_t *head);
 
 void xqc_stream_refcnt_add(xqc_stream_t *stream);

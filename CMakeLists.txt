@@ -16,6 +16,7 @@ option (XQC_NO_PID_PACKET_PROCESS "do not expose path_id in xqc_engine_packet_pr
 option (XQC_PROTECT_POOL_MEM "enable write protection for pool memory (for debug)" OFF)
 option (XQC_COMPAT_DUPLICATE "qpack compat dup" OFF)
 option (XQC_ENABLE_WEBTRANSPORT "enable native WebTransport" OFF)
+option (XQC_ENABLE_MOQ "enable MoQ" OFF)
 option (XQC_ENABLE_WEBTRANSPORT_INTEROP
     "build WebTransport interop applications" OFF)
 if(XQC_ENABLE_WEBTRANSPORT_INTEROP AND NOT XQC_ENABLE_WEBTRANSPORT)
@@ -111,13 +112,23 @@ if(ANDROID_ABI OR PLATFORM MATCHES "mac")
     endif()
 endif()
 
+# GCC and Clang options, MinGW-w64 GCC included; cl.exe takes none of them
 if(NOT (CMAKE_C_COMPILER_ID MATCHES "MSVC" OR CMAKE_CXX_COMPILER_ID MATCHES "MSVC"))
     set(CMAKE_C_FLAGS_OPTION "-Werror -Wno-unused -Wno-pointer-sign -Wno-format-security ")
 endif()
 
+# The sources are C11, with _Static_assert declarations. cl.exe ignores
+# -std=gnu11 and, without /std:c11 (Visual Studio 2019 16.8 and later),
+# compiles its legacy C dialect, which has no _Static_assert.
+if(MSVC)
+    set(XQC_C_STD_FLAG "/std:c11")
+else()
+    set(XQC_C_STD_FLAG "-std=gnu11")
+endif()
+
 # C_FLAGS
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -g -O2 -std=gnu11 -Wall ${CMAKE_C_FLAGS_OPTION} -DNDEBUG_PRINT -DNPRINT_MALLOC ")
-set(CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS} -g -O0 -std=gnu11 -Wall ${CMAKE_C_FLAGS_OPTION} -DNDEBUG_PRINT -DNPRINT_MALLOC -DXQC_DEBUG ")
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -g -O2 ${XQC_C_STD_FLAG} -Wall ${CMAKE_C_FLAGS_OPTION} -DNDEBUG_PRINT -DNPRINT_MALLOC ")
+set(CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS} -g -O0 ${XQC_C_STD_FLAG} -Wall ${CMAKE_C_FLAGS_OPTION} -DNDEBUG_PRINT -DNPRINT_MALLOC -DXQC_DEBUG ")
 
 if(XQC_PING_ATTACK_PROTECT)
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -DXQC_PING_ATTACK_PROTECT")
@@ -130,7 +141,6 @@ endif()
 
 if(CMAKE_SYSTEM_NAME MATCHES "Windows")
     add_definitions(-DXQC_SYS_WINDOWS=1)
-    set(CMAKE_C_FLAGS_OPTION " ")
 endif()
 
 
@@ -193,6 +203,9 @@ endif()
 
 # testing
 if(XQC_ENABLE_TESTING)
+    # Root-level enable_testing() so ctest discovers add_test registrations in
+    # every tested subdirectory (tests/, moq/tests/), not just tests/.
+    enable_testing()
     add_subdirectory(tests)
     add_subdirectory(demo)
     add_subdirectory(mini)
@@ -293,7 +306,8 @@ set(
     "src/transport/fec_schemes/xqc_galois_calculation.c"
 )
 
-if(XQC_ENABLE_XOR)
+# the packet mask scheme XORs its symbols with the XOR scheme's code
+if(XQC_ENABLE_XOR OR XQC_ENABLE_PKM)
     set(
         FEC_FRAMEWORK_SOURCE
         ${FEC_FRAMEWORK_SOURCE}

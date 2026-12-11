@@ -14,7 +14,9 @@
 #include "xquic/xquic_typedef.h"
 #include "xquic/xquic.h"
 #include "src/common/xqc_str.h"
+#include "src/common/utils/vint/xqc_variable_len_int.h"
 #include "xqc_common_test.h"
+#include "xqc_test_clock.h"
 #include "src/transport/xqc_conn.h"
 
 
@@ -110,6 +112,7 @@ xqc_test_server_buffers_received_zero_rtt(void)
     CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
     conn->conn_type = XQC_CONN_TYPE_SERVER;
 
+    memset(&packet_in, 0, sizeof(packet_in));
     xqc_packet_in_init(&packet_in,
                        (unsigned char *)XQC_TEST_ZERO_RTT_PACKET,
                        sizeof(XQC_TEST_ZERO_RTT_PACKET) - 1, NULL, 0, 0);
@@ -121,6 +124,81 @@ xqc_test_server_buffers_received_zero_rtt(void)
     CU_ASSERT_TRUE(conn->conn_flag & XQC_CONN_FLAG_HAS_0RTT);
 
     conn->conn_type = XQC_CONN_TYPE_CLIENT;
+    xqc_engine_destroy(conn->engine);
+}
+
+
+static void xqc_test_write_initial_token(xqc_connection_t *conn,
+    xqc_conn_type_t role, size_t expected_len);
+
+static void
+xqc_test_write_initial_token(xqc_connection_t *conn, xqc_conn_type_t role,
+    size_t expected_len)
+{
+    xqc_conn_type_t original_role = conn->conn_type;
+    xqc_packet_out_t *packet_out;
+    const unsigned char *token_field;
+    int length_size;
+    uint64_t token_len;
+
+    conn->conn_type = role;
+    packet_out = xqc_write_new_packet(conn, XQC_PTYPE_INIT);
+    conn->conn_type = original_role;
+    CU_ASSERT_PTR_NOT_NULL_FATAL(packet_out);
+
+    token_field = packet_out->po_buf + XQC_PACKET_LONG_HEADER_PREFIX_LENGTH
+                  + 1 + conn->dcid_set.current_dcid.cid_len
+                  + 1 + conn->scid_set.user_scid.cid_len;
+    length_size = xqc_vint_read(token_field, packet_out->po_ppktno, &token_len);
+    CU_ASSERT_FATAL(length_size > 0);
+    CU_ASSERT_EQUAL(token_len, expected_len);
+    CU_ASSERT_EQUAL(packet_out->po_ppktno - token_field,
+                    length_size + expected_len + XQC_LONG_HEADER_LENGTH_BYTE);
+    if (expected_len > 0 && token_len == expected_len
+        && (size_t)(packet_out->po_ppktno - token_field)
+           >= length_size + expected_len)
+    {
+        CU_ASSERT_EQUAL(memcmp(token_field + length_size, conn->conn_token,
+                               expected_len), 0);
+    }
+}
+
+
+void
+xqc_test_client_initial_writes_token(void)
+{
+    unsigned char token[64];
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+
+    memset(token, 0xA5, sizeof(token));
+    conn->conn_token_len = sizeof(token);
+    memcpy(conn->conn_token, token, sizeof(token));
+    xqc_test_write_initial_token(conn, XQC_CONN_TYPE_CLIENT, sizeof(token));
+    CU_ASSERT_EQUAL(conn->conn_token_len, sizeof(token));
+    CU_ASSERT_EQUAL(memcmp(conn->conn_token, token, sizeof(token)), 0);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+
+void
+xqc_test_server_initial_omits_token(void)
+{
+    static const unsigned char token[] = "received token";
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+
+    conn->conn_token_len = 0;
+    xqc_test_write_initial_token(conn, XQC_CONN_TYPE_SERVER, 0);
+
+    /* RFC 9000 Section 17.2.2 also applies after token validation. */
+    conn->conn_token_len = sizeof(token) - 1;
+    memcpy(conn->conn_token, token, conn->conn_token_len);
+    xqc_test_write_initial_token(conn, XQC_CONN_TYPE_SERVER, 0);
+    CU_ASSERT_EQUAL(conn->conn_token_len, sizeof(token) - 1);
+    CU_ASSERT_EQUAL(memcmp(conn->conn_token, token, sizeof(token) - 1), 0);
+
     xqc_engine_destroy(conn->engine);
 }
 
@@ -179,6 +257,17 @@ xqc_test_server_write(const unsigned char *buf, size_t size,
     return size;
 }
 
+/*
+ * A server must have it: without it, xquic accepts the connection again,
+ * with a new TLS instance, for each Initial packet it receives.
+ */
+static int
+xqc_test_server_accept(xqc_engine_t *engine, xqc_connection_t *conn,
+    const xqc_cid_t *cid, void *user_data)
+{
+    return 0;
+}
+
 int
 xqc_test_server_conn_create_notify(xqc_connection_t *conn, const xqc_cid_t *cid,
     void *user_data, void *conn_proto_data)
@@ -226,7 +315,7 @@ xqc_test_set_event_timer(xqc_msec_t wake_after, void *engine_user_data)
 xqc_engine_t *
 test_create_engine_buf_server(test_ctx *tctx)
 {
-    xqc_engine_ssl_config_t  engine_ssl_config;
+    xqc_engine_ssl_config_t  engine_ssl_config = {0};
     engine_ssl_config.private_key_file = "./server.key";
     engine_ssl_config.cert_file = "./server.crt";
     engine_ssl_config.ciphers = XQC_TLS_CIPHERS;
@@ -239,6 +328,7 @@ test_create_engine_buf_server(test_ctx *tctx)
     };
 
     xqc_transport_callbacks_t tcbs = {
+        .server_accept = xqc_test_server_accept,
         .write_socket = xqc_test_server_write,
     };
 
@@ -264,7 +354,7 @@ test_create_engine_buf_server(test_ctx *tctx)
 xqc_engine_t *
 test_create_engine_buf_client(test_ctx *tctx)
 {
-    xqc_engine_ssl_config_t  engine_ssl_config;
+    xqc_engine_ssl_config_t  engine_ssl_config = {0};
     engine_ssl_config.private_key_file = "./server.key";
     engine_ssl_config.cert_file = "./server.crt";
     engine_ssl_config.ciphers = XQC_TLS_CIPHERS;
@@ -318,9 +408,11 @@ xqc_test_packet_encrypt_hp_sample_boundary()
 
     struct sockaddr_in6 peer_addr;
     socklen_t peer_addrlen = sizeof(peer_addr);
+    memset(&peer_addr, 0, sizeof(peer_addr));
 
     struct sockaddr_in6 local_addr;
     socklen_t local_addrlen = sizeof(local_addr);
+    memset(&local_addr, 0, sizeof(local_addr));
 
     xqc_engine_packet_process(svr_tctx.engine, cli_tctx.buf, cli_tctx.buf_len,
                               (struct sockaddr *)&local_addr, local_addrlen,
@@ -365,6 +457,7 @@ xqc_test_empty_pkt()
     test_ctx         cli_tctx   = {0};
     xqc_packet_out_t *po        = NULL;
 
+    xqc_test_clock_start();
     svr_tctx.engine = test_create_engine_buf_server(&svr_tctx);
     cli_tctx.engine = test_create_engine_buf_client(&cli_tctx);
 
@@ -392,14 +485,17 @@ xqc_test_empty_pkt()
 
     struct sockaddr_in6 peer_addr;
     socklen_t peer_addrlen = sizeof(peer_addr);
+    memset(&peer_addr, 0, sizeof(peer_addr));
 
     struct sockaddr_in6 local_addr;
     socklen_t local_addrlen = sizeof(local_addr);
+    memset(&local_addr, 0, sizeof(local_addr));
 
     /* server will process the initial packet and get the secret of initial pns */
     xqc_engine_packet_process(svr_tctx.engine, cli_tctx.buf, cli_tctx.buf_len,
                               (struct sockaddr *)&local_addr, local_addrlen,
-                              (struct sockaddr *)&peer_addr, peer_addrlen, xqc_now(), &svr_tctx);
+                              (struct sockaddr *)&peer_addr, peer_addrlen,
+                              xqc_test_clock_now(), &svr_tctx);
 
     CU_ASSERT(svr_tctx.c != NULL);
     if (svr_tctx.c == NULL) {
@@ -434,7 +530,8 @@ xqc_test_empty_pkt()
 
     /* server decrypt the Initial pkt */
     ret = xqc_conn_process_packet(svr_tctx.c, cli_tctx.c->enc_pkt,
-                                  cli_tctx.c->enc_pkt_len, xqc_now());
+                                  cli_tctx.c->enc_pkt_len,
+                                  xqc_test_clock_now());
     CU_ASSERT(svr_tctx.c->conn_err == TRA_PROTOCOL_VIOLATION);
 
 
@@ -456,6 +553,7 @@ finish:
         }
         xqc_engine_destroy(svr_tctx.engine);
     }
+    xqc_test_clock_stop();
 }
 
 
@@ -505,6 +603,7 @@ xqc_test_coalesced_setup(test_ctx *cli, test_ctx *svr)
     xqc_conn_ssl_config_t conn_ssl_config;
     const xqc_cid_t *cid;
 
+    xqc_test_clock_start();
     svr->engine = test_create_engine_buf_server(svr);
     cli->engine = test_create_engine_buf_client(cli);
     if (svr->engine == NULL || cli->engine == NULL) {
@@ -525,9 +624,8 @@ xqc_test_coalesced_setup(test_ctx *cli, test_ctx *svr)
     memset(&local_addr, 0, sizeof(local_addr));
     xqc_engine_packet_process(svr->engine, cli->buf, cli->buf_len,
                               (struct sockaddr *)&local_addr,
-                              sizeof(local_addr),
-                              (struct sockaddr *)&peer_addr,
-                              sizeof(peer_addr), xqc_now(), svr);
+                              sizeof(local_addr), (struct sockaddr *)&peer_addr,
+                              sizeof(peer_addr), xqc_test_clock_now(), svr);
 
     return svr->c == NULL ? XQC_ERROR : XQC_OK;
 }
@@ -549,6 +647,8 @@ xqc_test_coalesced_teardown(test_ctx *cli, test_ctx *svr)
         }
         xqc_engine_destroy(svr->engine);
     }
+
+    xqc_test_clock_stop();
 }
 
 
@@ -655,8 +755,8 @@ xqc_test_coalesced_matching_dcid_processed(void)
 
     memcpy(datagram, first, first_size);
     memcpy(datagram + first_size, second, second_size);
-    ret = xqc_conn_process_packet(svr.c, datagram,
-                                  first_size + second_size, xqc_now());
+    ret = xqc_conn_process_packet(svr.c, datagram, first_size + second_size,
+                                  xqc_test_clock_now());
 
     CU_ASSERT_EQUAL(ret, XQC_OK);
     CU_ASSERT_NOT_EQUAL(svr.c->conn_close_recv_time, 0);
@@ -717,8 +817,8 @@ xqc_test_coalesced_mismatching_dcid_ignored(void)
 
     memcpy(datagram, first, first_size);
     memcpy(datagram + first_size, second, second_size);
-    ret = xqc_conn_process_packet(svr.c, datagram,
-                                  first_size + second_size, xqc_now());
+    ret = xqc_conn_process_packet(svr.c, datagram, first_size + second_size,
+                                  xqc_test_clock_now());
 
     CU_ASSERT_EQUAL(ret, XQC_OK);
     CU_ASSERT_EQUAL(svr.c->conn_close_recv_time, 0);
@@ -753,7 +853,8 @@ xqc_test_coalesced_mismatching_dcid_ignored(void)
     memcpy(datagram + offset, third, third_size);
     offset += third_size;
 
-    ret = xqc_conn_process_packet(svr.c, datagram, offset, xqc_now());
+    ret = xqc_conn_process_packet(svr.c, datagram, offset,
+                                  xqc_test_clock_now());
     CU_ASSERT_EQUAL(ret, XQC_OK);
     CU_ASSERT_NOT_EQUAL(svr.c->conn_close_recv_time, 0);
     CU_ASSERT(svr.c->conn_state >= XQC_CONN_STATE_DRAINING);
@@ -801,7 +902,7 @@ xqc_test_coalesced_initial_datagram_minimum(void)
 
     /* RFC 9000 Sections 12.2 and 14.1 allow expansion by coalescing. */
     ret = xqc_conn_process_packet(svr.c, datagram, sizeof(datagram),
-                                  xqc_now());
+                                  xqc_test_clock_now());
 
     CU_ASSERT_EQUAL(ret, XQC_OK);
     CU_ASSERT_NOT_EQUAL(svr.c->conn_close_recv_time, 0);
@@ -850,7 +951,7 @@ xqc_test_coalesced_initial_datagram_too_small(void)
 
     /* RFC 9000 Section 14.1 rejects an undersized Initial datagram. */
     ret = xqc_conn_process_packet(svr.c, datagram, sizeof(datagram),
-                                  xqc_now());
+                                  xqc_test_clock_now());
 
     CU_ASSERT_EQUAL(ret, XQC_OK);
     CU_ASSERT_EQUAL(svr.c->conn_err, TRA_PROTOCOL_VIOLATION);

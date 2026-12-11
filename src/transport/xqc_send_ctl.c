@@ -75,6 +75,23 @@ xqc_send_ctl_on_dgram_dropped(xqc_connection_t *conn, xqc_packet_out_t *po)
 int
 xqc_send_ctl_indirectly_ack_or_drop_po(xqc_connection_t *conn, xqc_packet_out_t *packet_out)
 {
+    xqc_packet_out_t *origin = packet_out->po_origin;
+    xqc_bool_t acked, dropped;
+
+    /*
+     * Loss detection calls this for every unacked packet of every path. Only
+     * a packet acknowledged, itself or through its original, and a dropped
+     * datagram have something to do here: look the path up, which walks the
+     * path list, for them alone.
+     */
+    acked = packet_out->po_acked || (origin && origin->po_acked);
+    dropped = (packet_out->po_frame_types & XQC_FRAME_BIT_DATAGRAM)
+              && ((packet_out->po_flag & XQC_POF_DROPPED_DGRAM)
+                  || (origin && (origin->po_flag & XQC_POF_DROPPED_DGRAM)));
+    if (!acked && !dropped) {
+        return XQC_FALSE;
+    }
+
     xqc_path_ctx_t *path = xqc_conn_find_path_by_path_id(conn, packet_out->po_path_id);
     if (path == NULL) {
         return XQC_FALSE;
@@ -83,10 +100,8 @@ xqc_send_ctl_indirectly_ack_or_drop_po(xqc_connection_t *conn, xqc_packet_out_t 
     xqc_send_ctl_t *send_ctl = path->path_send_ctl;
     xqc_send_queue_t *send_queue = conn->conn_send_queue;
 
-    if (packet_out->po_acked
-        || (packet_out->po_origin && packet_out->po_origin->po_acked))
-    {
-        if (packet_out->po_origin && packet_out->po_origin->po_acked) {
+    if (acked) {
+        if (origin && origin->po_acked) {
             /* We should not do congestion control here. */
             xqc_send_ctl_on_packet_acked(send_ctl, packet_out, 0, 0);
         }
@@ -94,17 +109,9 @@ xqc_send_ctl_indirectly_ack_or_drop_po(xqc_connection_t *conn, xqc_packet_out_t 
         return XQC_TRUE;
     }
 
-    if (packet_out->po_frame_types & XQC_FRAME_BIT_DATAGRAM) {
-        if ((packet_out->po_flag & XQC_POF_DROPPED_DGRAM)
-            || (packet_out->po_origin && (packet_out->po_origin->po_flag & XQC_POF_DROPPED_DGRAM)))
-        {
-            xqc_send_ctl_on_dgram_dropped(conn, packet_out);
-            xqc_send_queue_maybe_remove_unacked(packet_out, send_queue, path);
-            return XQC_TRUE;
-        }
-    }
-
-    return XQC_FALSE;
+    xqc_send_ctl_on_dgram_dropped(conn, packet_out);
+    xqc_send_queue_maybe_remove_unacked(packet_out, send_queue, path);
+    return XQC_TRUE;
 }
 
 
@@ -780,6 +787,16 @@ xqc_send_ctl_on_packet_sent(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc_
     if (packet_out->po_frame_types & XQC_FRAME_BIT_CONNECTION_CLOSE) {
         if (send_ctl->ctl_conn->conn_close_send_time == 0) {
             send_ctl->ctl_conn->conn_close_send_time = now;
+
+            /*
+             * RFC 9000 Section 10.2: the closing state starts once the
+             * CONNECTION_CLOSE is sent, and lasts three times the PTO.
+             */
+            if (send_ctl->ctl_conn->conn_state == XQC_CONN_STATE_CLOSING) {
+                xqc_timer_set(&send_ctl->ctl_conn->conn_timer_manager,
+                              XQC_TIMER_CONN_DRAINING, now,
+                              3 * xqc_conn_get_max_pto(send_ctl->ctl_conn));
+            }
         }
     }
 
@@ -930,15 +947,17 @@ xqc_send_ctl_on_ack_received(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc
                 need_del_record = 1;
             }
 
-            xqc_log(conn->log, XQC_LOG_DEBUG,
+            xqc_log(
+                conn->log, XQC_LOG_DEBUG,
                 "|conn:%p|path:%ui|pkt_num:%ui|origin_pktnum:%ui|size:%ud|pns:%d|pkt_type:%s|frame:%s|conn_state:%s|frame_largest_ack:%ui|path_largest_ack:%ui|",
                 conn, send_ctl->ctl_path->path_id, packet_out->po_pkt.pkt_num,
-                (xqc_packet_number_t)packet_out->po_origin ? packet_out->po_origin->po_pkt.pkt_num : 0,
+                packet_out->po_origin ? packet_out->po_origin->po_pkt.pkt_num
+                                      : 0,
                 packet_out->po_used_size, pns,
                 xqc_pkt_type_2_str(packet_out->po_pkt.pkt_type),
                 xqc_frame_type_2_str(conn->engine, packet_out->po_frame_types),
-                xqc_conn_state_2_str(conn->conn_state),
-                frame_largest_ack, send_ctl->ctl_largest_acked[pns]);
+                xqc_conn_state_2_str(conn->conn_state), frame_largest_ack,
+                send_ctl->ctl_largest_acked[pns]);
 
             // 更新sample
             xqc_update_sample(&send_ctl->sampler, packet_out, send_ctl, ack_recv_time);
@@ -1293,8 +1312,12 @@ xqc_send_ctl_detect_lost(xqc_send_ctl_t *send_ctl, xqc_send_queue_t *send_queue,
     /* Minimum time of kGranularity before packets are deemed lost. */
     loss_delay = xqc_max(loss_delay, XQC_kGranularity * 1000);
 
-    /* Packets sent before this time are deemed lost. */
-    xqc_usec_t lost_send_time = now - loss_delay;
+    /*
+     * Packets sent before this time are deemed lost: sent_time + loss_delay
+     * <= now, which is compared without now - loss_delay, as that wraps
+     * around when now is below loss_delay (RFC 9002 Appendix A.10).
+     */
+    xqc_usec_t lost_send_time = now > loss_delay ? now - loss_delay : 0;
 
     /* Packets with packet numbers before this are deemed lost. */
     /* 若 lost_pn == XQC_MAX_UINT64_VALUE, 无丢包 */
@@ -1323,9 +1346,10 @@ xqc_send_ctl_detect_lost(xqc_send_ctl_t *send_ctl, xqc_send_queue_t *send_queue,
         }
 
         /* Mark packet as lost, or set time when it should be marked. */
-        if (po->po_sent_time <= lost_send_time
-			|| (lost_pn != XQC_MAX_UINT64_VALUE && po->po_pkt.pkt_num <= lost_pn))
-		{
+        if (po->po_sent_time + loss_delay <= now
+            || (lost_pn != XQC_MAX_UINT64_VALUE
+                && po->po_pkt.pkt_num <= lost_pn))
+        {
             if (po->po_flag & XQC_POF_IN_FLIGHT) {
 
                 /* RFC 9000 Section 14.4: the loss of a PMTU probe is not a
@@ -1732,7 +1756,7 @@ xqc_send_ctl_get_pto_time_and_space(xqc_send_ctl_t *send_ctl, xqc_usec_t now, xq
     double  backoff = xqc_send_ctl_pow_x(c->conn_settings.pto_backoff_factor, send_ctl->ctl_pto_count);
 
     /* set a cap to avoid PTO timeout overflow */
-    backoff = xqc_min(backoff, 1 << 16);
+    backoff = xqc_min(backoff, 1 << XQC_PTO_BACKOFF_MAX_EXP);
 
     /* get pto duration */
     if (c->conn_settings.control_pto_value) {
@@ -1751,11 +1775,13 @@ xqc_send_ctl_get_pto_time_and_space(xqc_send_ctl_t *send_ctl, xqc_usec_t now, xq
     }
 
     duration *= backoff;
-    
-    xqc_log(c->log, XQC_LOG_DEBUG, 
-            "|srtt:%ud|rtt_var:%ud|pto_duration:%ud|backoff_factor:%.2f|backoff:%.2f|pto_cnt:%d|max_ack_delay:%d|",
-            send_ctl->ctl_srtt, send_ctl->ctl_rttvar, duration, 
-            c->conn_settings.pto_backoff_factor, backoff, pto_cnt, c->remote_settings.max_ack_delay);
+
+    xqc_log(
+        c->log, XQC_LOG_DEBUG,
+        "|srtt:%ui|rtt_var:%ui|pto_duration:%ui|backoff_factor:%.2f|backoff:%.2f|pto_cnt:%d|max_ack_delay:%ui|",
+        send_ctl->ctl_srtt, send_ctl->ctl_rttvar, duration,
+        c->conn_settings.pto_backoff_factor, backoff, pto_cnt,
+        c->remote_settings.max_ack_delay);
 
     /* Arm PTO from now when there are no inflight packets */
     if (send_ctl->ctl_bytes_in_flight == 0) {

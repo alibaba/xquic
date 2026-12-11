@@ -278,7 +278,7 @@ typedef struct {
     uint64_t                init_max_path_id;
 
     uint64_t                extended_ack_features;
-    /* Currently, max_receive_timestamps_per_ack must be less than or equal to 63. */
+    /* Clamped to 63 (XQC_MAX_RECEIVE_TIMESTAMPS_PER_ACK) on creation. */
     uint64_t                max_receive_timestamps_per_ack;
     uint64_t                receive_timestamps_exponent;
     uint64_t                enable_pmtud;
@@ -366,7 +366,7 @@ struct xqc_connection_s {
     unsigned char                   local_addr[sizeof(struct sockaddr_in6)];
     socklen_t                       local_addrlen;
 
-    char                            addr_str[2 * (XQC_MAX_CID_LEN + INET6_ADDRSTRLEN) + 10];
+    char                            addr_str[XQC_ADDR_STR_SIZE];
     size_t                          addr_str_len;
 
     unsigned char                   conn_token[XQC_MAX_TOKEN_LEN];
@@ -438,6 +438,16 @@ struct xqc_connection_s {
     xqc_usec_t                      conn_hsk_recv_time;
 
     xqc_conn_flow_ctl_t             conn_flow_ctl;
+
+    /*
+     * aggregate count of buffered STREAM frame nodes not yet consumed by the
+     * application across all application streams; bounded by
+     * conn_settings.max_buffered_stream_frames. Invariant: the CRYPTO
+     * pseudo-stream shares stream_data_in.buffered_frame_count but is never
+     * mirrored here (xqc_insert_crypto_frame() does not increment this), so
+     * the release helpers must never be called for a crypto stream.
+     */
+    uint64_t buffered_stream_frame_count;
 
     uint32_t                        wakeup_pq_index;
 
@@ -675,6 +685,9 @@ xqc_int_t xqc_conn_process_packet(xqc_connection_t *c, const unsigned char *pack
 
 void xqc_conn_process_packet_recved_path(xqc_connection_t *conn, xqc_cid_t *scid, 
     size_t packet_in_size, xqc_usec_t recv_time);
+
+/* record a received packet in the ACK ranges of its packet number space */
+void xqc_conn_record_single(xqc_connection_t *c, xqc_packet_in_t *packet_in);
 
 xqc_int_t xqc_conn_check_handshake_complete(xqc_connection_t *conn);
 

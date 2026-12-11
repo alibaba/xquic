@@ -153,8 +153,7 @@ mpns_loss_close_initial_pass=0
 mpns_loss_close_initial_attempt=1
 # A single attempt runs ~55s under 30 percent induced loss and frequently needs a
 # retry, so keep the retry budget in step with the registered --timeout: three
-# attempts need roughly 200s and the watchdog kills the whole group shell once it
-# fires.
+# attempts need roughly 200s and the watchdog ends the case once it fires.
 mpns_loss_close_initial_max_attempts=3
 while [ $mpns_loss_close_initial_attempt -le $mpns_loss_close_initial_max_attempts ]; do
     # Use 1-RTT setup on every attempt, independent of session state left

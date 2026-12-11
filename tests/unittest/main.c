@@ -123,6 +123,8 @@ main(int argc, char *argv[])
                         xqc_test_client_connect_active_queue_full)
         || !CU_add_test(pSuite, "xqc_test_reset_stream_frame_notify_last",
                         xqc_test_reset_stream_frame_notify_last)
+        || !CU_add_test(pSuite, "xqc_test_reset_stream_frame_final_size_checks",
+                        xqc_test_reset_stream_frame_final_size_checks)
         || !CU_add_test(pSuite,
                         "xqc_test_reset_stream_frame_closing_destroys_stream",
                         xqc_test_reset_stream_frame_closing_destroys_stream)
@@ -1032,6 +1034,8 @@ main(int argc, char *argv[])
                         xqc_test_conn_buffered_frame_reset_release)
         || !CU_add_test(pSuite, "xqc_test_conn_buffered_frame_config",
                         xqc_test_conn_buffered_frame_config)
+        || !CU_add_test(pSuite, "xqc_test_stream_frame_final_size",
+                        xqc_test_stream_frame_final_size)
         || !CU_add_test(pSuite,
                         "xqc_test_stop_sending_drops_queued_stream_packets",
                         xqc_test_stop_sending_drops_queued_stream_packets)

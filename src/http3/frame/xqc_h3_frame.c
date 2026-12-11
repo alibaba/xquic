@@ -148,6 +148,13 @@ xqc_h3_frm_parse_push_promise(const unsigned char *p, size_t sz, xqc_h3_frame_t 
         if (fin_t) {
             push_promise->count = 1;
         }
+
+        /*
+         * Stop after the Push ID: the caller checks it before the size
+         * limit of the encoded field section applies and the field
+         * section is buffered (RFC 9114 Sections 4.6 and 7.2.5).
+         */
+        return pos - p;
     }
     if (push_promise->count == 1 && sz > 0) {
         if (frame->len < xqc_vint_len_by_val(push_promise->push_id.vi)) {

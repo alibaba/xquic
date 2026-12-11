@@ -68,6 +68,8 @@ void xqc_test_h3_data_before_headers_rejected();
 /* issue #849: RFC 9114 §7.2.5 PUSH_PROMISE sender role */
 void xqc_test_h3_server_reserved_request_frame_accepted();
 void xqc_test_h3_server_push_promise_rejected();
+void xqc_test_h3_client_push_promise_rejected(void);
+void xqc_test_h3_push_promise_before_field_section(void);
 
 /* issue #746: RFC 9114 §4.2 forbidden connection-specific headers */
 void xqc_test_h3_message_error_enum();

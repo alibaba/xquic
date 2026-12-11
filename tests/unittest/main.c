@@ -536,6 +536,22 @@ main(int argc, char *argv[])
                         xqc_test_conn_close_reason_no_space)
         || !CU_add_test(pSuite, "xqc_test_conn_close_reason_too_long",
                         xqc_test_conn_close_reason_too_long)
+        || !CU_add_test(pSuite, "xqc_test_conn_closing_state_from_close_sent",
+                        xqc_test_conn_closing_state_from_close_sent)
+        || !CU_add_test(pSuite, "xqc_test_conn_close_sent_after_closing_period",
+                        xqc_test_conn_close_sent_after_closing_period)
+        || !CU_add_test(pSuite, "xqc_test_conn_close_blocked_until_sent",
+                        xqc_test_conn_close_blocked_until_sent)
+        || !CU_add_test(pSuite, "xqc_test_conn_close_blocked_then_peer_close",
+                        xqc_test_conn_close_blocked_then_peer_close)
+        || !CU_add_test(pSuite, "xqc_test_conn_close_blocked_then_reset",
+                        xqc_test_conn_close_blocked_then_reset)
+        || !CU_add_test(pSuite, "xqc_test_conn_close_blocked_idle_timeout",
+                        xqc_test_conn_close_blocked_idle_timeout)
+        || !CU_add_test(pSuite, "xqc_test_conn_peer_close_draining",
+                        xqc_test_conn_peer_close_draining)
+        || !CU_add_test(pSuite, "xqc_test_conn_stateless_reset_draining",
+                        xqc_test_conn_stateless_reset_draining)
         || !CU_add_test(pSuite, "xqc_test_conn_tls_error_first_writer_wins",
                         xqc_test_conn_tls_error_first_writer_wins)
         || !CU_add_test(pSuite, "xqc_test_conn_cert_verify_by_application",

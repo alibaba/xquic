@@ -1972,7 +1972,6 @@ xqc_send_ctl_check_anti_amplification(xqc_send_ctl_t *send_ctl, size_t send_byte
     return limit;
 }
 
-
 /*
  * RFC 9000 Sections 8.1, 8.2.1 and 8.2.2: until a server validates the peer
  * address of a new path, it sends to it at most anti_amplification_limit
@@ -1983,14 +1982,14 @@ xqc_send_ctl_check_anti_amplification(xqc_send_ctl_t *send_ctl, size_t send_byte
  * (xqc_send_ctl_check_anti_amplification()).
  */
 xqc_bool_t
-xqc_send_ctl_amplification_allows(xqc_send_ctl_t *send_ctl,
-    xqc_packet_out_t *packet_out, size_t pending)
+xqc_send_ctl_amplification_allows(xqc_send_ctl_t   *send_ctl,
+                                  xqc_packet_out_t *packet_out, size_t pending)
 {
-    xqc_connection_t   *conn = send_ctl->ctl_conn;
-    xqc_path_ctx_t     *path = send_ctl->ctl_path;
-    uint64_t            budget;
-    size_t              size;
-    xqc_bool_t          expand;
+    xqc_connection_t *conn = send_ctl->ctl_conn;
+    xqc_path_ctx_t   *path = send_ctl->ctl_path;
+    uint64_t          budget;
+    size_t            size;
+    xqc_bool_t        expand;
 
     if (conn->conn_type != XQC_CONN_TYPE_SERVER
         || xqc_path_is_initial_path(path)
@@ -1999,32 +1998,32 @@ xqc_send_ctl_amplification_allows(xqc_send_ctl_t *send_ctl,
         return !xqc_send_ctl_check_anti_amplification(send_ctl, pending);
     }
 
-    budget = xqc_anti_amplification_budget(send_ctl->ctl_bytes_recv,
-                 send_ctl->ctl_bytes_send + pending,
-                 conn->conn_settings.anti_amplification_limit);
+    budget = xqc_anti_amplification_budget(
+        send_ctl->ctl_bytes_recv, send_ctl->ctl_bytes_send + pending,
+        conn->conn_settings.anti_amplification_limit);
     size = packet_out->po_used_size + XQC_TLS_AEAD_OVERHEAD_MAX_LEN;
 
     if (packet_out->po_frame_types
         & (XQC_FRAME_BIT_PATH_CHALLENGE | XQC_FRAME_BIT_PATH_RESPONSE))
     {
         expand = budget >= XQC_PACKET_INITIAL_MIN_LENGTH;
-        packet_out->po_flag &= ~(XQC_POF_PATH_MIN_PADDING
-                                 | XQC_POF_NO_PATH_PADDING);
-        packet_out->po_flag |= expand ? XQC_POF_PATH_MIN_PADDING
-                                      : XQC_POF_NO_PATH_PADDING;
+        packet_out->po_flag
+            &= ~(XQC_POF_PATH_MIN_PADDING | XQC_POF_NO_PATH_PADDING);
+        packet_out->po_flag
+            |= expand ? XQC_POF_PATH_MIN_PADDING : XQC_POF_NO_PATH_PADDING;
         if (expand) {
             size = xqc_max(size, XQC_PACKET_INITIAL_MIN_LENGTH);
 
         } else if (packet_out->po_padding != NULL
                    && packet_out->po_padding
-                      < packet_out->po_buf + packet_out->po_used_size)
+                          < packet_out->po_buf + packet_out->po_used_size)
         {
             /*
              * a copy sent again, for a PTO or a loss, of a datagram that was
              * expanded when it first went out leaves its padding behind
              */
-            packet_out->po_used_size = packet_out->po_padding
-                                       - packet_out->po_buf;
+            packet_out->po_used_size
+                = packet_out->po_padding - packet_out->po_buf;
             packet_out->po_padding = NULL;
             packet_out->po_frame_types &= ~XQC_FRAME_BIT_PADDING;
             size = packet_out->po_used_size + XQC_TLS_AEAD_OVERHEAD_MAX_LEN;
@@ -2040,7 +2039,6 @@ xqc_send_ctl_amplification_allows(xqc_send_ctl_t *send_ctl,
 
     return size <= budget;
 }
-
 
 void
 xqc_send_ctl_rearm_ld_timer(xqc_send_ctl_t *send_ctl)

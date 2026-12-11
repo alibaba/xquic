@@ -264,15 +264,13 @@ xqc_test_path_validation_timeout_initial_rtt(void)
  */
 static xqc_bool_t
 xqc_test_new_path_allows(xqc_path_ctx_t *path, xqc_packet_out_t *po,
-    uint64_t frames, size_t len, size_t pending)
+                         uint64_t frames, size_t len, size_t pending)
 {
     xqc_memzero(po, sizeof(*po));
     po->po_frame_types = frames;
     po->po_used_size = len;
-    return xqc_send_ctl_amplification_allows(path->path_send_ctl, po,
-                                             pending);
+    return xqc_send_ctl_amplification_allows(path->path_send_ctl, po, pending);
 }
-
 
 /*
  * RFC 9000 Sections 8.1, 8.2.1 and 8.2.2: a server sends to the peer address
@@ -284,10 +282,10 @@ void
 xqc_test_new_path_anti_amplification(void)
 {
     xqc_connection_t *conn = test_engine_connect();
-    xqc_path_ctx_t *path;
-    xqc_send_ctl_t *send_ctl;
-    xqc_packet_out_t po;
-    size_t dgram = 30 + XQC_TLS_AEAD_OVERHEAD_MAX_LEN;
+    xqc_path_ctx_t   *path;
+    xqc_send_ctl_t   *send_ctl;
+    xqc_packet_out_t  po;
+    size_t            dgram = 30 + XQC_TLS_AEAD_OVERHEAD_MAX_LEN;
 
     CU_ASSERT_FATAL(conn != NULL);
     conn->conn_type = XQC_CONN_TYPE_SERVER;
@@ -299,52 +297,51 @@ xqc_test_new_path_anti_amplification(void)
 
     /* no byte received: not even the first datagram */
     CU_ASSERT_TRUE(xqc_send_ctl_check_anti_amplification(send_ctl, 0));
-    CU_ASSERT_FALSE(xqc_test_new_path_allows(path, &po,
-                        XQC_FRAME_BIT_PATH_RESPONSE, 30, 0));
+    CU_ASSERT_FALSE(xqc_test_new_path_allows(
+        path, &po, XQC_FRAME_BIT_PATH_RESPONSE, 30, 0));
 
     /* 38 bytes received: two small datagrams, unexpanded */
     send_ctl->ctl_bytes_recv = 38;
-    CU_ASSERT_TRUE(xqc_test_new_path_allows(path, &po,
-                       XQC_FRAME_BIT_PATH_RESPONSE, 30, 0));
+    CU_ASSERT_TRUE(xqc_test_new_path_allows(
+        path, &po, XQC_FRAME_BIT_PATH_RESPONSE, 30, 0));
     CU_ASSERT(po.po_flag & XQC_POF_NO_PATH_PADDING);
     CU_ASSERT_FALSE(path->path_challenge_unpadded);
-    CU_ASSERT_TRUE(xqc_test_new_path_allows(path, &po,
-                       XQC_FRAME_BIT_PATH_CHALLENGE, 30, dgram));
+    CU_ASSERT_TRUE(xqc_test_new_path_allows(
+        path, &po, XQC_FRAME_BIT_PATH_CHALLENGE, 30, dgram));
     CU_ASSERT(po.po_flag & XQC_POF_NO_PATH_PADDING);
     CU_ASSERT_TRUE(path->path_challenge_unpadded);
-    CU_ASSERT_FALSE(xqc_test_new_path_allows(path, &po,
-                        XQC_FRAME_BIT_PATH_CHALLENGE, 30, 2 * dgram));
+    CU_ASSERT_FALSE(xqc_test_new_path_allows(
+        path, &po, XQC_FRAME_BIT_PATH_CHALLENGE, 30, 2 * dgram));
 
     /* room for 1200 bytes: expanded to 1200 bytes, not more */
     send_ctl->ctl_bytes_recv = 400;
-    CU_ASSERT_TRUE(xqc_test_new_path_allows(path, &po,
-                       XQC_FRAME_BIT_PATH_RESPONSE, 30, 0));
+    CU_ASSERT_TRUE(xqc_test_new_path_allows(
+        path, &po, XQC_FRAME_BIT_PATH_RESPONSE, 30, 0));
     CU_ASSERT(po.po_flag & XQC_POF_PATH_MIN_PADDING);
     CU_ASSERT_FALSE(po.po_flag & XQC_POF_NO_PATH_PADDING);
-    CU_ASSERT_TRUE(xqc_test_new_path_allows(path, &po,
-                       XQC_FRAME_BIT_PATH_RESPONSE, 30, 1));
+    CU_ASSERT_TRUE(xqc_test_new_path_allows(
+        path, &po, XQC_FRAME_BIT_PATH_RESPONSE, 30, 1));
     CU_ASSERT(po.po_flag & XQC_POF_NO_PATH_PADDING);
 
     /* the bytes sent on the path count */
     send_ctl->ctl_bytes_send = 1200;
-    CU_ASSERT_FALSE(xqc_test_new_path_allows(path, &po,
-                        XQC_FRAME_BIT_STREAM, 30, 0));
+    CU_ASSERT_FALSE(
+        xqc_test_new_path_allows(path, &po, XQC_FRAME_BIT_STREAM, 30, 0));
 
     /* a validated path, and a client, are not limited */
     path->path_state = XQC_PATH_STATE_ACTIVE;
-    CU_ASSERT_TRUE(xqc_test_new_path_allows(path, &po,
-                       XQC_FRAME_BIT_PATH_CHALLENGE, 1300, 0));
+    CU_ASSERT_TRUE(xqc_test_new_path_allows(
+        path, &po, XQC_FRAME_BIT_PATH_CHALLENGE, 1300, 0));
     CU_ASSERT_FALSE(po.po_flag
                     & (XQC_POF_NO_PATH_PADDING | XQC_POF_PATH_MIN_PADDING));
     path->path_state = XQC_PATH_STATE_VALIDATING;
     conn->conn_type = XQC_CONN_TYPE_CLIENT;
-    CU_ASSERT_TRUE(xqc_test_new_path_allows(path, &po,
-                       XQC_FRAME_BIT_PATH_CHALLENGE, 1300, 0));
+    CU_ASSERT_TRUE(xqc_test_new_path_allows(
+        path, &po, XQC_FRAME_BIT_PATH_CHALLENGE, 1300, 0));
 
     xqc_test_path_validation_destroy_path(path);
     xqc_engine_destroy(conn->engine);
 }
-
 
 /*
  * a packet of len bytes with frames, expanded to 1200 bytes as when it first
@@ -352,7 +349,7 @@ xqc_test_new_path_anti_amplification(void)
  */
 static void
 xqc_test_new_path_expanded(xqc_connection_t *conn, xqc_packet_out_t *po,
-    unsigned char *buf, uint64_t frames, size_t len)
+                           unsigned char *buf, uint64_t frames, size_t len)
 {
     xqc_memzero(po, sizeof(*po));
     po->po_buf = buf;
@@ -361,7 +358,6 @@ xqc_test_new_path_expanded(xqc_connection_t *conn, xqc_packet_out_t *po,
     po->po_used_size = len;
     xqc_gen_padding_frame(conn, po);
 }
-
 
 /*
  * RFC 9000 Sections 8.2.1 and 8.2.2: a PATH_CHALLENGE or PATH_RESPONSE sent
@@ -377,11 +373,11 @@ xqc_test_new_path_anti_amplification_resend(void)
         XQC_FRAME_BIT_PATH_RESPONSE,
     };
     xqc_connection_t *conn = test_engine_connect();
-    unsigned char buf[XQC_PACKET_OUT_BUF_CAP];
-    xqc_path_ctx_t *path;
-    xqc_send_ctl_t *send_ctl;
-    xqc_packet_out_t po;
-    size_t len = 30, dgram = 30 + XQC_TLS_AEAD_OVERHEAD_MAX_LEN;
+    unsigned char     buf[XQC_PACKET_OUT_BUF_CAP];
+    xqc_path_ctx_t   *path;
+    xqc_send_ctl_t   *send_ctl;
+    xqc_packet_out_t  po;
+    size_t            len = 30, dgram = 30 + XQC_TLS_AEAD_OVERHEAD_MAX_LEN;
 
     CU_ASSERT_FATAL(conn != NULL);
     conn->conn_type = XQC_CONN_TYPE_SERVER;
@@ -434,14 +430,13 @@ xqc_test_new_path_anti_amplification_resend(void)
     xqc_engine_destroy(conn->engine);
 }
 
-
 /* the number of queued packets that carry a PATH_CHALLENGE */
 static int
 xqc_test_queued_path_challenges(xqc_connection_t *conn)
 {
-    xqc_list_head_t *pos;
+    xqc_list_head_t  *pos;
     xqc_packet_out_t *po;
-    int n = 0;
+    int               n = 0;
 
     xqc_list_for_each(pos, &conn->conn_send_queue->sndq_send_packets_high_pri)
     {
@@ -454,7 +449,6 @@ xqc_test_queued_path_challenges(xqc_connection_t *conn)
     return n;
 }
 
-
 /*
  * RFC 9000 Sections 8.2.1 and 8.2.3: a path validated by an unexpanded
  * PATH_CHALLENGE is challenged again with a new payload, now expanded.
@@ -463,9 +457,9 @@ void
 xqc_test_new_path_mtu_validation(void)
 {
     xqc_connection_t *conn = test_engine_connect();
-    unsigned char first[XQC_PATH_CHALLENGE_DATA_LEN];
-    xqc_path_ctx_t *path;
-    int queued;
+    unsigned char     first[XQC_PATH_CHALLENGE_DATA_LEN];
+    xqc_path_ctx_t   *path;
+    int               queued;
 
     CU_ASSERT_FATAL(conn != NULL);
     conn->conn_type = XQC_CONN_TYPE_SERVER;
@@ -486,8 +480,9 @@ xqc_test_new_path_mtu_validation(void)
         CU_ASSERT_FALSE(path->path_challenge_unpadded);
         CU_ASSERT_EQUAL(xqc_test_queued_path_challenges(conn),
                         queued + unpadded);
-        CU_ASSERT_EQUAL(memcmp(first, path->path_challenge_data,
-                               sizeof(first)) != 0, unpadded);
+        CU_ASSERT_EQUAL(memcmp(first, path->path_challenge_data, sizeof(first))
+                            != 0,
+                        unpadded);
 
         xqc_test_path_validation_destroy_path(path);
     }
@@ -495,14 +490,13 @@ xqc_test_new_path_mtu_validation(void)
     xqc_engine_destroy(conn->engine);
 }
 
-
 /* count the PATH_RESPONSE frames ignored as echoing no PATH_CHALLENGE */
 static void
 xqc_test_path_response_log_write(xqc_log_level_t lvl, const void *buf,
-    size_t size, void *user_data)
+                                 size_t size, void *user_data)
 {
-    int    *ignored = user_data;
-    char    line[XQC_MAX_LOG_LEN];
+    int *ignored = user_data;
+    char line[XQC_MAX_LOG_LEN];
 
     size = xqc_min(size, sizeof(line) - 1);
     memcpy(line, buf, size);
@@ -513,21 +507,20 @@ xqc_test_path_response_log_write(xqc_log_level_t lvl, const void *buf,
     }
 }
 
-
 /*
  * a server receives a PATH_RESPONSE frame echoing data on path 1: whether it
  * ignores it as echoing no PATH_CHALLENGE that it sent
  */
 static xqc_bool_t
-xqc_test_path_response_ignored(xqc_connection_t *conn,
-    const unsigned char *data)
+xqc_test_path_response_ignored(xqc_connection_t    *conn,
+                               const unsigned char *data)
 {
-    unsigned char           frame[1 + XQC_PATH_CHALLENGE_DATA_LEN];
-    xqc_packet_in_t         packet_in;
-    xqc_log_callbacks_t     callbacks = {0};
-    xqc_log_callbacks_t    *log_callbacks;
-    void                   *log_user_data;
-    int                     ignored = 0;
+    unsigned char        frame[1 + XQC_PATH_CHALLENGE_DATA_LEN];
+    xqc_packet_in_t      packet_in;
+    xqc_log_callbacks_t  callbacks = {0};
+    xqc_log_callbacks_t *log_callbacks;
+    void                *log_user_data;
+    int                  ignored = 0;
 
     /* the type of a PATH_RESPONSE frame, then its data */
     frame[0] = 0x1b;
@@ -554,7 +547,6 @@ xqc_test_path_response_ignored(xqc_connection_t *conn,
     return ignored > 0;
 }
 
-
 /*
  * RFC 9000 Sections 8.2.1 and 8.2.3: a PTO sends the unexpanded
  * PATH_CHALLENGE of a new path twice when no ACK told the server of its loss.
@@ -567,11 +559,11 @@ void
 xqc_test_new_path_mtu_challenge_keeps_payload(void)
 {
     xqc_connection_t *conn = test_engine_connect();
-    unsigned char sent[XQC_PATH_CHALLENGE_DATA_LEN];
-    unsigned char other[XQC_PATH_CHALLENGE_DATA_LEN];
-    xqc_path_ctx_t *path;
-    size_t pkt_out_size;
-    int queued;
+    unsigned char     sent[XQC_PATH_CHALLENGE_DATA_LEN];
+    unsigned char     other[XQC_PATH_CHALLENGE_DATA_LEN];
+    xqc_path_ctx_t   *path;
+    size_t            pkt_out_size;
+    int               queued;
 
     CU_ASSERT_FATAL(conn != NULL);
     conn->conn_type = XQC_CONN_TYPE_SERVER;
@@ -618,7 +610,6 @@ xqc_test_new_path_mtu_challenge_keeps_payload(void)
 
     xqc_engine_destroy(conn->engine);
 }
-
 
 void
 xqc_test_path_validation_timeout_current_pto_dominates(void)

@@ -179,13 +179,12 @@ xqc_generate_path_challenge_data(xqc_connection_t *conn, xqc_path_ctx_t *path)
                           path->path_challenge_data, XQC_PATH_CHALLENGE_DATA_LEN);
 }
 
-
 /* challenge the validated path in a datagram expanded to 1200 bytes */
 static void
 xqc_path_challenge_mtu(xqc_path_ctx_t *path)
 {
     xqc_connection_t *conn = path->parent_conn;
-    xqc_int_t ret;
+    xqc_int_t         ret;
 
     /*
      * RFC 9000 Section 8.2.3: a PATH_RESPONSE to the unexpanded PATH_CHALLENGE
@@ -1544,17 +1543,18 @@ xqc_path_get_validation_timeout(xqc_path_ctx_t *path)
 /* PATH_RESPONSE data echoing the current or the previous PATH_CHALLENGE */
 xqc_bool_t
 xqc_path_challenge_data_match(const xqc_path_ctx_t *path,
-    const unsigned char *data)
+                              const unsigned char  *data)
 {
-    if (memcmp(path->path_challenge_data, data,
-               XQC_PATH_CHALLENGE_DATA_LEN) == 0)
+    if (memcmp(path->path_challenge_data, data, XQC_PATH_CHALLENGE_DATA_LEN)
+        == 0)
     {
         return XQC_TRUE;
     }
 
     return path->path_challenge_prev_set
            && memcmp(path->path_challenge_prev, data,
-                     XQC_PATH_CHALLENGE_DATA_LEN) == 0;
+                     XQC_PATH_CHALLENGE_DATA_LEN)
+                  == 0;
 }
 
 void

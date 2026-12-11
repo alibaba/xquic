@@ -23,63 +23,63 @@
 #include "src/transport/xqc_packet_out.h"
 #include "src/transport/xqc_send_ctl.h"
 
-#define XQC_TEST_NP_QUEUE       64
-#define XQC_TEST_NP_DELAY       10000       /* one-way delay, microseconds */
-#define XQC_TEST_NP_NEVER       XQC_MAX_UINT64_VALUE
-#define XQC_TEST_NP_MAX_STEPS   100000
+#define XQC_TEST_NP_QUEUE 64
+#define XQC_TEST_NP_DELAY 10000 /* one-way delay, microseconds */
+#define XQC_TEST_NP_NEVER XQC_MAX_UINT64_VALUE
+#define XQC_TEST_NP_MAX_STEPS 100000
 #define XQC_TEST_NP_SERVER_PORT 4433
-#define XQC_TEST_NP_CLIENT_PORT 5555        /* of path 0, path n adds n */
+#define XQC_TEST_NP_CLIENT_PORT 5555 /* of path 0, path n adds n */
 
 typedef struct {
-    unsigned char           buf[XQC_CONN_MAX_UDP_PAYLOAD_SIZE];
-    size_t                  len;
-    uint64_t                path_id;
-    xqc_usec_t              arrival;
+    unsigned char buf[XQC_CONN_MAX_UDP_PAYLOAD_SIZE];
+    size_t        len;
+    uint64_t      path_id;
+    xqc_usec_t    arrival;
     /* sent by the server with less than 1200 bytes left under the limit */
-    xqc_bool_t              short_budget;
+    xqc_bool_t short_budget;
 } xqc_test_np_dgram_t;
 
 /* the datagrams in flight one way, in the order they arrive */
 typedef struct {
-    xqc_test_np_dgram_t     dgram[XQC_TEST_NP_QUEUE];
-    unsigned int            head;
-    unsigned int            n;
+    xqc_test_np_dgram_t dgram[XQC_TEST_NP_QUEUE];
+    unsigned int        head;
+    unsigned int        n;
 } xqc_test_np_queue_t;
 
 typedef struct xqc_test_np_s xqc_test_np_t;
 
 /* whether a case drops a datagram of len bytes that an end sends on path 1 */
 typedef xqc_bool_t (*xqc_test_np_drop_pt)(xqc_test_np_t *t,
-    xqc_bool_t from_server, size_t len);
+                                          xqc_bool_t from_server, size_t len);
 
 struct xqc_test_np_s {
-    xqc_engine_t           *client;
-    xqc_engine_t           *server;
-    xqc_connection_t       *client_conn;
-    xqc_connection_t       *server_conn;
-    xqc_usec_t              client_wake;
-    xqc_usec_t              server_wake;
-    xqc_test_np_queue_t     to_client;
-    xqc_test_np_queue_t     to_server;
-    xqc_test_np_drop_pt     drop;
-    xqc_bool_t              overflow;
+    xqc_engine_t       *client;
+    xqc_engine_t       *server;
+    xqc_connection_t   *client_conn;
+    xqc_connection_t   *server_conn;
+    xqc_usec_t          client_wake;
+    xqc_usec_t          server_wake;
+    xqc_test_np_queue_t to_client;
+    xqc_test_np_queue_t to_server;
+    xqc_test_np_drop_pt drop;
+    xqc_bool_t          overflow;
 
     /* path 1, as the test carried it */
-    unsigned int            client_sent;
-    unsigned int            client_unexpanded;
-    unsigned int            client_dropped;
-    unsigned int            server_sent;
-    unsigned int            server_dropped;
+    unsigned int client_sent;
+    unsigned int client_unexpanded;
+    unsigned int client_dropped;
+    unsigned int server_sent;
+    unsigned int server_dropped;
 
     /*
      * RFC 9000 Section 8.1: until the server validates the client address
      * of path 1, it sends to it at most three times the bytes it received
      * from it
      */
-    uint64_t                server_recv;
-    uint64_t                server_unvalidated;
-    xqc_bool_t              server_validated;
-    xqc_bool_t              amplified;
+    uint64_t   server_recv;
+    uint64_t   server_unvalidated;
+    xqc_bool_t server_validated;
+    xqc_bool_t amplified;
 
     /*
      * the datagrams the server sent on path 1 with less than 1200 bytes left
@@ -87,24 +87,24 @@ struct xqc_test_np_s {
      * before it, and the state of path 1 at the client when it arrived (-1
      * until it does)
      */
-    unsigned int            short_budget;
-    size_t                  short_budget_len;
-    uint64_t                short_budget_recv;
-    int                     short_budget_client_state;
+    unsigned int short_budget;
+    size_t       short_budget_len;
+    uint64_t     short_budget_recv;
+    int          short_budget_client_state;
 
     /*
      * the PATH_RESPONSEs each end ignored as echoing no PATH_CHALLENGE it
      * sent (RFC 9000 Section 8.2.3)
      */
-    unsigned int            client_unmatched;
-    unsigned int            server_unmatched;
+    unsigned int client_unmatched;
+    unsigned int server_unmatched;
 
-    xqc_timestamp_pt        saved_clock;
+    xqc_timestamp_pt saved_clock;
 };
 
 /* the case being run, on the virtual clock g_np_now */
-static xqc_test_np_t    g_np;
-static xqc_usec_t       g_np_now;
+static xqc_test_np_t g_np;
+static xqc_usec_t    g_np_now;
 
 static xqc_usec_t
 xqc_test_np_clock(void)
@@ -119,8 +119,7 @@ xqc_test_np_path(xqc_connection_t *conn)
 }
 
 static void
-xqc_test_np_addr(struct sockaddr_in *addr, uint64_t path_id,
-    xqc_bool_t server)
+xqc_test_np_addr(struct sockaddr_in *addr, uint64_t path_id, xqc_bool_t server)
 {
     memset(addr, 0, sizeof(*addr));
     addr->sin_family = AF_INET;
@@ -131,7 +130,7 @@ xqc_test_np_addr(struct sockaddr_in *addr, uint64_t path_id,
 
 static void
 xqc_test_np_push(xqc_test_np_t *t, xqc_test_np_queue_t *q, uint64_t path_id,
-    const unsigned char *buf, size_t len, xqc_bool_t short_budget)
+                 const unsigned char *buf, size_t len, xqc_bool_t short_budget)
 {
     xqc_test_np_dgram_t *d;
 
@@ -156,8 +155,8 @@ static xqc_bool_t
 xqc_test_np_server_account(xqc_test_np_t *t, size_t len)
 {
     xqc_path_ctx_t *path;
-    uint64_t allowed = 3 * t->server_recv;
-    xqc_bool_t short_budget;
+    uint64_t        allowed = 3 * t->server_recv;
+    xqc_bool_t      short_budget;
 
     path = xqc_conn_find_path_by_path_id(t->server_conn, 1);
     if (path != NULL && path->path_state == XQC_PATH_STATE_ACTIVE) {
@@ -184,11 +183,11 @@ xqc_test_np_server_account(xqc_test_np_t *t, size_t len)
 
 static ssize_t
 xqc_test_np_send(xqc_bool_t from_server, uint64_t path_id,
-    const unsigned char *buf, size_t size)
+                 const unsigned char *buf, size_t size)
 {
     xqc_test_np_t *t = &g_np;
-    xqc_bool_t dropped = XQC_FALSE;
-    xqc_bool_t short_budget = XQC_FALSE;
+    xqc_bool_t     dropped = XQC_FALSE;
+    xqc_bool_t     short_budget = XQC_FALSE;
 
     if (path_id == 1) {
         if (from_server) {
@@ -223,32 +222,32 @@ xqc_test_np_send(xqc_bool_t from_server, uint64_t path_id,
 
 static ssize_t
 xqc_test_np_client_write(const unsigned char *buf, size_t size,
-    const struct sockaddr *peer_addr, socklen_t peer_addrlen,
-    void *user_data)
+                         const struct sockaddr *peer_addr,
+                         socklen_t peer_addrlen, void *user_data)
 {
     return xqc_test_np_send(XQC_FALSE, 0, buf, size);
 }
 
 static ssize_t
 xqc_test_np_client_write_ex(uint64_t path_id, const unsigned char *buf,
-    size_t size, const struct sockaddr *peer_addr, socklen_t peer_addrlen,
-    void *user_data)
+                            size_t size, const struct sockaddr *peer_addr,
+                            socklen_t peer_addrlen, void *user_data)
 {
     return xqc_test_np_send(XQC_FALSE, path_id, buf, size);
 }
 
 static ssize_t
 xqc_test_np_server_write(const unsigned char *buf, size_t size,
-    const struct sockaddr *peer_addr, socklen_t peer_addrlen,
-    void *user_data)
+                         const struct sockaddr *peer_addr,
+                         socklen_t peer_addrlen, void *user_data)
 {
     return xqc_test_np_send(XQC_TRUE, 0, buf, size);
 }
 
 static ssize_t
 xqc_test_np_server_write_ex(uint64_t path_id, const unsigned char *buf,
-    size_t size, const struct sockaddr *peer_addr, socklen_t peer_addrlen,
-    void *user_data)
+                            size_t size, const struct sockaddr *peer_addr,
+                            socklen_t peer_addrlen, void *user_data)
 {
     return xqc_test_np_send(XQC_TRUE, path_id, buf, size);
 }
@@ -263,14 +262,14 @@ xqc_test_np_set_timer(xqc_usec_t wake_after, void *engine_user_data)
 
 static int
 xqc_test_np_accept(xqc_engine_t *engine, xqc_connection_t *conn,
-    const xqc_cid_t *cid, void *user_data)
+                   const xqc_cid_t *cid, void *user_data)
 {
     return 0;
 }
 
 static void
 xqc_test_np_save_token(const unsigned char *token, uint32_t token_len,
-    void *user_data)
+                       void *user_data)
 {
 }
 
@@ -282,10 +281,10 @@ xqc_test_np_save_string(const char *data, size_t data_len, void *user_data)
 /* count the PATH_RESPONSEs that xqc_process_path_response_frame() ignores */
 static void
 xqc_test_np_log(xqc_log_level_t lvl, const void *buf, size_t size,
-    void *engine_user_data)
+                void *engine_user_data)
 {
     xqc_test_np_t *t = &g_np;
-    char line[XQC_MAX_LOG_LEN + 1];
+    char           line[XQC_MAX_LOG_LEN + 1];
 
     size = xqc_min(size, sizeof(line) - 1);
     memcpy(line, buf, size);
@@ -305,7 +304,7 @@ xqc_test_np_log(xqc_log_level_t lvl, const void *buf, size_t size,
 static xqc_engine_t *
 xqc_test_np_engine(xqc_engine_type_t type, xqc_usec_t *wake)
 {
-    xqc_bool_t server = type == XQC_ENGINE_SERVER;
+    xqc_bool_t              server = type == XQC_ENGINE_SERVER;
     xqc_engine_ssl_config_t ssl;
     xqc_engine_callback_t cb = {
         .log_callbacks = {
@@ -314,17 +313,17 @@ xqc_test_np_engine(xqc_engine_type_t type, xqc_usec_t *wake)
         .set_event_timer = xqc_test_np_set_timer,
     };
     xqc_transport_callbacks_t tcbs = {
-        .write_socket = server ? xqc_test_np_server_write
-                               : xqc_test_np_client_write,
-        .write_socket_ex = server ? xqc_test_np_server_write_ex
-                                  : xqc_test_np_client_write_ex,
+        .write_socket
+        = server ? xqc_test_np_server_write : xqc_test_np_client_write,
+        .write_socket_ex
+        = server ? xqc_test_np_server_write_ex : xqc_test_np_client_write_ex,
         .server_accept = xqc_test_np_accept,
         .save_token = xqc_test_np_save_token,
         .save_session_cb = xqc_test_np_save_string,
         .save_tp_cb = xqc_test_np_save_string,
     };
     xqc_app_proto_callbacks_t ap;
-    xqc_engine_t *engine;
+    xqc_engine_t             *engine;
 
     memset(&ssl, 0, sizeof(ssl));
     ssl.private_key_file = "./server.key";
@@ -338,9 +337,7 @@ xqc_test_np_engine(xqc_engine_type_t type, xqc_usec_t *wake)
     }
 
     memset(&ap, 0, sizeof(ap));
-    if (xqc_engine_register_alpn(engine, "transport", 9, &ap, NULL)
-        != XQC_OK)
-    {
+    if (xqc_engine_register_alpn(engine, "transport", 9, &ap, NULL) != XQC_OK) {
         xqc_engine_destroy(engine);
         return NULL;
     }
@@ -353,11 +350,11 @@ static void
 xqc_test_np_deliver(xqc_test_np_t *t, xqc_bool_t to_server)
 {
     xqc_test_np_queue_t *q = to_server ? &t->to_server : &t->to_client;
-    xqc_engine_t *engine = to_server ? t->server : t->client;
-    struct sockaddr_in local, peer;
+    xqc_engine_t        *engine = to_server ? t->server : t->client;
+    struct sockaddr_in   local, peer;
     xqc_test_np_dgram_t *d;
-    xqc_path_ctx_t *path;
-    xqc_bool_t delivered = XQC_FALSE;
+    xqc_path_ctx_t      *path;
+    xqc_bool_t           delivered = XQC_FALSE;
 
     while (q->n > 0 && q->dgram[q->head].arrival <= g_np_now) {
         d = &q->dgram[q->head];
@@ -369,15 +366,13 @@ xqc_test_np_deliver(xqc_test_np_t *t, xqc_bool_t to_server)
 
         if (d->short_budget && t->short_budget_client_state < 0) {
             path = xqc_test_np_path(t->client_conn);
-            t->short_budget_client_state = path != NULL
-                                           ? (int)path->path_state
-                                           : XQC_PATH_STATE_CLOSED;
+            t->short_budget_client_state
+                = path != NULL ? (int)path->path_state : XQC_PATH_STATE_CLOSED;
         }
 
-        xqc_engine_packet_process(engine, d->buf, d->len,
-                                  (struct sockaddr *)&local, sizeof(local),
-                                  (struct sockaddr *)&peer, sizeof(peer),
-                                  g_np_now, NULL);
+        xqc_engine_packet_process(
+            engine, d->buf, d->len, (struct sockaddr *)&local, sizeof(local),
+            (struct sockaddr *)&peer, sizeof(peer), g_np_now, NULL);
         q->head = (q->head + 1) % XQC_TEST_NP_QUEUE;
         q->n--;
         delivered = XQC_TRUE;
@@ -409,7 +404,7 @@ static void
 xqc_test_np_run(xqc_test_np_t *t, xqc_usec_t until)
 {
     xqc_usec_t next;
-    int steps = 0;
+    int        steps = 0;
 
     while ((next = xqc_test_np_next_event(t)) <= until
            && steps++ < XQC_TEST_NP_MAX_STEPS)
@@ -456,13 +451,13 @@ xqc_test_np_close(xqc_test_np_t *t)
 static xqc_test_np_t *
 xqc_test_np_open(xqc_test_np_drop_pt drop)
 {
-    xqc_test_np_t *t = &g_np;
-    xqc_conn_settings_t settings;
+    xqc_test_np_t        *t = &g_np;
+    xqc_conn_settings_t   settings;
     xqc_conn_ssl_config_t conn_ssl;
-    struct sockaddr_in server_addr;
-    const xqc_cid_t *cid;
-    uint64_t path_id = 0;
-    xqc_int_t ret;
+    struct sockaddr_in    server_addr;
+    const xqc_cid_t      *cid;
+    uint64_t              path_id = 0;
+    xqc_int_t             ret;
 
     memset(t, 0, sizeof(*t));
     t->client_wake = XQC_TEST_NP_NEVER;
@@ -499,8 +494,8 @@ xqc_test_np_open(xqc_test_np_drop_pt drop)
     /* the handshake, and the connection IDs of path 1 */
     xqc_test_np_run(t, g_np_now + 500000);
     if (t->client_conn != NULL) {
-        t->server_conn = xqc_engine_conns_hash_find(t->server,
-                             &t->client_conn->dcid_set.current_dcid, 's');
+        t->server_conn = xqc_engine_conns_hash_find(
+            t->server, &t->client_conn->dcid_set.current_dcid, 's');
     }
 
     CU_ASSERT(t->server_conn != NULL
@@ -578,7 +573,7 @@ xqc_test_new_path_validated_by_both_ends(void)
  */
 static xqc_bool_t
 xqc_test_np_drop_challenge_and_ack(xqc_test_np_t *t, xqc_bool_t from_server,
-    size_t len)
+                                   size_t len)
 {
     if (from_server) {
         return t->server_sent == 1;
@@ -620,7 +615,6 @@ xqc_test_new_path_challenge_resent_unexpanded(void)
     xqc_test_np_close(t);
 }
 
-
 /* the server's datagrams on path 1 are lost: it does not validate it */
 static xqc_bool_t
 xqc_test_np_drop_server(xqc_test_np_t *t, xqc_bool_t from_server, size_t len)
@@ -630,10 +624,10 @@ xqc_test_np_drop_server(xqc_test_np_t *t, xqc_bool_t from_server, size_t len)
 
 /* a burst of the server, each datagram as xqc_test_np_server_write_ex() */
 static ssize_t
-xqc_test_np_server_write_mmsg_ex(uint64_t path_id,
-    const struct iovec *msg_iov, unsigned int vlen,
-    const struct sockaddr *peer_addr, socklen_t peer_addrlen,
-    void *user_data)
+xqc_test_np_server_write_mmsg_ex(uint64_t path_id, const struct iovec *msg_iov,
+                                 unsigned int           vlen,
+                                 const struct sockaddr *peer_addr,
+                                 socklen_t peer_addrlen, void *user_data)
 {
     unsigned int i;
 
@@ -655,12 +649,12 @@ xqc_test_np_server_write_mmsg_ex(uint64_t path_id,
 void
 xqc_test_new_path_burst_within_limit(void)
 {
-    unsigned char data[XQC_PATH_CHALLENGE_DATA_LEN];
-    xqc_test_np_t *t = xqc_test_np_open(xqc_test_np_drop_server);
+    unsigned char   data[XQC_PATH_CHALLENGE_DATA_LEN];
+    xqc_test_np_t  *t = xqc_test_np_open(xqc_test_np_drop_server);
     xqc_send_ctl_t *send_ctl;
     xqc_path_ctx_t *path;
-    unsigned int sent;
-    int i;
+    unsigned int    sent;
+    int             i;
 
     if (t == NULL) {
         return;
@@ -686,13 +680,14 @@ xqc_test_new_path_burst_within_limit(void)
     memset(data, 0, sizeof(data));
     for (i = 0; i < 16; i++) {
         data[0] = (unsigned char)i;
-        CU_ASSERT_EQUAL(xqc_write_path_response_frame_to_packet(
-                            t->server_conn, path, data), XQC_OK);
+        CU_ASSERT_EQUAL(
+            xqc_write_path_response_frame_to_packet(t->server_conn, path, data),
+            XQC_OK);
         xqc_conn_schedule_packets_to_paths(t->server_conn);
     }
 
-    t->server_conn->transport_cbs.write_mmsg_ex =
-        xqc_test_np_server_write_mmsg_ex;
+    t->server_conn->transport_cbs.write_mmsg_ex
+        = xqc_test_np_server_write_mmsg_ex;
     sent = t->server_sent;
     xqc_conn_send_packets_batch(t->server_conn);
 

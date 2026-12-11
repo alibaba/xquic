@@ -301,10 +301,11 @@ xqc_bool_t xqc_send_ctl_check_anti_amplification(xqc_send_ctl_t *send_ctl, size_
  */
 static inline uint64_t
 xqc_anti_amplification_budget(uint64_t recv_bytes, uint64_t sent_bytes,
-    uint64_t limit)
+                              uint64_t limit)
 {
     uint64_t allowed = limit != 0 && recv_bytes > XQC_MAX_UINT64_VALUE / limit
-                       ? XQC_MAX_UINT64_VALUE : recv_bytes * limit;
+                           ? XQC_MAX_UINT64_VALUE
+                           : recv_bytes * limit;
 
     return sent_bytes < allowed ? allowed - sent_bytes : 0;
 }
@@ -316,8 +317,9 @@ xqc_anti_amplification_budget(uint64_t recv_bytes, uint64_t sent_bytes,
  * PATH_CHALLENGE or PATH_RESPONSE datagram is expanded to 1200 bytes, and
  * takes the padding out of one sent again that is not.
  */
-xqc_bool_t xqc_send_ctl_amplification_allows(xqc_send_ctl_t *send_ctl,
-    xqc_packet_out_t *packet_out, size_t pending);
+xqc_bool_t xqc_send_ctl_amplification_allows(xqc_send_ctl_t   *send_ctl,
+                                             xqc_packet_out_t *packet_out,
+                                             size_t            pending);
 
 void xqc_send_ctl_rearm_ld_timer(xqc_send_ctl_t *send_ctl);
 

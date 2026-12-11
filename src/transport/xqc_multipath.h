@@ -157,8 +157,8 @@ struct xqc_path_ctx_s {
      * the PATH_CHALLENGE sent before the current one, which a PATH_RESPONSE
      * still matches
      */
-    unsigned char       path_challenge_prev[XQC_PATH_CHALLENGE_DATA_LEN];
-    xqc_bool_t          path_challenge_prev_set;
+    unsigned char path_challenge_prev[XQC_PATH_CHALLENGE_DATA_LEN];
+    xqc_bool_t    path_challenge_prev_set;
 
     xqc_path_flag_t     path_flag;
 
@@ -201,7 +201,7 @@ struct xqc_path_ctx_s {
      * datagram smaller than 1200 bytes, so its validation leaves the path
      * MTU to validate
      */
-    xqc_bool_t          path_challenge_unpadded;
+    xqc_bool_t path_challenge_unpadded;
 
     /* 
      * Record pkt receive timestamp info. Null if local 
@@ -312,7 +312,7 @@ xqc_msec_t xqc_path_get_idle_timeout(xqc_path_ctx_t *path);
 xqc_usec_t xqc_path_get_validation_timeout(xqc_path_ctx_t *path);
 
 xqc_bool_t xqc_path_challenge_data_match(const xqc_path_ctx_t *path,
-    const unsigned char *data);
+                                         const unsigned char  *data);
 
 void xqc_path_validate(xqc_path_ctx_t *path);
 

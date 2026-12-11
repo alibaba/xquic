@@ -91,6 +91,10 @@ void xqc_test_conn_close_transport_error_type_overlap(void);
 
 void xqc_test_new_token_frame_qlog(void);
 
+void xqc_test_new_token_frame_saved(void);
+
+void xqc_test_new_token_frame_without_save_token(void);
+
 void xqc_test_conn_close_reason_truncated(void);
 
 void xqc_test_conn_close_valid_packet_types(void);

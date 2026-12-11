@@ -1184,6 +1184,88 @@ xqc_test_new_token_frame_qlog(void)
     CU_ASSERT_STRING_EQUAL(capture.message, expected);
 }
 
+/* what the save_token callback of xqc_test_new_token_frame_saved() got */
+typedef struct {
+    size_t        calls;
+    unsigned char token[XQC_MAX_TOKEN_LEN];
+    uint32_t      token_len;
+    void         *user_data;
+} xqc_test_nt_saved_t;
+
+static xqc_test_nt_saved_t xqc_test_nt_saved;
+
+static void
+xqc_test_nt_save_token(const unsigned char *token, uint32_t token_len,
+                       void *conn_user_data)
+{
+    xqc_test_nt_saved.calls++;
+    xqc_test_nt_saved.token_len = token_len;
+    xqc_test_nt_saved.user_data = conn_user_data;
+    if (token_len <= sizeof(xqc_test_nt_saved.token)) {
+        memcpy(xqc_test_nt_saved.token, token, token_len);
+    }
+}
+
+/* the client conn receives a NEW_TOKEN frame with the token "tk" in 1-RTT */
+static xqc_int_t
+xqc_test_nt_receive(xqc_connection_t *conn)
+{
+    unsigned char   frame[] = {0x07, 0x02, 't', 'k'};
+    xqc_packet_in_t packet_in;
+
+    memset(&packet_in, 0, sizeof(packet_in));
+    packet_in.pi_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+    packet_in.pi_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    packet_in.pos = frame;
+    packet_in.last = frame + sizeof(frame);
+
+    return xqc_process_frames(conn, &packet_in);
+}
+
+/*
+ * RFC 9000 Section 19.7: a server sends a client NEW_TOKEN frames, and the
+ * client gives each token to its save_token callback with the connection's
+ * user data.
+ */
+void
+xqc_test_new_token_frame_saved(void)
+{
+    xqc_connection_t *conn;
+
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    conn->transport_cbs.save_token = xqc_test_nt_save_token;
+    memset(&xqc_test_nt_saved, 0, sizeof(xqc_test_nt_saved));
+
+    CU_ASSERT_EQUAL(xqc_test_nt_receive(conn), XQC_OK);
+    CU_ASSERT_EQUAL(xqc_test_nt_saved.calls, 1);
+    CU_ASSERT_EQUAL(xqc_test_nt_saved.token_len, 2);
+    CU_ASSERT(memcmp(xqc_test_nt_saved.token, "tk", 2) == 0);
+    CU_ASSERT_PTR_EQUAL(xqc_test_nt_saved.user_data,
+                        xqc_conn_get_user_data(conn));
+    CU_ASSERT_EQUAL(conn->conn_err, 0);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+/*
+ * save_token is advised for a client, not required (docs/API.md): a client
+ * that does not set it processes a NEW_TOKEN frame and goes on.
+ */
+void
+xqc_test_new_token_frame_without_save_token(void)
+{
+    xqc_connection_t *conn;
+
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    CU_ASSERT_PTR_NULL_FATAL(conn->transport_cbs.save_token);
+
+    CU_ASSERT_EQUAL(xqc_test_nt_receive(conn), XQC_OK);
+    CU_ASSERT_EQUAL(conn->conn_err, 0);
+
+    xqc_engine_destroy(conn->engine);
+}
 
 void
 xqc_test_conn_close_reason_truncated(void)

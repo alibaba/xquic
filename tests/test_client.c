@@ -82,6 +82,8 @@ printf_null(const char *format, ...)
 #define XQC_TEST_CASE_CONN_STREAM_FRAME_FLOOD 737
 #define XQC_TEST_CASE_CONN_STREAM_FRAME_SPARSE 738
 #define XQC_TEST_CASE_CONN_STREAM_FRAME_RELEASE 727
+/* the client sets no callback to save tokens, tickets or parameters */
+#define XQC_TEST_CASE_NO_SAVE_CALLBACKS 766
 #define XQC_TEST_CASE_H3_RESERVED_UNI_STREAM 1000
 #define XQC_TEST_CASE_H3_CLIENT_PUSH_STREAM 1001
 #define XQC_TEST_CASE_H3_RESERVED_REQUEST_FRAME 1002
@@ -108,6 +110,8 @@ printf_null(const char *format, ...)
 #define XQC_TEST_CASE_H3_CUSTOM_SETTINGS_REJECT 1027
 #define XQC_TEST_CASE_AEAD_CONFIDENTIALITY_BELOW_LIMIT 902
 #define XQC_TEST_CASE_AEAD_CONFIDENTIALITY_AT_LIMIT 903
+/* the client sets no cert_verify_cb */
+#define XQC_TEST_CASE_CERT_VERIFY_WITHOUT_CALLBACK 948
 #define XQC_TEST_CASE_KEY_UPDATE_STALE_DEADLINE 905
 #define XQC_TEST_CASE_DATAGRAM_1RTT_ALLOWED 1201
 #define XQC_TEST_CASE_DATAGRAM_INITIAL_REJECTED 1202
@@ -6837,6 +6841,12 @@ int main(int argc, char *argv[]) {
         .conn_closing = xqc_client_conn_closing_notify,
     };
 
+    if (g_test_case == XQC_TEST_CASE_NO_SAVE_CALLBACKS) {
+        tcbs.save_token = NULL;
+        tcbs.save_session_cb = NULL;
+        tcbs.save_tp_cb = NULL;
+    }
+
     xqc_cong_ctrl_callback_t cong_ctrl;
     uint32_t cong_flags = 0;
     if (c_cong_ctl == 'b') {
@@ -7006,6 +7016,10 @@ int main(int argc, char *argv[]) {
     if (g_test_case == 703) {
         g_verify_cert = 1;
         g_verify_cert_allow_self_sign = 0;
+    }
+
+    if (g_test_case == XQC_TEST_CASE_CERT_VERIFY_WITHOUT_CALLBACK) {
+        tcbs.cert_verify_cb = NULL;
     }
 
     if (g_test_case == XQC_TEST_CASE_RETRY_IGNORE_OLD_INITIAL_DCID) {

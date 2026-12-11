@@ -59,7 +59,7 @@ fi
 if [ -f xqc_token ]; then
     rm -f xqc_token
 fi
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -Q 1000 -x 200 > svr_stdlog
+case_test_start_server ${SERVER_BIN} -l d -Q 1000 -x 200 > svr_stdlog
 sleep 1
 clear_log
 echo -e "h3_ext_datagram_get_mss(no_saved_transport_params)...\c"
@@ -112,7 +112,7 @@ fi
 if [ -f xqc_token ]; then
     rm -f xqc_token
 fi
-case_test_start_server stdbuf -oL  ${SERVER_BIN} -l d -Q 65535 -x 201 > svr_stdlog
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -x 201 > svr_stdlog
 sleep 1
 clear_log
 echo -e "h3_ext_datagram_mss_limited_by_MTU...\c"
@@ -144,7 +144,7 @@ fi
 if [ -f xqc_token ]; then
     rm -f xqc_token
 fi
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -Q 1000 -x 200 > svr_stdlog
+case_test_start_server ${SERVER_BIN} -l d -Q 1000 -x 200 > svr_stdlog
 sleep 1
 clear_log
 echo -e "h3_ext_datagram_mss_limited_by_max_datagram_frame_size...\c"

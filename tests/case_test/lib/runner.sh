@@ -17,6 +17,7 @@ JOBS=1
 JOBS_EXPLICIT=0
 PORT_BASE="${CASE_TEST_PORT_BASE:-18000}"
 SHARD_TIMEOUT="${CASE_TEST_SHARD_TIMEOUT:-600}"
+SHARD_KILL_AFTER="${CASE_TEST_SHARD_KILL_AFTER:-30}"
 HEARTBEAT_INTERVAL="${CASE_TEST_HEARTBEAT_INTERVAL:-60}"
 CASE_TIMEOUT="${CASE_TEST_CASE_TIMEOUT:-0}"
 
@@ -114,6 +115,16 @@ fi
 
 if ! [[ "${SHARD_TIMEOUT}" =~ ^[0-9]+$ ]]; then
     echo "case_test: CASE_TEST_SHARD_TIMEOUT must be a non-negative integer" >&2
+    exit 2
+fi
+
+if ! [[ "${SHARD_KILL_AFTER}" =~ ^[0-9]+$ ]]; then
+    echo "case_test: CASE_TEST_SHARD_KILL_AFTER must be a non-negative integer" >&2
+    exit 2
+fi
+
+if ! [[ "${CASE_TEST_SERVER_STOP_TIMEOUT:-10}" =~ ^[0-9]+$ ]]; then
+    echo "case_test: CASE_TEST_SERVER_STOP_TIMEOUT must be a non-negative integer" >&2
     exit 2
 fi
 
@@ -284,6 +295,8 @@ run_group()
     local end_epoch
     local runner_pid
     local heartbeat_pid
+    local unowned_stops
+    local unowned_stop
 
     shard_id="$(case_test_sanitize_id "${group_id}")"
     if [[ -n "${case_filter}" ]]; then
@@ -326,7 +339,9 @@ run_group()
             mkdir -p "${GCOV_PREFIX}"
         fi
         if [[ "${SHARD_TIMEOUT}" -gt 0 ]] && command -v timeout > /dev/null 2>&1; then
-            exec timeout "${SHARD_TIMEOUT}" "${ROOT_DIR}/${runner}"
+            # SIGKILL follows when the runner outlives the SIGTERM, for
+            # example in an EXIT trap that waits for a process ignoring it.
+            exec timeout -k "${SHARD_KILL_AFTER}" "${SHARD_TIMEOUT}" "${ROOT_DIR}/${runner}"
         fi
         exec "${ROOT_DIR}/${runner}"
     ) >> "${log_file}" 2>&1 &
@@ -359,6 +374,15 @@ run_group()
         runner_status="$?"
     fi
 
+    # timeout sends SIGKILL only while the runner runs. A runner that exits on
+    # the SIGTERM, as when the second SIGTERM of timeout (to the runner, then
+    # to its group) ends its EXIT trap, or that a SIGKILL ends, leaves the
+    # processes that ignore SIGTERM. They keep the process group that timeout
+    # created with its PID.
+    if [[ "${SHARD_TIMEOUT}" -gt 0 && "${SHARD_KILL_AFTER}" -gt 0 && ( "${runner_status}" -eq 124 || "${runner_status}" -eq 137 ) ]]; then
+        kill -KILL -- "-${runner_pid}" 2> /dev/null || true
+    fi
+
     if [[ -n "${heartbeat_pid}" ]]; then
         kill "${heartbeat_pid}" 2> /dev/null || true
     fi
@@ -367,6 +391,8 @@ run_group()
     end_epoch="$(date +%s)"
     if [[ "${runner_status}" -eq 124 ]]; then
         echo "[case-test] ${group_id} timeout elapsed=$((end_epoch - start_epoch))s limit=${SHARD_TIMEOUT}s log=${log_file}"
+    elif [[ "${runner_status}" -eq 137 && "${SHARD_TIMEOUT}" -gt 0 && $((end_epoch - start_epoch)) -ge "${SHARD_TIMEOUT}" ]]; then
+        echo "[case-test] ${group_id} timeout elapsed=$((end_epoch - start_epoch))s limit=${SHARD_TIMEOUT}s killed_after=${SHARD_KILL_AFTER}s log=${log_file}"
     fi
 
     awk -F '\t' -v group_id="${group_id}" '
@@ -404,6 +430,18 @@ run_group()
     if [[ "${expected_count}" -gt 0 && "${run_count}" -ne "${expected_count}" ]]; then
         echo "[case-test:${group_id}] coverage-mismatch expected=${expected_count} actual=${run_count}" >> "${failures_file}"
         fail_count=$((fail_count + 1))
+    fi
+
+    # A server stop timeout fails the case that started the server, or the
+    # running case. One with neither, as for the server of
+    # case_test_group_setup in the EXIT trap, is reported with an empty case
+    # and fails the shard.
+    unowned_stops="$(grep -E '^\[case-test\] server-stop-timeout group=[^ ]* case= ' "${log_file}" || true)"
+    if [[ -n "${unowned_stops}" ]]; then
+        while IFS= read -r unowned_stop; do
+            echo "[case-test:${group_id}] ${unowned_stop#\[case-test\] }" >> "${failures_file}"
+            fail_count=$((fail_count + 1))
+        done <<< "${unowned_stops}"
     fi
 
     echo "[case-test] ${group_id} result=$([[ "${runner_status}" -eq 0 && "${fail_count}" -eq 0 ]] && echo pass || echo fail) exit=${runner_status} elapsed=$((end_epoch - start_epoch))s run=${run_count} expected=${expected_count} ok=${ok_count} fail=${fail_count} log=${log_file}"

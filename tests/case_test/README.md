@@ -38,7 +38,9 @@ tests/case_test/lib/architecture_check.rb "$(pwd)" --all
 
 The architecture check verifies unique native ownership, runner syntax,
 parallel scheduling, stable shard ports and work directories, and failed-case
-reporting.
+reporting. Where `timeout` is not installed, as on stock macOS, shards run
+without a time limit, and the check skips the self-tests of the shard timeout
+with a message.
 
 ## Selected Execution
 
@@ -95,6 +97,17 @@ Shard observability is controlled by environment variables:
   default `60`, `0` disables heartbeat output.
 - `CASE_TEST_SHARD_TIMEOUT`: per-shard timeout in seconds when the platform
   provides `timeout`; default `600`, `0` disables the timeout.
+- `CASE_TEST_SHARD_KILL_AFTER`: seconds after the shard timeout's SIGTERM at
+  which the shard's processes get SIGKILL if they still run. The processes
+  left by a runner that this SIGTERM or a SIGKILL ended get SIGKILL as soon
+  as the runner has exited. Default `30`, `0` disables the SIGKILL.
+- `CASE_TEST_SERVER_STOP_TIMEOUT`: seconds that `case_test_stop_server` waits
+  for the server after SIGTERM; default `10`, `0` waits without a limit. A
+  server that still runs then gets SIGKILL, the shard log records
+  `server-stop-timeout` from stderr, and the case that started the server
+  fails, or the running case for a server that no case started. With neither,
+  as for the server of `case_test_group_setup` stopped in the runner's EXIT
+  trap, the shard fails.
 - `CASE_TEST_CASE_TIMEOUT`: per-case timeout in seconds; default `0`
   disables it. When it fires, the shard log records the active case as
   `case-timeout`, terminates that case's subprocess tree, and reports the case
@@ -310,6 +323,11 @@ server prints it. In an AddressSanitizer build that uses the shared ASan
 runtime, GCC's default, the library that `stdbuf` preloads comes before that
 runtime, and the server aborts at startup. The architecture check rejects
 `stdbuf` in group runners.
+
+A runner that starts another server itself, such as `demo_server`, records it
+with `case_test_record_server "$!"`: `case_test_stop_server` then stops it, and
+a stop timeout fails the case that started it. The architecture check rejects
+assignments to `CASE_TEST_SERVER_PID` in group runners.
 
 ### Add A New FEC Endpoint Case
 

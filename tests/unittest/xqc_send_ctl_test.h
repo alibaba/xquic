@@ -110,4 +110,13 @@ void xqc_test_pto_backoff_capped_after_30_ptos(void);
 void xqc_test_send_ctl_small_clock_marks_at_loss_delay(void);
 void xqc_test_send_ctl_small_clock_defers_before_loss_delay(void);
 
+/*
+ * RFC 9000 13.2.4: an ACK-only packet carries a PING, ahead of the ACK
+ * frame, once a smoothed RTT has passed without an ack-eliciting packet,
+ * nothing is in flight and the receive record holds several ranges; it
+ * carries the ACK frame alone otherwise.
+ */
+void xqc_test_ack_only_packet_ping(void);
+void xqc_test_ack_only_packet_no_ping(void);
+
 #endif

@@ -414,6 +414,10 @@ main(int argc, char *argv[])
                         xqc_test_mp_retire_cid_without_cid_set)
         || !CU_add_test(pSuite, "xqc_test_cid_set_lookup_error",
                         xqc_test_cid_set_lookup_error)
+        || !CU_add_test(pSuite, "xqc_test_cid_abandoned_set_off_list",
+                        xqc_test_cid_abandoned_set_off_list)
+        || !CU_add_test(pSuite, "xqc_test_cid_abandoned_set_back_on_list",
+                        xqc_test_cid_abandoned_set_back_on_list)
         || !CU_add_test(pSuite, "xqc_test_get_random", xqc_test_get_random)
         || !CU_add_test(pSuite, "xqc_test_engine_create",
                         xqc_test_engine_create)
@@ -511,6 +515,10 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_conn_sched_min_srtt_skips_inactive_paths",
                         xqc_test_conn_sched_min_srtt_skips_inactive_paths)
+        || !CU_add_test(pSuite, "xqc_test_conn_closed_path_leaves_path_list",
+                        xqc_test_conn_closed_path_leaves_path_list)
+        || !CU_add_test(pSuite, "xqc_test_conn_closed_path_still_counted",
+                        xqc_test_conn_closed_path_still_counted)
         /* RFC 9000 §20.1 CRYPTO_ERROR dynamic construction */
         || !CU_add_test(pSuite,
                         "xqc_test_conn_tls_error_cb_constructs_crypto_error",

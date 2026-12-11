@@ -58,6 +58,7 @@
 #include "xqc_qpack_test.h"
 #include "xqc_prefixed_str_test.h"
 #include "xqc_cid_test.h"
+#include "xqc_path_status_test.h"
 #include "xqc_alloc_fail_test.h"
 #include "xqc_id_hash_test.h"
 #include "xqc_retry_test.h"
@@ -1082,6 +1083,14 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_multipath_version_requires_negotiation",
                         xqc_test_multipath_version_requires_negotiation)
+        || !CU_add_test(pSuite, "xqc_test_path_status_first_seq_zero",
+                        xqc_test_path_status_first_seq_zero)
+        || !CU_add_test(pSuite, "xqc_test_path_status_lost_superseded",
+                        xqc_test_path_status_lost_superseded)
+        || !CU_add_test(pSuite, "xqc_test_path_status_local_and_peer_apart",
+                        xqc_test_path_status_local_and_peer_apart)
+        || !CU_add_test(pSuite, "xqc_test_path_status_before_validation",
+                        xqc_test_path_status_before_validation)
         || !CU_add_test(pSuite, "xqc_test_negotiated_multipath_frozen_frame",
                         xqc_test_negotiated_multipath_frozen_frame)
         || !CU_add_test(pSuite, "xqc_test_parse_padding_frame",
@@ -1425,8 +1434,7 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite, "xqc_test_dgram_mss_zero_notified_once",
                         xqc_test_dgram_mss_zero_notified_once)
         || !CU_add_test(pSuite, "xqc_test_h3_ext_frame", xqc_test_h3_ext_frame)
-        || !CU_add_test(pSuite,
-                        "xqc_test_h3_ext_bytestream_read_frees_message",
+        || !CU_add_test(pSuite, "xqc_test_h3_ext_bytestream_read_frees_message",
                         xqc_test_h3_ext_bytestream_read_frees_message)
 #ifdef XQC_ENABLE_FEC
         || !CU_add_test(pSuite, "xqc_test_galois_calculation",
@@ -1513,6 +1521,15 @@ main(int argc, char *argv[])
                         xqc_test_send_ctl_lost_interval_log)
         || !CU_add_test(pSuite, "xqc_test_send_ctl_pto_log",
                         xqc_test_send_ctl_pto_log)
+        || !CU_add_test(pSuite,
+                        "xqc_test_send_ctl_obsolete_lost_copy_not_scheduled",
+                        xqc_test_send_ctl_obsolete_lost_copy_not_scheduled)
+        || !CU_add_test(pSuite,
+                        "xqc_test_send_ctl_obsolete_scheduled_copy_dropped",
+                        xqc_test_send_ctl_obsolete_scheduled_copy_dropped)
+        || !CU_add_test(pSuite,
+                        "xqc_test_send_ctl_frozen_path_obsolete_copies_dropped",
+                        xqc_test_send_ctl_frozen_path_obsolete_copies_dropped)
         /* RFC 9000 14.4: no congestion reaction to a lost PMTU probe */
         || !CU_add_test(pSuite,
                         "xqc_test_send_ctl_lost_pmtud_probe_no_cc_reaction",

@@ -276,6 +276,10 @@ When a server callback can run after the client process exits, use
 `case_test_wait_for_log <file> <pattern> [attempts] [interval]` for a bounded
 wait instead of a fixed sleep. Redirect server stdout to `svr_stdlog` when the
 case needs that output so the per-case snapshot preserves the asserted log.
+When a case asserts that the server stops by itself, call
+`case_test_wait_for_server_exit [attempts] [interval]`: it returns the exit
+status of the server, or 124 after killing a server that still runs once the
+bounded wait is over.
 
 Endpoint logs preserve binary payload bytes, including embedded NULs. Use
 `grep -a` when extracting or filtering `clog` and `slog`, including downstream
@@ -299,6 +303,13 @@ CASE_TEST_DISCOVER=1 CASE_TEST_GROUP=transport.fec \
     CASE_TEST_MODULE=transport CASE_TEST_FEATURE=fec \
     bash tests/case_test/transport/fec.sh
 ```
+
+Start `test_server` with `case_test_start_server` and no `stdbuf` wrapper.
+`test_server` line-buffers its stdout, so `svr_stdlog` gets each line as the
+server prints it. In an AddressSanitizer build that uses the shared ASan
+runtime, GCC's default, the library that `stdbuf` preloads comes before that
+runtime, and the server aborts at startup. The architecture check rejects
+`stdbuf` in group runners.
 
 ### Add A New FEC Endpoint Case
 

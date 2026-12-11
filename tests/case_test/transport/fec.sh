@@ -17,13 +17,13 @@ fec_start_default_server()
 fec_start_stream_recovery_server()
 {
     rm -rf tp_localhost test_session xqc_token
-    case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -f -x 1 -M
+    case_test_start_server ${SERVER_BIN} -l d -e -f -x 1 -M
 }
 
 fec_start_frame_type_server()
 {
     rm -rf tp_localhost test_session xqc_token
-    case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -f -x 700 -M
+    case_test_start_server ${SERVER_BIN} -l d -e -f -x 700 -M
 }
 
 fec_start_datagram_server()

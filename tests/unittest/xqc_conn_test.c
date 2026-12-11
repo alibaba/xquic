@@ -2676,3 +2676,204 @@ xqc_test_conn_sched_min_srtt_skips_inactive_paths(void)
     xqc_set_path_state(slow, state);
     xqc_engine_destroy(conn->engine);
 }
+
+/*
+ * RFC 9000 Section 13.2.5: the ACK Delay counts from the receipt of the
+ * packet with the largest packet number, the Largest Acknowledged, also
+ * when that packet elicits no acknowledgment.
+ */
+void
+xqc_test_ack_delay_from_largest_packet(void)
+{
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    xqc_path_ctx_t *path = conn->conn_initial_path;
+    xqc_send_ctl_t *send_ctl = path->path_send_ctl;
+    xqc_pn_ctl_t   *pn_ctl = xqc_get_pn_ctl(conn, path);
+
+    xqc_packet_in_t pi;
+    memset(&pi, 0, sizeof(pi));
+    pi.pi_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+    pi.pi_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    pi.pi_path_id = path->path_id;
+
+    /* packet 5 elicits an acknowledgment and arrives at 1000 us */
+    pi.pi_pkt.pkt_num = 5;
+    pi.pi_frame_types = XQC_FRAME_BIT_STREAM;
+    pi.pkt_recv_time = 1000;
+    xqc_conn_record_single(conn, &pi);
+
+    /* packet 6 only acknowledges and arrives at 4000 us */
+    pi.pi_pkt.pkt_num = 6;
+    pi.pi_frame_types = XQC_FRAME_BIT_ACK;
+    pi.pkt_recv_time = 4000;
+    xqc_conn_record_single(conn, &pi);
+
+    CU_ASSERT_EQUAL(send_ctl->ctl_largest_received[XQC_PNS_APP_DATA], 6);
+    CU_ASSERT_EQUAL(send_ctl->ctl_largest_recv_time[XQC_PNS_APP_DATA], 4000);
+
+    /* the ACK frame sent at 10000 us acknowledges packet 6 after 6000 us */
+    xqc_packet_out_t *packet_out = xqc_packet_out_create(XQC_QUIC_MAX_MSS);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(packet_out);
+    int                 has_gap = 0;
+    xqc_packet_number_t largest_ack = 0;
+    ssize_t             len = xqc_gen_ack_frame(
+        conn, packet_out, 10000, 0, &pn_ctl->ctl_recv_record[XQC_PNS_APP_DATA],
+        send_ctl->ctl_largest_recv_time[XQC_PNS_APP_DATA], &has_gap,
+        &largest_ack);
+    CU_ASSERT(len > 0);
+    if (len > 0) {
+        xqc_packet_in_t ack_in;
+        xqc_ack_info_t  ack_info;
+        memset(&ack_in, 0, sizeof(ack_in));
+        memset(&ack_info, 0, sizeof(ack_info));
+        ack_in.pos = packet_out->po_buf;
+        ack_in.last = packet_out->po_buf + len;
+        conn->remote_settings.ack_delay_exponent = 0;
+        CU_ASSERT_EQUAL(xqc_parse_ack_frame(&ack_in, conn, &ack_info), XQC_OK);
+        CU_ASSERT_EQUAL(ack_info.largest_acked, 6);
+        CU_ASSERT_EQUAL(ack_info.ack_delay, 6000);
+    }
+
+    xqc_packet_out_destroy(packet_out);
+    xqc_engine_destroy(conn->engine);
+}
+
+/* packet pkt_num of path, in the application data space, is recorded */
+static void
+xqc_test_ack_delay_recv(xqc_connection_t *conn, xqc_path_ctx_t *path,
+                        xqc_packet_number_t pkt_num, uint64_t frame_types,
+                        xqc_usec_t recv_time)
+{
+    xqc_packet_in_t pi;
+
+    memset(&pi, 0, sizeof(pi));
+    pi.pi_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+    pi.pi_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    pi.pi_pkt.pkt_num = pkt_num;
+    pi.pi_path_id = path->path_id;
+    pi.pi_frame_types = frame_types;
+    pi.pkt_recv_time = recv_time;
+    xqc_conn_record_single(conn, &pi);
+}
+
+/*
+ * An ACK_MP frame written at now into packet_out, for the application data
+ * packets of path in ranges, the largest of them received at recv_time.
+ */
+static ssize_t
+xqc_test_ack_delay_write_ack_mp(xqc_connection_t *conn, xqc_path_ctx_t *path,
+                                xqc_recv_record_t *ranges, xqc_usec_t recv_time,
+                                xqc_usec_t now, xqc_packet_out_t *packet_out,
+                                xqc_packet_number_t *largest_ack)
+{
+    int has_gap = 0;
+
+    packet_out->po_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    return xqc_gen_ack_mp_frame(conn, path->path_id, packet_out, now, 0, ranges,
+                                recv_time, &has_gap, largest_ack);
+}
+
+/*
+ * RFC 9000 Section 13.2.5: the ACK Delay counts from the receipt of the
+ * largest packet in the ACK ranges, also when an acknowledged ACK frame
+ * pruned the ranges below an earlier largest packet. Path A receives
+ * packet 5, ack-eliciting, then packet 10, which only acknowledges, at
+ * 4000 us, and A's packet 3 acknowledges both in an ACK_MP frame. The peer
+ * acknowledges packet 3 on path B, which prunes A's ranges up to packet
+ * 10, and packet 7, reordered, arrives on A at 8000 us. At 10000 us, A's
+ * ACK_MP frame acknowledges packet 7 with an ACK Delay of 2000 us.
+ */
+void
+xqc_test_ack_delay_after_ranges_pruned(void)
+{
+    xqc_connection_t   *conn;
+    xqc_path_ctx_t     *a, *b;
+    xqc_pn_ctl_t       *pn_ctl;
+    xqc_send_ctl_t     *send_ctl;
+    xqc_send_queue_t   *sq;
+    xqc_recv_record_t  *ranges;
+    xqc_recv_record_t   peer_ranges;
+    xqc_packet_out_t   *sent, *frame;
+    xqc_packet_in_t     pi;
+    xqc_ack_info_t      ack_info;
+    xqc_packet_number_t largest_ack;
+    uint64_t            path_id;
+    ssize_t             len;
+
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    conn->conn_settings.multipath_version = XQC_MULTIPATH_10;
+    conn->remote_settings.ack_delay_exponent = 0;
+    a = conn->conn_initial_path;
+    b = xqc_test_conn_sched_path(conn, 1, XQC_PATH_STATE_ACTIVE, 0,
+                                 XQC_APP_PATH_STATUS_AVAILABLE);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(b);
+    pn_ctl = xqc_get_pn_ctl(conn, a);
+    send_ctl = a->path_send_ctl;
+    sq = conn->conn_send_queue;
+    ranges = &pn_ctl->ctl_recv_record[XQC_PNS_APP_DATA];
+
+    xqc_test_ack_delay_recv(conn, a, 5, XQC_FRAME_BIT_STREAM, 1000);
+    xqc_test_ack_delay_recv(conn, a, 10, XQC_FRAME_BIT_ACK_MP, 4000);
+
+    /* A sends its packet 3, a PING and an ACK_MP frame for 5 and 10 */
+    sent = xqc_packet_out_get(sq);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(sent);
+    len = xqc_test_ack_delay_write_ack_mp(
+        conn, a, ranges, send_ctl->ctl_largest_recv_time[XQC_PNS_APP_DATA],
+        5000, sent, &largest_ack);
+    CU_ASSERT_FATAL(len > 0);
+    CU_ASSERT_EQUAL(largest_ack, 10);
+    sent->po_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+    sent->po_pkt.pkt_num = 3;
+    sent->po_path_id = a->path_id;
+    sent->po_frame_types = XQC_FRAME_BIT_PING | XQC_FRAME_BIT_ACK_MP;
+    sent->po_largest_ack = largest_ack;
+    sent->po_sent_time = 5000;
+    xqc_send_queue_insert_unacked(
+        sent, &sq->sndq_unacked_packets[XQC_PNS_APP_DATA], sq);
+    pn_ctl->ctl_largest_sent[XQC_PNS_APP_DATA] = 3;
+
+    /* the peer acknowledges A's packet 3 in an ACK_MP frame on path B */
+    memset(&peer_ranges, 0, sizeof(peer_ranges));
+    xqc_init_list_head(&peer_ranges.list_head);
+    CU_ASSERT_EQUAL(xqc_recv_record_add(&peer_ranges, 3), XQC_PKTRANGE_OK);
+    frame = xqc_packet_out_create(XQC_QUIC_MAX_MSS);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(frame);
+    len = xqc_test_ack_delay_write_ack_mp(conn, a, &peer_ranges, 6000, 6000,
+                                          frame, &largest_ack);
+    xqc_recv_record_destroy(&peer_ranges);
+    CU_ASSERT_FATAL(len > 0);
+    memset(&pi, 0, sizeof(pi));
+    pi.pos = frame->po_buf;
+    pi.last = frame->po_buf + len;
+    pi.pi_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    pi.pi_path_id = b->path_id;
+    pi.pkt_recv_time = 6000;
+    CU_ASSERT_EQUAL(xqc_process_ack_mp_frame(conn, &pi), XQC_OK);
+
+    /* packet 7, sent before packet 10, arrives on A at 8000 us */
+    xqc_test_ack_delay_recv(conn, a, 7, XQC_FRAME_BIT_PING, 8000);
+
+    /* the ACK_MP frame of A at 10000 us acknowledges 7 after 2000 us */
+    len = xqc_test_ack_delay_write_ack_mp(
+        conn, a, ranges, send_ctl->ctl_largest_recv_time[XQC_PNS_APP_DATA],
+        10000, frame, &largest_ack);
+    CU_ASSERT_FATAL(len > 0);
+    memset(&pi, 0, sizeof(pi));
+    pi.pos = frame->po_buf;
+    pi.last = frame->po_buf + len;
+    pi.pi_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    memset(&ack_info, 0, sizeof(ack_info));
+    CU_ASSERT_EQUAL(xqc_parse_ack_mp_frame(&pi, conn, &path_id, &ack_info),
+                    XQC_OK);
+    CU_ASSERT_EQUAL(path_id, a->path_id);
+    /* the first ACK Range starts at the Largest Acknowledged */
+    CU_ASSERT_EQUAL(ack_info.n_ranges, 1);
+    CU_ASSERT_EQUAL(ack_info.ranges[0].high, 7);
+    CU_ASSERT_EQUAL(ack_info.ack_delay, 2000);
+
+    xqc_packet_out_destroy(frame);
+    xqc_engine_destroy(conn->engine);
+}

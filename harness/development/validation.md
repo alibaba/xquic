@@ -73,6 +73,18 @@ This runs the Harness layout, link, routing and registration checks, then the
 [incremental C and vendor check](coding.md#static-check). The first failing
 check exits nonzero. Run product and regression tests separately with `--task test`.
 
+The lines that a change adds must also be free of common misspellings, and
+outside the C sources of whitespace errors. With `codespell` installed, or
+`CODESPELL` set to its executable, run:
+
+```bash check
+ruby harness/scripts/check_added_lines.rb "$base_sha"
+```
+
+ShellCheck must report no error in the shell scripts, and no warning in the
+validation, CI and harness entry points that the
+[Lint workflow](../../.github/workflows/lint.yml) lists.
+
 ## Harness Checks
 
 Run the [static checks](#static-checks) first, then the following commands
@@ -181,7 +193,10 @@ Both jobs use the shared CUnit count gate.
 The Android job builds the shared library for arm64 with the runner's NDK
 and links a client to it.
 The macOS job builds. QUIC and WebTransport interoperability have their own
-[workflows](../../.github/workflows/).
+[workflows](../../.github/workflows/). The
+[Lint workflow](../../.github/workflows/lint.yml) runs ShellCheck and, on
+pull requests, the [title check](delivery.md#pull-request-title) and the
+added-line check of the [static checks](#static-checks).
 The BoringSSL job runs the static harness check before dependency setup,
 compilation, and product tests. After setup it runs the Harness regression
 suite in both locales. On pull requests it runs the

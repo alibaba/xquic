@@ -18,6 +18,14 @@ no issue is being closed. Use one contribution change marker (`+`, `-`,
 `=`, or `~`) and one concise English sentence describing the core change.
 Use GitHub metadata for draft state.
 
+The [Lint workflow](../../.github/workflows/lint.yml) checks the title shape
+and, for an issue-closing title, the body's `Fixes:` line for its issue. Run
+the same check with the title and a file that holds the body:
+
+```bash check
+ruby harness/scripts/check_pr_title.rb "$pr_title" "$pr_body_file"
+```
+
 ## Contribution Gates
 
 Before review, verify the [branch pattern](README.md#working-branch),

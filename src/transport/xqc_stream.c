@@ -1729,7 +1729,13 @@ xqc_stream_send(xqc_stream_t *stream, unsigned char *send_data, size_t send_data
         xqc_stream_shutdown_write(stream);
         return 0;
     }
-    int ret;
+
+    /* no data and no FIN: nothing to write, and nothing that can fail */
+    if (send_data_size == 0 && !fin) {
+        return 0;
+    }
+
+    int ret = XQC_OK;
     xqc_stream_ready_to_write(stream);
     size_t send_data_written = 0;
     size_t offset = 0; /* the written offset in send_data */
@@ -1784,11 +1790,14 @@ xqc_stream_send(xqc_stream_t *stream, unsigned char *send_data, size_t send_data
             check_app_limit = 0;
         }
 
-        ret = xqc_write_stream_frame_to_packet(conn, stream, pkt_type,
-                                               fin,
-                                               send_data + offset,
-                                               send_data_size - offset,
-                                               &send_data_written);
+        /*
+         * A FIN alone may come with a NULL send_data, and adding even 0 to
+         * a null pointer is undefined: pass it on as it is.
+         */
+        ret = xqc_write_stream_frame_to_packet(
+            conn, stream, pkt_type, fin,
+            fin_only ? send_data : send_data + offset, send_data_size - offset,
+            &send_data_written);
         if (ret) {
             xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_write_stream_frame_to_packet error|");
             XQC_CONN_ERR(conn, TRA_INTERNAL_ERROR);
@@ -1883,7 +1892,10 @@ xqc_stream_buff_data(xqc_stream_t *stream, unsigned char *send_data, size_t send
         xqc_free(write_buff);
         return -XQC_EMALLOC;
     }
-    memcpy(write_buff->sw_data, send_data, send_data_size);
+    /* a FIN alone may come with a NULL send_data, which memcpy() refuses */
+    if (send_data_size > 0) {
+        memcpy(write_buff->sw_data, send_data, send_data_size);
+    }
     write_buff->data_length = send_data_size;
     write_buff->data_offset += buff_list->total_len;
     write_buff->next_write_offset = 0;

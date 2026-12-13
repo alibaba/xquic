@@ -97,6 +97,12 @@ void xqc_test_send_ctl_obsolete_scheduled_copy_dropped(void);
 void xqc_test_send_ctl_frozen_path_obsolete_copies_dropped(void);
 
 /*
+ * A transfer that loses its bursts and acknowledgments never ends up with
+ * data to send, nothing in flight and no timer armed.
+ */
+void xqc_test_send_ctl_lost_batches_no_stall(void);
+
+/*
  * RFC 9000 14.4: a lost PMTU probe is dropped without a congestion
  * reaction or a loss sample, while an ordinary lost packet still gets
  * both.

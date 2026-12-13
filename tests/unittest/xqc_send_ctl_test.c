@@ -1385,6 +1385,164 @@ xqc_test_send_ctl_frozen_path_obsolete_copies_dropped(void)
 }
 
 /*
+ * The lossy transfer: each burst that the client writes is lost whole with
+ * the probability below (per mille), as test_client drops a whole sendmmsg
+ * batch with -x 20 and -d, and each datagram of the server on its own.
+ * Every datagram that gets through takes the one-way delay (microseconds).
+ * Each seed gives a run of the losses.
+ */
+#define XQC_TEST_SEND_CTL_LOSSY_DATA (256 * 1024)
+#define XQC_TEST_SEND_CTL_LOSSY_PERMILLE 300
+#define XQC_TEST_SEND_CTL_LOSSY_DELAY 500
+#define XQC_TEST_SEND_CTL_LOSSY_SEEDS 64
+#define XQC_TEST_SEND_CTL_LOSSY_STEPS 64
+/* the window cap: a burst fits in what the pair keeps between deliveries */
+#define XQC_TEST_SEND_CTL_LOSSY_MAX_BURST                                      \
+    ((XQC_TEST_PAIR_MAX_DGRAMS / 2) * XQC_CONN_MAX_UDP_PAYLOAD_SIZE)
+/* a wakeup further away than this ends a run: the PTO backed off */
+#define XQC_TEST_SEND_CTL_LOSSY_MAX_WAIT (30 * 1000000)
+
+/* the server of the lossy-transfer test reads and drops the stream data */
+static int
+xqc_test_send_ctl_drain_stream(xqc_stream_t *stream, void *user_data)
+{
+    unsigned char buf[4096];
+    uint8_t       fin = 0;
+
+    while (xqc_stream_recv(stream, buf, sizeof(buf), &fin) > 0) {
+    }
+    return 0;
+}
+
+/* whether the next datagram or burst is lost, from a xorshift state */
+static xqc_bool_t
+xqc_test_send_ctl_lossy_drop(uint64_t *state)
+{
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    return *state % 1000 < XQC_TEST_SEND_CTL_LOSSY_PERMILLE;
+}
+
+/*
+ * Packets to send, none in flight, and no timer that would start another
+ * round: nothing will ever send them.
+ */
+static xqc_bool_t
+xqc_test_send_ctl_send_stalled(xqc_connection_t *conn)
+{
+    xqc_send_queue_t *sq = conn->conn_send_queue;
+    xqc_send_ctl_t   *send_ctl = conn->conn_initial_path->path_send_ctl;
+
+    return (!xqc_list_empty(&sq->sndq_send_packets)
+            || !xqc_list_empty(&sq->sndq_lost_packets))
+           && send_ctl->ctl_bytes_in_flight == 0
+           && !xqc_timer_is_set(&send_ctl->path_timer_manager,
+                                XQC_TIMER_LOSS_DETECTION);
+}
+
+/*
+ * One run of the lossy transfer, from its seed: whether a round left the
+ * client stalled.
+ */
+static xqc_bool_t
+xqc_test_send_ctl_lossy_transfer_stalls(uint64_t seed)
+{
+    static unsigned char data[XQC_TEST_SEND_CTL_LOSSY_DATA];
+    xqc_conn_settings_t  settings;
+    xqc_test_pair_t     *pair;
+    xqc_connection_t    *conn;
+    xqc_stream_t        *stream;
+    xqc_bool_t           stalled = XQC_FALSE;
+    uint64_t             state;
+    size_t               i, kept;
+    int                  step;
+
+    /* a nonzero xorshift state, spread out from the seed */
+    state = seed * 2654435761u + 88172645463325252ull;
+    xqc_test_clock_start();
+    memset(&settings, 0, sizeof(settings));
+    settings.proto_version = XQC_VERSION_V1;
+    settings.cong_ctrl_callback = xqc_cubic_cb;
+    settings.so_sndbuf = XQC_TEST_SEND_CTL_LOSSY_MAX_BURST;
+    pair = xqc_test_pair_connect(&settings);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(pair);
+    conn = pair->client.conn;
+    pair->server.conn->app_proto_cbs.stream_cbs.stream_read_notify
+        = xqc_test_send_ctl_drain_stream;
+    stream = xqc_stream_create(pair->client.engine, &conn->scid_set.user_scid,
+                               NULL, NULL);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+    CU_ASSERT_FATAL(xqc_stream_send(stream, data, sizeof(data), 1)
+                    == (ssize_t)sizeof(data));
+    xqc_engine_main_logic(pair->client.engine);
+
+    for (step = 0; step < XQC_TEST_SEND_CTL_LOSSY_STEPS && !stalled; step++) {
+        if (pair->client.out_cnt > 0) {
+            if (xqc_test_send_ctl_lossy_drop(&state)) {
+                pair->client.out_cnt = 0;
+
+            } else {
+                xqc_test_clock_advance(XQC_TEST_SEND_CTL_LOSSY_DELAY);
+                xqc_test_pair_deliver(&pair->client, &pair->server);
+            }
+        }
+
+        if (pair->server.out_cnt > 0) {
+            kept = 0;
+            for (i = 0; i < pair->server.out_cnt; i++) {
+                if (!xqc_test_send_ctl_lossy_drop(&state)) {
+                    pair->server.out[kept++] = pair->server.out[i];
+                }
+            }
+            pair->server.out_cnt = kept;
+            xqc_test_clock_advance(XQC_TEST_SEND_CTL_LOSSY_DELAY);
+            xqc_test_pair_deliver(&pair->server, &pair->client);
+        }
+
+        CU_ASSERT_FATAL(pair->client.conn != NULL && pair->server.conn != NULL);
+        stalled = xqc_test_send_ctl_send_stalled(conn);
+
+        /* nothing on the way: the next timer, a PTO or a delayed ACK */
+        if (!stalled && pair->client.out_cnt == 0 && pair->server.out_cnt == 0)
+        {
+            if (pair->client.wake_after == 0
+                || pair->client.wake_after > XQC_TEST_SEND_CTL_LOSSY_MAX_WAIT)
+            {
+                break;
+            }
+            xqc_test_clock_advance(pair->client.wake_after);
+            xqc_engine_main_logic(pair->client.engine);
+            xqc_engine_main_logic(pair->server.engine);
+        }
+    }
+
+    xqc_test_pair_destroy(pair);
+    xqc_test_clock_stop();
+    return stalled;
+}
+
+/*
+ * A transfer whose bursts and acknowledgments get lost never ends up with
+ * data to send, nothing in flight and no timer armed. When the bursts of
+ * data are lost and the PTO probes acknowledged, the copies queued for
+ * retransmission of the packets that the probes got acknowledged hold
+ * nothing left to send. Were they to take the congestion window, at its
+ * minimum after the losses, the round would drop them unsent, send nothing
+ * else and arm no timer, and the connection would wait for its idle
+ * timeout.
+ */
+void
+xqc_test_send_ctl_lost_batches_no_stall(void)
+{
+    uint64_t seed;
+
+    for (seed = 0; seed < XQC_TEST_SEND_CTL_LOSSY_SEEDS; seed++) {
+        CU_ASSERT(!xqc_test_send_ctl_lossy_transfer_stalls(seed));
+    }
+}
+
+/*
  * The PTO line logs the RTT estimates and the PTO duration, all 64-bit
  * values, and the peer's max_ack_delay after them, each in full.
  */

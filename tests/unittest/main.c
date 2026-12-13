@@ -1522,6 +1522,8 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_send_ctl_frozen_path_obsolete_copies_dropped",
                         xqc_test_send_ctl_frozen_path_obsolete_copies_dropped)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_lost_batches_no_stall",
+                        xqc_test_send_ctl_lost_batches_no_stall)
         /* RFC 9000 14.4: no congestion reaction to a lost PMTU probe */
         || !CU_add_test(pSuite,
                         "xqc_test_send_ctl_lost_pmtud_probe_no_cc_reaction",

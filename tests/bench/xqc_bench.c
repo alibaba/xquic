@@ -481,10 +481,7 @@ xqc_bench_h3_request_close(xqc_h3_request_t *req, void *user_data)
     xqc_bench_stream_t *s = user_data;
 
     /* client streams live in the bench; server streams are allocated */
-    if (s != NULL
-        && (s < s->bench->cli_streams
-            || s >= s->bench->cli_streams + XQC_BENCH_REQ_MAX))
-    {
+    if (s != NULL && !s->is_client) {
         free(s);
     }
     return 0;

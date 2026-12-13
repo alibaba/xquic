@@ -30,6 +30,7 @@
 #include "platform.h"
 #include "test_h3_split_fin.h"
 #include "xqc_test_log.h"
+#include "../demo/xqc_demo_event.h"
 #ifndef XQC_SYS_WINDOWS
 #include <unistd.h>
 #include <sys/socket.h>
@@ -6091,7 +6092,7 @@ client_ctx_t * client_create_ctx(xqc_engine_ssl_config_t *engine_ssl_config,
         .cid_generate_cb = xqc_qch_ddos_cid_generate, /* 设置cid 生产的回调函数 */
     };
 
-    ctx->eb = event_base_new();
+    ctx->eb = xqc_demo_event_base_new();
 
     if(ctx->eb == NULL){
         return NULL;
@@ -6932,8 +6933,7 @@ int main(int argc, char *argv[]) {
         return 0;
     }
 
-
-    eb = event_base_new();
+    eb = xqc_demo_event_base_new();
 
     ctx.ev_engine = event_new(eb, -1, 0, xqc_client_engine_callback, &ctx);
 

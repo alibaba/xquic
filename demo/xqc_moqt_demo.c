@@ -597,7 +597,7 @@ xqc_demo_moqt_wt_handshake(xqc_h3_conn_t *h3, void *data)
 static int
 xqc_demo_moqt_initialize(app_t *app, unsigned port)
 {
-    app->events = event_base_new();
+    app->events = xqc_demo_event_base_new();
     if (!app->events) {
         return -1;
     }

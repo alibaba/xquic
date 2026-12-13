@@ -1839,6 +1839,191 @@ xqc_test_send_ctl_lost_packet_cc_reaction(void)
     xqc_test_send_ctl_lost_packet_cc(XQC_FALSE);
 }
 
+/*
+ * A client connection on the virtual clock whose paths use the congestion
+ * controller cc, with a window's worth of bytes in flight on path 0 and an
+ * RTT sample.
+ */
+static xqc_connection_t *
+xqc_test_send_ctl_recovery_conn(const xqc_cong_ctrl_callback_t *cc)
+{
+    xqc_conn_settings_t   settings;
+    xqc_conn_ssl_config_t ssl_config;
+    xqc_engine_t         *engine;
+    xqc_connection_t     *conn;
+    xqc_send_ctl_t       *send_ctl;
+    const xqc_cid_t      *cid;
+
+    engine = test_create_engine();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(engine);
+
+    memset(&settings, 0, sizeof(settings));
+    settings.proto_version = XQC_VERSION_V1;
+    settings.cong_ctrl_callback = *cc;
+    memset(&ssl_config, 0, sizeof(ssl_config));
+    cid = xqc_connect(engine, &settings, NULL, 0, "", 0, &ssl_config, NULL, 0,
+                      "transport", NULL);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(cid);
+    conn = xqc_engine_conns_hash_find(engine, cid, 's');
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+
+    send_ctl = conn->conn_initial_path->path_send_ctl;
+    send_ctl->ctl_srtt = 20000;
+    send_ctl->ctl_rttvar = 5000;
+    send_ctl->ctl_minrtt = 20000;
+    send_ctl->ctl_latest_rtt = 20000;
+    send_ctl->ctl_first_rtt_sample_time = xqc_test_clock_now();
+    send_ctl->ctl_largest_acked[XQC_PNS_APP_DATA] = 100;
+    send_ctl->ctl_bytes_in_flight
+        = send_ctl->ctl_cong_callback->xqc_cong_ctl_get_cwnd(
+            send_ctl->ctl_cong);
+
+    return conn;
+}
+
+/* a full-sized packet of stream data, not sent yet */
+static void
+xqc_test_send_ctl_recovery_next(xqc_packet_out_t *po)
+{
+    memset(po, 0, sizeof(*po));
+    po->po_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+    po->po_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    po->po_frame_types = XQC_FRAME_BIT_STREAM;
+    po->po_used_size = XQC_PACKET_OUT_SIZE;
+}
+
+/* loss detection declares packet pkt_num, sent at sent_time, lost */
+static void
+xqc_test_send_ctl_recovery_lose(xqc_connection_t   *conn,
+                                xqc_packet_number_t pkt_num,
+                                xqc_usec_t          sent_time)
+{
+    xqc_send_ctl_t *send_ctl = conn->conn_initial_path->path_send_ctl;
+
+    CU_ASSERT_PTR_NOT_NULL_FATAL(
+        xqc_test_send_ctl_seed_lost_packet(conn, pkt_num, sent_time));
+    xqc_send_ctl_detect_lost(send_ctl, conn->conn_send_queue, XQC_PNS_APP_DATA,
+                             xqc_test_clock_now());
+}
+
+/* send a PING packet on path 0, in flight */
+static void
+xqc_test_send_ctl_recovery_send_ping(xqc_connection_t *conn)
+{
+    xqc_path_ctx_t   *path = conn->conn_initial_path;
+    xqc_packet_out_t *po = xqc_packet_out_get(conn->conn_send_queue);
+
+    CU_ASSERT_PTR_NOT_NULL_FATAL(po);
+    po->po_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+    po->po_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    po->po_pkt.pkt_num = 101;
+    po->po_path_id = path->path_id;
+    po->po_frame_types = XQC_FRAME_BIT_PING;
+    po->po_used_size = XQC_PACKET_OUT_SIZE;
+    po->po_sent_time = xqc_test_clock_now();
+    xqc_send_ctl_on_packet_sent(path->path_send_ctl, xqc_get_pn_ctl(conn, path),
+                                po, xqc_test_clock_now());
+    xqc_send_queue_insert_unacked(
+        po, &conn->conn_send_queue->sndq_unacked_packets[XQC_PNS_APP_DATA],
+        conn->conn_send_queue);
+}
+
+/*
+ * RFC 9002 Section 7.3.2: "If the congestion window is reduced
+ * immediately, a single packet can be sent prior to reduction." With a
+ * window's worth of bytes in flight, a loss that starts a recovery period
+ * cuts the window of NewReno to half, and that of CUBIC to 70%: once the
+ * clock has moved past the cut, the first packet scheduled, such as the
+ * retransmission of the lost data, goes beyond the reduced window, and the
+ * packets after it wait for acknowledgments.
+ */
+static void
+xqc_test_send_ctl_recovery_case(const xqc_cong_ctrl_callback_t *cc)
+{
+    xqc_connection_t *conn;
+    xqc_send_ctl_t   *send_ctl;
+    xqc_packet_out_t  next;
+    uint64_t          cwnd;
+
+    xqc_test_clock_start();
+    conn = xqc_test_send_ctl_recovery_conn(cc);
+    send_ctl = conn->conn_initial_path->path_send_ctl;
+    cwnd = cc->xqc_cong_ctl_get_cwnd(send_ctl->ctl_cong);
+    xqc_test_send_ctl_recovery_next(&next);
+    CU_ASSERT(!xqc_send_ctl_can_send(send_ctl, &next, 0));
+
+    xqc_test_clock_advance(100000);
+    xqc_test_send_ctl_recovery_lose(conn, 50, xqc_test_clock_now() - 50000);
+    CU_ASSERT(cc->xqc_cong_ctl_get_cwnd(send_ctl->ctl_cong) < cwnd);
+    CU_ASSERT(send_ctl->ctl_bytes_in_flight
+              >= cc->xqc_cong_ctl_get_cwnd(send_ctl->ctl_cong));
+
+    /* one packet, the first one scheduled on the path */
+    xqc_test_clock_advance(1);
+    CU_ASSERT(xqc_send_ctl_can_send(send_ctl, &next, 0));
+    CU_ASSERT(!xqc_send_ctl_can_send(send_ctl, &next, XQC_PACKET_OUT_SIZE));
+
+    xqc_test_send_ctl_recovery_send_ping(conn);
+    CU_ASSERT(!xqc_send_ctl_can_send(send_ctl, &next, 0));
+
+    xqc_engine_destroy(conn->engine);
+    xqc_test_clock_stop();
+}
+
+void
+xqc_test_send_ctl_recovery_sends_one_packet(void)
+{
+    xqc_test_send_ctl_recovery_case(&xqc_cubic_cb);
+#ifdef XQC_ENABLE_RENO
+    xqc_test_send_ctl_recovery_case(&xqc_reno_cb);
+#endif
+}
+
+/*
+ * Only the entry into a recovery period lets a packet go beyond the window,
+ * and only once the clock has moved past it: a packet sent at the time the
+ * recovery period started counts as sent before that period (RFC 9002
+ * Appendix B.5). The loss of a packet sent before the recovery period
+ * started neither cuts the window again nor lets another packet go (RFC
+ * 9002 Section 7.3.2), and neither does the loss of a packet in the STARTUP
+ * of BBR, which does not cut its window on a loss.
+ */
+void
+xqc_test_send_ctl_recovery_one_packet_per_entry(void)
+{
+    xqc_connection_t *conn;
+    xqc_send_ctl_t   *send_ctl;
+    xqc_packet_out_t  next;
+    uint64_t          cwnd;
+
+    xqc_test_send_ctl_recovery_next(&next);
+
+    xqc_test_clock_start();
+    conn = xqc_test_send_ctl_recovery_conn(&xqc_cubic_cb);
+    send_ctl = conn->conn_initial_path->path_send_ctl;
+    xqc_test_clock_advance(100000);
+    xqc_test_send_ctl_recovery_lose(conn, 50, xqc_test_clock_now() - 50000);
+    CU_ASSERT(!xqc_send_ctl_can_send(send_ctl, &next, 0));
+    xqc_test_send_ctl_recovery_send_ping(conn);
+    cwnd = xqc_cubic_cb.xqc_cong_ctl_get_cwnd(send_ctl->ctl_cong);
+
+    xqc_test_clock_advance(1000);
+    xqc_test_send_ctl_recovery_lose(conn, 51, xqc_test_clock_now() - 51000);
+    CU_ASSERT_EQUAL(xqc_cubic_cb.xqc_cong_ctl_get_cwnd(send_ctl->ctl_cong),
+                    cwnd);
+    CU_ASSERT(!xqc_send_ctl_can_send(send_ctl, &next, 0));
+    xqc_engine_destroy(conn->engine);
+
+    conn = xqc_test_send_ctl_recovery_conn(&xqc_bbr_cb);
+    send_ctl = conn->conn_initial_path->path_send_ctl;
+    cwnd = xqc_bbr_cb.xqc_cong_ctl_get_cwnd(send_ctl->ctl_cong);
+    xqc_test_clock_advance(100000);
+    xqc_test_send_ctl_recovery_lose(conn, 50, xqc_test_clock_now() - 50000);
+    CU_ASSERT_EQUAL(xqc_bbr_cb.xqc_cong_ctl_get_cwnd(send_ctl->ctl_cong), cwnd);
+    CU_ASSERT(!xqc_send_ctl_can_send(send_ctl, &next, 0));
+    xqc_engine_destroy(conn->engine);
+    xqc_test_clock_stop();
+}
 
 static xqc_bool_t
 xqc_test_send_ctl_is_unacked(xqc_connection_t *conn, xqc_packet_out_t *po)

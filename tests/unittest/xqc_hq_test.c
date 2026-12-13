@@ -16,6 +16,10 @@ static xqc_stream_t *xqc_test_hq_stream(xqc_hq_conn_t *hqc);
 static int xqc_test_hq_input(xqc_stream_t *stream, const char *data,
     uint8_t fin);
 
+static int xqc_test_hq_on_write(xqc_hq_request_t *hqr, void *user_data);
+
+/* the write notifies that the application received */
+static int xqc_test_hq_write_notified;
 
 static xqc_stream_t *
 xqc_test_hq_stream(xqc_hq_conn_t *hqc)
@@ -217,5 +221,70 @@ xqc_test_hq_request_send_rsp_pending(void)
     send_queue->sndq_packets_used = used;
     CU_ASSERT_EQUAL(xqc_hq_request_send_rsp(hqr, (const uint8_t *)"", 0, 1), 0);
     CU_ASSERT(stream->stream_flag & XQC_STREAM_FLAG_FIN_WRITE);
+    xqc_engine_destroy(stream->stream_conn->engine);
+}
+
+static int
+xqc_test_hq_on_write(xqc_hq_request_t *hqr, void *user_data)
+{
+    xqc_test_hq_write_notified++;
+    return XQC_OK;
+}
+
+/*
+ * A stream write notify sends what is left of a client's request line, then
+ * hands the notify to the application.
+ */
+void
+xqc_test_hq_request_write_notify_sends_request(void)
+{
+    xqc_hq_conn_t hqc = {0};
+    hqc.hqr_cbs.req_write_notify = xqc_test_hq_on_write;
+    xqc_stream_t *stream = xqc_test_hq_stream(&hqc);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+    xqc_connection_t *conn = stream->stream_conn;
+    /* leave the engine's connection logic out of the sends below */
+    stream->stream_flag |= XQC_STREAM_FLAG_HAS_H3;
+
+    /* the request line waits for the handshake */
+    CU_ASSERT_EQUAL(xqc_hq_request_send_req(stream->user_data, "/a"),
+                    strlen("/a"));
+    CU_ASSERT_EQUAL(stream->stream_send_offset, 0);
+
+    conn->conn_flag
+        |= XQC_CONN_FLAG_CAN_SEND_1RTT | XQC_CONN_FLAG_TLS_HSK_COMPLETED;
+    conn->conn_flow_ctl.fc_max_data_can_send = 1024 * 1024;
+    stream->stream_flow_ctl.fc_max_stream_data_can_send = 1024 * 1024;
+    xqc_test_hq_write_notified = 0;
+    CU_ASSERT_EQUAL(
+        hq_stream_callbacks.stream_write_notify(stream, stream->user_data),
+        XQC_OK);
+    CU_ASSERT_EQUAL(xqc_test_hq_write_notified, 1);
+    CU_ASSERT_EQUAL(stream->stream_send_offset, strlen("GET /a\r\n"));
+    CU_ASSERT(stream->stream_flag & XQC_STREAM_FLAG_FIN_WRITE);
+    xqc_engine_destroy(conn->engine);
+}
+
+/*
+ * A request that the server created has no request line, and its send
+ * buffer is NULL: its stream write notify sends nothing, without adding an
+ * offset to the NULL pointer, which is undefined (UBSan pointer-overflow),
+ * and hands the notify to the application.
+ */
+void
+xqc_test_hq_request_write_notify_without_request(void)
+{
+    xqc_hq_conn_t hqc = {0};
+    hqc.hqr_cbs.req_write_notify = xqc_test_hq_on_write;
+    xqc_stream_t *stream = xqc_test_hq_stream(&hqc);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+
+    xqc_test_hq_write_notified = 0;
+    CU_ASSERT_EQUAL(
+        hq_stream_callbacks.stream_write_notify(stream, stream->user_data),
+        XQC_OK);
+    CU_ASSERT_EQUAL(xqc_test_hq_write_notified, 1);
+    CU_ASSERT_EQUAL(stream->stream_send_offset, 0);
+    CU_ASSERT(!(stream->stream_flag & XQC_STREAM_FLAG_FIN_WRITE));
     xqc_engine_destroy(stream->stream_conn->engine);
 }

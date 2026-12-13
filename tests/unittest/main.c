@@ -391,6 +391,12 @@ main(int argc, char *argv[])
                         xqc_test_hq_request_send_rsp_fin)
         || !CU_add_test(pSuite, "xqc_test_hq_request_send_rsp_pending",
                         xqc_test_hq_request_send_rsp_pending)
+        || !CU_add_test(pSuite,
+                        "xqc_test_hq_request_write_notify_sends_request",
+                        xqc_test_hq_request_write_notify_sends_request)
+        || !CU_add_test(pSuite,
+                        "xqc_test_hq_request_write_notify_without_request",
+                        xqc_test_hq_request_write_notify_without_request)
         || !CU_add_test(pSuite, "xqc_test_cid_active_limit",
                         xqc_test_cid_active_limit)
         || !CU_add_test(pSuite, "xqc_test_cid_handshake_exclusion",

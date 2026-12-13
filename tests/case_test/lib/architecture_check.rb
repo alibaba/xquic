@@ -879,7 +879,17 @@ def background_fd_selftest(root)
     case_test_group "selftest.background_fd"
     selftest_run()
     {
-        case_test_start_server ruby -e 'trap("TERM") { exit 0 }; sleep 12'
+        # The server reports that it is ready, as test_server does, then
+        # lives on: the runner must return while it runs.
+        case_test_start_server ruby -e '
+            fd = ENV["XQC_TEST_SERVER_READY_FD"]
+            if fd
+                ready = IO.new(Integer(fd), "w")
+                ready.write("ready\\n")
+                ready.flush
+            end
+            trap("TERM") { exit 0 }
+            sleep 12'
         echo "selftest.background_fd ...>>>>>>>> pass:1"
         case_print_result "selftest.background_fd" "pass"
     }

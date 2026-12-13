@@ -124,7 +124,8 @@ xqc_conn_settings_t internal_default_conn_settings = {
     .disable_pn_skipping               = 0,
     
     .specify_client_scid        = 0,
-    .specify_client_dcid        = 0
+    .specify_client_dcid        = 0,
+    .max_buffered_stream_frames = XQC_DEFAULT_CONN_STREAM_FRAME_BUFFERED_COUNT
 };
 
 
@@ -396,6 +397,14 @@ xqc_server_set_conn_settings(xqc_engine_t *engine, const xqc_conn_settings_t *se
         engine->default_conn_settings.max_blocked_buf_per_conn = settings->max_blocked_buf_per_conn;
     } else {
         engine->default_conn_settings.max_blocked_buf_per_conn = XQC_H3_CONN_MAX_BLOCKED_BUF_SIZE_DEFAULT;
+    }
+
+    if (settings->max_buffered_stream_frames > 0) {
+        engine->default_conn_settings.max_buffered_stream_frames
+            = settings->max_buffered_stream_frames;
+    } else {
+        engine->default_conn_settings.max_buffered_stream_frames
+            = XQC_DEFAULT_CONN_STREAM_FRAME_BUFFERED_COUNT;
     }
 }
 
@@ -689,7 +698,14 @@ xqc_conn_set_ack_ext_local_settings(xqc_trans_settings_t *local_settings, const 
 {
     if (settings->extended_ack_features & XQC_ACK_EXT_FEATURE_BIT_RECV_TS) {
         local_settings->extended_ack_features = 2;
-        local_settings->max_receive_timestamps_per_ack = settings->max_receive_timestamps_per_ack;
+        /*
+         * Clamp to the fixed report array capacity. The clamped value is
+         * also what the local transport parameters advertise, so the
+         * advertised limit always matches the enforced limit.
+         */
+        local_settings->max_receive_timestamps_per_ack
+            = xqc_min(settings->max_receive_timestamps_per_ack,
+                      XQC_MAX_RECEIVE_TIMESTAMPS_PER_ACK);
         local_settings->receive_timestamps_exponent = settings->receive_timestamps_exponent;
     }
 }
@@ -766,6 +782,11 @@ xqc_conn_create(xqc_engine_t *engine, xqc_cid_t *dcid, xqc_cid_t *scid,
         xc->conn_settings.max_ack_delay = XQC_DEFAULT_MAX_ACK_DELAY;
     }
     xc->conn_settings.max_ack_delay = xqc_min(xc->conn_settings.max_ack_delay, XQC_DEFAULT_MAX_ACK_DELAY);
+
+    if (xc->conn_settings.max_buffered_stream_frames == 0) {
+        xc->conn_settings.max_buffered_stream_frames
+            = engine->default_conn_settings.max_buffered_stream_frames;
+    }
 
     if (xc->conn_settings.datagram_redundant_probe) {
         xc->conn_settings.datagram_redundant_probe = xqc_max(xc->conn_settings.datagram_redundant_probe,                    
@@ -1536,6 +1557,18 @@ xqc_conn_destroy(xqc_connection_t *xc)
         return;
     }
 
+    /*
+     * Enter the closed state before the streams and the application learn
+     * below that the connection is destroyed. Their callbacks may close the
+     * connection or send on it, which queues an open connection in the
+     * engine again: the engine would keep it once it is freed, and
+     * xqc_engine_destroy() would destroy it a second time.
+     */
+    if (xc->conn_state != XQC_CONN_STATE_CLOSED) {
+        xc->conn_state = XQC_CONN_STATE_CLOSED;
+        xqc_log_event(xc->log, CON_CONNECTION_STATE_UPDATED, xc);
+    }
+
     uint8_t         fec_flag;
     xqc_conn_stats_t conn_stats;
     xqc_fec_schemes_e ensch, desch;
@@ -1880,6 +1913,14 @@ xqc_conn_send_ping_internal(xqc_connection_t *conn, void *ping_user_data, xqc_bo
         return ret;
     }
 
+    /*
+     * Queued from an engine callback once the pass of the connection has
+     * scheduled its packets, as from the scheduler's
+     * XQC_SCHED_EVENT_CONN_ROUND_FIN, the PING needs another pass:
+     * XQC_CONN_FLAG_NEED_RUN asks for it. xqc_engine_process_conn() clears
+     * the flag, so that the keep-alive PING that it queues asks for none.
+     */
+    conn->conn_flag |= XQC_CONN_FLAG_NEED_RUN;
     return XQC_OK;
 }
 
@@ -4726,6 +4767,16 @@ xqc_conn_next_wakeup_time(xqc_connection_t *conn)
 
     wakeup_time = min_time == XQC_MAX_UINT64_VALUE ? 0 : min_time;
 
+    /*
+     * xqc_engine_process_conn() clears XQC_CONN_FLAG_NEED_RUN. Set again
+     * later in the pass, as when the application marks a path status once
+     * the packets are scheduled, it asks for another pass: the connection
+     * is due at once, or what it queued would wait for its next timer.
+     */
+    if (wakeup_time != 0 && (conn->conn_flag & XQC_CONN_FLAG_NEED_RUN)) {
+        wakeup_time = xqc_min(wakeup_time, xqc_monotonic_timestamp());
+    }
+
     xqc_log(conn->log, XQC_LOG_DEBUG, "|wakeup_time:%ui|", wakeup_time);
     return wakeup_time;
 }
@@ -4881,17 +4932,24 @@ xqc_conn_record_single(xqc_connection_t *c, xqc_packet_in_t *packet_in)
 
     range_status = xqc_recv_record_add(&pn_ctl->ctl_recv_record[pns], pkt_num);
     if (range_status == XQC_PKTRANGE_OK) {
-        if (XQC_IS_ACK_ELICITING(packet_in->pi_frame_types)) {
-            ++send_ctl->ctl_ack_eliciting_pkt[pns];
+        /*
+         * RFC 9000 Section 13.2.5: the ACK Delay counts from the receipt of
+         * the packet with the largest packet number, the Largest
+         * Acknowledged of the next ACK frame, also when that packet elicits
+         * no acknowledgment. That is the largest packet in the ACK ranges,
+         * which can be below an earlier one once an acknowledged ACK frame
+         * pruned the ranges (xqc_recv_record_del()).
+         */
+        if (pkt_num == xqc_recv_record_largest(&pn_ctl->ctl_recv_record[pns])) {
+            send_ctl->ctl_largest_received[pns] = pkt_num;
+            send_ctl->ctl_largest_recv_time[pns] = packet_in->pkt_recv_time;
 
-            if (pkt_num > send_ctl->ctl_largest_received[pns] || send_ctl->ctl_largest_received[pns] == XQC_MAX_UINT64_VALUE) {
-                send_ctl->ctl_largest_received[pns] = pkt_num;
-                send_ctl->ctl_largest_recv_time[pns] = packet_in->pkt_recv_time;
-            }
+        } else {
+            out_of_order = 1;
         }
 
-        if (pkt_num != xqc_recv_record_largest(&pn_ctl->ctl_recv_record[pns])) {
-            out_of_order = 1;
+        if (XQC_IS_ACK_ELICITING(packet_in->pi_frame_types)) {
+            ++send_ctl->ctl_ack_eliciting_pkt[pns];
         }
 
         xqc_maybe_should_ack(c, path, pn_ctl, pns, out_of_order, packet_in->pkt_recv_time);
@@ -6723,6 +6781,18 @@ xqc_conn_tls_cert_verify_cb(const unsigned char *certs[], const size_t cert_len[
     size_t certs_len, void *user_data)
 {
     xqc_connection_t *conn = (xqc_connection_t *)user_data;
+
+    /*
+     * TLS calls this only for a chain that its verification rejected with an
+     * error the application may accept. Without cert_verify_cb, nothing
+     * accepts it, and the chain stays rejected.
+     */
+    if (conn->transport_cbs.cert_verify_cb == NULL) {
+        xqc_log(conn->log, XQC_LOG_ERROR,
+                "|certificate rejected|no cert_verify_cb to accept it|");
+        return XQC_ERROR;
+    }
+
     return conn->transport_cbs.cert_verify_cb(certs, cert_len, certs_len, conn->user_data);
 }
 
@@ -6731,7 +6801,10 @@ void
 xqc_conn_tls_session_cb(const char *data, size_t data_len, void *user_data)
 {
     xqc_connection_t *conn = (xqc_connection_t *)user_data;
-    conn->transport_cbs.save_session_cb(data, data_len, conn->user_data);
+
+    if (conn->transport_cbs.save_session_cb) {
+        conn->transport_cbs.save_session_cb(data, data_len, conn->user_data);
+    }
 }
 
 void
@@ -7437,11 +7510,17 @@ xqc_conn_gp_timer_get_info(xqc_connection_t *conn, xqc_gp_timer_id_t gp_timer_id
 /**
  * @brief get public local transport settings.
  */
-xqc_conn_public_local_trans_settings_t 
+xqc_conn_public_local_trans_settings_t
 xqc_conn_get_public_local_trans_settings(xqc_connection_t *conn)
 {
-    xqc_conn_public_local_trans_settings_t settings;
+    xqc_conn_public_local_trans_settings_t settings = {0};
+
+    if (conn == NULL) {
+        return settings;
+    }
+
     settings.max_datagram_frame_size = conn->local_settings.max_datagram_frame_size;
+    settings.datagram_redundancy = conn->conn_settings.datagram_redundancy;
     return settings;
 }
 

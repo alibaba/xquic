@@ -609,6 +609,17 @@ modules:
             - xqc_test_moqt_name_errors
             - xqc_test_moqt_kv
             - xqc_test_moqt_kv_errors
+      moq:
+        paths:
+          - moq/moq_transport/*
+          - moq/moq_media/*
+          - moq/tests/*
+        feature_flags:
+          - XQC_ENABLE_MOQ=ON
+        read:
+          - harness/spec/architecture.md
+        validation:
+          level: targeted
 
   tls:
     paths:

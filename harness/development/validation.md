@@ -178,6 +178,8 @@ before moving the PR out of draft.
 The [Build workflow](../../.github/workflows/build.yml) runs Ubuntu
 BoringSSL and BabaSSL jobs with CUnit and selected parallel endpoints.
 Both jobs use the shared CUnit count gate.
+The Android job builds the shared library for arm64 with the runner's NDK
+and links a client to it.
 The macOS job builds. QUIC and WebTransport interoperability have their own
 [workflows](../../.github/workflows/).
 The BoringSSL job runs the static harness check before dependency setup,

@@ -5,7 +5,7 @@ require "fileutils"
 require "open3"
 require "yaml"
 
-root = ARGV.shift || abort("usage: architecture_check.rb <repo-root> [--ownership|--runner-syntax|--parallel-selftest|--run-dir-selftest|--case-filter-run-dir-selftest|--case-filter-missing-selftest|--event-dedupe-selftest|--coverage-mismatch-selftest|--build-gate-selftest|--parallel-budget-selftest|--parallel-failure-selftest|--case-timeout-selftest|--background-fd-selftest|--wait-for-log-selftest|--binary-log-selftest|--all]")
+root = ARGV.shift || abort("usage: architecture_check.rb <repo-root> [--ownership|--runner-syntax|--parallel-selftest|--run-dir-selftest|--case-filter-run-dir-selftest|--case-filter-missing-selftest|--case-filter-id-selftest|--event-dedupe-selftest|--coverage-mismatch-selftest|--build-gate-selftest|--parallel-budget-selftest|--parallel-failure-selftest|--case-timeout-selftest|--background-fd-selftest|--wait-for-log-selftest|--binary-log-selftest|--all]")
 modes = ARGV.empty? ? ["--all"] : ARGV
 
 def run!(env, *cmd)
@@ -38,6 +38,18 @@ def native_cases(root, group)
     next unless fields[0] == "native_case"
 
     cases << fields[4]
+  end
+end
+
+# test_server line-buffers its stdout itself. stdbuf would only preload its
+# library, before the ASan runtime: an ASan build that uses the shared
+# runtime, GCC's default, then aborts at startup.
+def stdbuf_violations(runner, lines)
+  lines.each_with_index.each_with_object([]) do |(line, index), violations|
+    next if line.lstrip.start_with?("#")
+    next unless line.match?(/(?:^|[\s;&|(`])stdbuf\s/)
+
+    violations << "#{runner}:#{index + 1}:stdbuf makes ASan builds abort: #{line.strip}"
   end
 end
 
@@ -80,6 +92,8 @@ def runner_syntax(root)
 
       violations << "#{group.fetch("runner")}:#{line_number}:#{line.strip}"
     end
+
+    violations.concat(stdbuf_violations(group.fetch("runner"), lines))
 
     discovery_index = lines.rindex { |line| line.include?("if case_test_is_discovery; then") }
     if discovery_index.nil?
@@ -426,6 +440,80 @@ def case_filter_missing_selftest(root)
   end
 
   puts "case_filter_missing_selftest=pass"
+end
+
+def case_filter_id_selftest(root)
+  work_dir = File.join(root, "build/case_test_arch_check_case_id")
+  FileUtils.rm_rf(work_dir)
+  FileUtils.mkdir_p(work_dir)
+
+  trace_path = File.join(work_dir, "trace.log")
+  manifest_path = File.join(work_dir, "manifest.yml")
+  runner_path = File.join(work_dir, "selftest_case_id.sh")
+  File.write(runner_path, <<~SH)
+    #!/bin/bash
+    set -u
+    source #{File.join(root, "tests/case_test/lib/common.sh").inspect}
+    case_test_group "selftest.case_id"
+    selftest_case()
+    {
+        printf '%s\\n' "$1" >> #{trace_path}
+        echo "$1 ...>>>>>>>> pass:1"
+        case_print_result "$1" "pass"
+    }
+    selftest_first() { selftest_case selftest.first; }
+    selftest_second() { selftest_case selftest.second; }
+    selftest_third() { selftest_case selftest.third; }
+    case_test_case "selftest.first" --id 9101 --mode self-reporting --run selftest_first
+    case_test_case "selftest.second" --id native --mode self-reporting --run selftest_second
+    case_test_case "selftest.third" --id 9102 --mode self-reporting --run selftest_third
+    if case_test_is_discovery; then
+        case_test_run
+        exit 0
+    fi
+    case_test_run
+  SH
+  FileUtils.chmod("+x", runner_path)
+
+  manifest = {
+    "version" => 1,
+    "groups" => [
+      {
+        "id" => "selftest.case_id",
+        "module" => "common",
+        "source_paths" => ["README.md"],
+        "runner" => "build/case_test_arch_check_case_id/selftest_case_id.sh",
+        "execution" => "implemented",
+        "port_offset" => 0
+      }
+    ]
+  }
+  File.write(manifest_path, manifest.to_yaml)
+  env = {
+    "CASE_TEST_MANIFEST" => manifest_path,
+    "CASE_TEST_PORT_BASE" => "19960"
+  }
+  case_test = File.join(root, "scripts/case_test.sh")
+
+  plan = parse_key_values(run!(env, "bash", case_test, "--execution-plan",
+                               "--case", "9102"))
+  unless plan["selected_unique_cases"] == "1" &&
+      plan["implemented_group"] == "selftest.case_id case_count=1"
+    raise "a case ID did not select its case in the plan\n#{plan.inspect}"
+  end
+
+  output = run!(env, "bash", case_test, "--execute", "--case", "9101")
+  ran = File.read(trace_path).lines.map(&:chomp)
+  raise "a case ID did not run only its case: #{ran.inspect}\n#{output}" unless ran == ["selftest.first"]
+
+  # the placeholder ID of the cases without one selects nothing
+  output, status = Open3.capture2e(env, "bash", case_test, "--execute",
+                                   "--case", "9101", "--case", "native")
+  if status.success? || !output.include?("missing_case=native")
+    raise "the native placeholder selected cases\n#{output}"
+  end
+
+  puts "case_filter_id_selftest=pass"
 end
 
 def event_dedupe_selftest(root)
@@ -1034,6 +1122,10 @@ end
 
 if modes.include?("--all") || modes.include?("--case-filter-missing-selftest")
   case_filter_missing_selftest(root)
+end
+
+if modes.include?("--all") || modes.include?("--case-filter-id-selftest")
+  case_filter_id_selftest(root)
 end
 
 if modes.include?("--all") || modes.include?("--event-dedupe-selftest")

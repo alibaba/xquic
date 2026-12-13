@@ -4,6 +4,7 @@
 #include <xquic/xquic_typedef.h>
 #include "xqc_cid_test.h"
 #include "xqc_common_test.h"
+#include "xqc_test_clock.h"
 #include "src/common/xqc_malloc.h"
 #include "src/transport/xqc_recv_timestamps_info.h"
 #include "src/transport/xqc_packet_parser.h"
@@ -83,6 +84,7 @@ xqc_test_ack_with_timestamp_normal()
 void
 xqc_test_ack_with_timestamp_no_buf_space()
 {
+    xqc_test_clock_start();
     xqc_packet_out_t* packet_out = xqc_packet_out_create(XQC_QUIC_MAX_MSS);
     xqc_connection_t *conn = test_engine_connect();
     xqc_path_ctx_t *path = xqc_calloc(1, sizeof(xqc_path_ctx_t));
@@ -117,10 +119,10 @@ xqc_test_ack_with_timestamp_no_buf_space()
     conn->conn_initial_path = path;
     packet_out->po_used_size = 1400;
 
-    ssize_t ret;
-    int has_gap;
+    ssize_t             ret;
+    int                 has_gap;
     xqc_packet_number_t largest_ack;
-    xqc_usec_t now = xqc_monotonic_timestamp();
+    xqc_usec_t          now = xqc_test_clock_now();
 
     xqc_pn_ctl_t *pn_ctl = xqc_get_pn_ctl(conn, path);
 
@@ -137,12 +139,14 @@ xqc_test_ack_with_timestamp_no_buf_space()
     xqc_free(path->path_pn_ctl);
     xqc_free(path->path_send_ctl);
     xqc_free(path);
+    xqc_test_clock_stop();
 }
 
 
 void
 xqc_test_ack_with_timestamp_partial_writing()
 {
+    xqc_test_clock_start();
     xqc_packet_out_t* packet_out = xqc_packet_out_create(XQC_QUIC_MAX_MSS);
     xqc_connection_t *conn = test_engine_connect();
     xqc_path_ctx_t *path = xqc_calloc(1, sizeof(xqc_path_ctx_t));
@@ -181,7 +185,6 @@ xqc_test_ack_with_timestamp_partial_writing()
     int ret;
     int has_gap;
     xqc_packet_number_t largest_ack;
-    xqc_usec_t now = xqc_monotonic_timestamp();
 
     xqc_pn_ctl_t *pn_ctl = xqc_get_pn_ctl(conn, path);
 
@@ -210,6 +213,7 @@ xqc_test_ack_with_timestamp_partial_writing()
     xqc_free(path->path_pn_ctl);
     xqc_free(path->path_send_ctl);
     xqc_free(path);
+    xqc_test_clock_stop();
 }
 
 #define XQC_TEST_ACK_EXT_TS_CANARY 0x5A5A5A5A5A5A5A5AULL

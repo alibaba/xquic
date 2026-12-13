@@ -3,6 +3,7 @@
  */
 #include <CUnit/CUnit.h>
 #include "xqc_common_test.h"
+#include "xqc_test_clock.h"
 #include "moq/moqt/xqc_moqt_session.h"
 #include "moq/moqt/xqc_moqt_codec.h"
 #include "src/transport/xqc_stream.h"
@@ -119,6 +120,7 @@ xqc_test_moqt_init(moqt_fixture_t *f, xqc_int_t server)
         .max_datagram_frame_size = XQC_MAX_PACKET_OUT_SIZE,
         .max_pkt_out_size = XQC_MAX_PACKET_OUT_SIZE};
     xqc_moqt_config_init(&f->config, XQC_MOQT_VERSION_DRAFT_22);
+    xqc_test_clock_start();
     f->engine = test_create_engine();
     CU_ASSERT_PTR_NOT_NULL_FATAL(f->engine);
     CU_ASSERT_EQUAL(xqc_moqt_init_alpn(f->engine, &f->config, &callbacks),
@@ -154,6 +156,7 @@ xqc_test_moqt_destroy(moqt_fixture_t *f)
     CU_ASSERT_EQUAL(f->closed, 1);
     f->engine->eng_flag &= ~XQC_ENG_FLAG_RUNNING;
     xqc_engine_destroy(f->engine);
+    xqc_test_clock_stop();
 }
 
 static xqc_moqt_stream_t *
@@ -2889,10 +2892,11 @@ xqc_test_moqt_delivery_done(void)
         xqc_moqt_stream_t *request_stream = r->stream;
         xqc_moqt_message_t done = {.type = XQC_MOQT_MSG_PUBLISH_DONE,
             .stream_count = 1, .error = {.code = XQC_MOQT_PUBLISH_TRACK_ENDED}};
-        xqc_usec_t start = xqc_monotonic_timestamp();
+
+        xqc_usec_t start = xqc_test_clock_now();
         CU_ASSERT_EQUAL(xqc_test_moqt_request_input(request_stream, &done,
                             XQC_MOQT_MSG_SUBSCRIBE, 1), XQC_OK);
-        xqc_usec_t end = xqc_monotonic_timestamp();
+        xqc_usec_t end = xqc_test_clock_now();
         CU_ASSERT(sub->close_deadline >= start + 5 * XQC_MICROS_PER_SECOND);
         CU_ASSERT(sub->close_deadline <= end + 5 * XQC_MICROS_PER_SECOND);
         xqc_moqt_stream_callbacks.stream_close_notify(
@@ -2940,9 +2944,10 @@ xqc_test_moqt_delivery_missing_stream(void)
 
     xqc_moqt_message_t done = {.type = XQC_MOQT_MSG_PUBLISH_DONE,
         .stream_count = 2, .error = {.code = XQC_MOQT_PUBLISH_TRACK_ENDED}};
-    xqc_usec_t start = xqc_monotonic_timestamp();
+
+    xqc_usec_t start = xqc_test_clock_now();
     xqc_moqt_subscription_done(sub, &done);
-    xqc_usec_t end = xqc_monotonic_timestamp();
+    xqc_usec_t end = xqc_test_clock_now();
     xqc_usec_t deadline = sub->close_deadline;
     CU_ASSERT(deadline >= start + 3 * XQC_MICROS_PER_SECOND);
     CU_ASSERT(deadline <= end + 3 * XQC_MICROS_PER_SECOND);
@@ -2991,9 +2996,9 @@ xqc_test_moqt_delivery_counts(void)
         }
         xqc_usec_t wait = shared ? 3 * XQC_MICROS_PER_SECOND
                                  : f.session->config.timeout;
-        xqc_usec_t start = xqc_monotonic_timestamp();
+        xqc_usec_t start = xqc_test_clock_now();
         xqc_moqt_subscription_done(sub, &done);
-        xqc_usec_t end = xqc_monotonic_timestamp();
+        xqc_usec_t end = xqc_test_clock_now();
         CU_ASSERT(sub->close_deadline >= start + wait);
         CU_ASSERT(sub->close_deadline <= end + wait);
         xqc_moqt_subscription_release(sub->request);

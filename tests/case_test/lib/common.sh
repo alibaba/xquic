@@ -391,7 +391,8 @@ case_test_run()
 # one that is there but silent ends it after CASE_TEST_SERVER_READY_TIMEOUT
 # seconds (60 by default) with a message, and the case goes on and fails by
 # itself. test_server and demo_server report; for a server that does not,
-# set CASE_TEST_SERVER_READY_TIMEOUT=0 to wait one second as before.
+# set CASE_TEST_SERVER_READY_TIMEOUT=0. Then, or without mkfifo, the function
+# waits CASE_TEST_SERVER_WAIT seconds (1 by default), as before.
 case_test_start_server()
 {
     local ready_pipe
@@ -406,7 +407,7 @@ case_test_start_server()
     if [[ "${timeout}" -eq 0 ]] || ! mkfifo "${ready_pipe}" 2> /dev/null; then
         "$@" &
         CASE_TEST_SERVER_PID="$!"
-        sleep 1
+        sleep "${CASE_TEST_SERVER_WAIT:-1}"
         return 0
     fi
 

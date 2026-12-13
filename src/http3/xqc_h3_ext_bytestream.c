@@ -488,7 +488,14 @@ xqc_h3_ext_bytestream_send(xqc_h3_ext_bytestream_t *h3_ext_bs,
             return -XQC_H3_EMALLOC;
         }
 
-        xqc_var_buf_save_data(h3_ext_bs->msg_buf, data + sent, data_size - sent);
+        /*
+         * a FIN alone comes with no data, and data may be NULL: adding even
+         * 0 to a NULL pointer is undefined
+         */
+        if (data_size > (size_t)sent) {
+            xqc_var_buf_save_data(h3_ext_bs->msg_buf, data + sent,
+                                  data_size - sent);
+        }
         h3_ext_bs->msg_buf->fin_flag = fin;
 
         return data_size;

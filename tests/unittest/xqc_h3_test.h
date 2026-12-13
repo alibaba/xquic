@@ -30,6 +30,8 @@ void xqc_test_h3_stream_send_buf_error_log(void);
 void xqc_test_h3_frame_created_log_headers(void);
 void xqc_test_h3_frame_created_log_no_headers(void);
 void xqc_test_h3_frame_created_log_truncated(void);
+/* RFC 9218 Section 4: a Priority field value is the bytes given */
+void xqc_test_h3_parse_priority_bounds(void);
 void xqc_test_h3_peer_settings_batch(void);
 void xqc_test_h3_settings_frame_boundaries(void);
 void xqc_test_h3_settings_fragmented(void);
@@ -88,5 +90,11 @@ void xqc_test_h3_pseudo_header_after_regular_rejected();
 
 /* RFC 9114 §4.1: final empty DATA ends the message */
 void xqc_test_h3_empty_data_fin();
+
+/* xqc_h3_request_create() failures, made through xqc_alloc_wrap.h */
+#ifdef XQC_TEST_ALLOC_WRAP
+void xqc_test_h3_request_create_alloc_failures(void);
+void xqc_test_h3_request_create_failure_keeps_stream_id(void);
+#endif
 
 #endif //XQUIC_XQC_H3_TEST_H

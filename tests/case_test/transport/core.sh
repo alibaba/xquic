@@ -471,6 +471,97 @@ fi
 rm -rf tp_localhost test_session xqc_token
 }
 
+case_transport_core_tp_len_exact()
+{
+
+case_test_stop_server
+clear_log
+rm -rf tp_localhost test_session xqc_token
+echo -e "transport parameter length equal to the bytes left ...\c"
+case_test_start_server ${SERVER_BIN} -l d -e -x 764 > svr_stdlog
+sleep 1
+${CLIENT_BIN} -s 1024 -l d -t 1 -E > stdlog 2>&1
+appended=`grep "\[tp-len-test\] appended:exact" svr_stdlog`
+result=`grep ">>>>>>>> pass:1" stdlog`
+tp_err=`grep -E "(conn errno:8|conn_err:8[^0-9])" stdlog`
+errlog=`grep_err_log`
+if [ -z "$errlog" ] && [ -n "$appended" ] && [ -z "$tp_err" ] \
+    && [ "$result" == ">>>>>>>> pass:1" ]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "tp_len_exact" "pass"
+else
+    echo ">>>>>>>> pass:0"
+    case_print_result "tp_len_exact" "fail"
+    echo "$appended"
+    echo "$errlog"
+fi
+
+rm -rf tp_localhost test_session xqc_token
+}
+
+case_transport_core_tp_len_past_end()
+{
+
+case_test_stop_server
+clear_log
+rm -rf tp_localhost test_session xqc_token
+echo -e "transport parameter length past the end ...\c"
+case_test_start_server ${SERVER_BIN} -l d -e -x 765 > svr_stdlog
+sleep 1
+${CLIENT_BIN} -s 1024 -l d -t 2 -E > stdlog 2>&1
+appended=`grep "\[tp-len-test\] appended:past_end" svr_stdlog`
+tp_err=`grep -E "(conn errno:8|conn_err:8[^0-9])" stdlog`
+transport_type=`grep "conn_err_type:1" stdlog`
+req_ok=`grep ">>>>>>>> pass:1" stdlog`
+if [ -n "$appended" ] && [ -n "$tp_err" ] && [ -n "$transport_type" ] \
+    && [ -z "$req_ok" ]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "tp_len_past_end" "pass"
+else
+    echo ">>>>>>>> pass:0"
+    case_print_result "tp_len_past_end" "fail"
+    echo "$appended"
+    echo "$tp_err"
+    echo "$transport_type"
+fi
+
+rm -rf tp_localhost test_session xqc_token
+}
+
+case_transport_core_no_save_callbacks()
+{
+
+case_test_stop_server
+clear_log
+rm -rf tp_localhost test_session xqc_token
+echo -e "client without callbacks to save tokens and tickets ...\c"
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+sleep 1
+${CLIENT_BIN} -s 1024 -l d -t 1 -E -x 766 > stdlog 2>&1
+result=`grep ">>>>>>>> pass:1" stdlog`
+# the client took a NEW_TOKEN frame and, at the 1-RTT level, a session ticket
+token=`grep -a "|token_length:[0-9]*|token:" clog`
+ticket=`grep -a "|xqc_tls_process_crypto_data|level:3|" clog`
+saved=`grep -E "^(save_session_cb|save_tp_cb|xqc_client_save_token) use" stdlog`
+errlog=`grep_err_log`
+if [ -z "$errlog" ] && [ -n "$token" ] && [ -n "$ticket" ] \
+    && [ -z "$saved" ] && [ ! -e test_session ] && [ ! -e xqc_token ] \
+    && [ "$result" == ">>>>>>>> pass:1" ]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "no_save_callbacks" "pass"
+else
+    echo ">>>>>>>> pass:0"
+    case_print_result "no_save_callbacks" "fail"
+    echo "request: ${result:-missing}"
+    echo "NEW_TOKEN: ${token:-missing}"
+    echo "1-RTT CRYPTO: ${ticket:-missing}"
+    echo "$saved"
+    echo "$errlog"
+fi
+
+rm -rf tp_localhost test_session xqc_token
+}
+
 case_transport_core_crypto_previous_level_boundary()
 {
 
@@ -977,7 +1068,7 @@ fi
 case_transport_core_transport_MP_ping()
 {
 case_test_stop_server
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -M -Q 65535 -U 1 --pmtud 1 -x 200 > svr_stdlog
+case_test_start_server ${SERVER_BIN} -l d -e -M -Q 65535 -U 1 --pmtud 1 -x 200 > svr_stdlog
 sleep 1
 
 rm -rf tp_localhost test_session xqc_token
@@ -985,7 +1076,7 @@ grep_err_log
 
 
 case_test_stop_server
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -M > /dev/null
+case_test_start_server ${SERVER_BIN} -l d -e -M > /dev/null
 sleep 1
 
 rm -rf tp_localhost test_session xqc_token
@@ -1134,6 +1225,30 @@ fi
 rm -rf tp_localhost test_session xqc_token
 }
 
+case_transport_core_server_sigterm_in_engine_call()
+{
+
+rm -rf tp_localhost test_session xqc_token
+case_test_stop_server
+case_test_start_server ${SERVER_BIN} -l d -e -x 1719 > svr_stdlog
+clear_log
+echo -e "SIGTERM in an engine call ...\c"
+${CLIENT_BIN} -s 64 -l d -t 1 -E -x 1719 > stdlog
+case_test_wait_for_server_exit
+server_status=$?
+result=$(grep ">>>>>>>> pass:1" stdlog)
+if [ "$server_status" -eq 0 ] && [ -n "$result" ]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "server_sigterm_in_engine_call" "pass"
+else
+    echo ">>>>>>>> pass:0"
+    case_print_result "server_sigterm_in_engine_call" "fail"
+    echo "server exit status: $server_status"
+    echo "$result"
+fi
+rm -rf tp_localhost test_session xqc_token
+}
+
 case_test_case "log_switch_off" --id native --mode self-reporting --run case_transport_core_log_switch_off
 case_test_case "server_refuse" --id native --mode self-reporting --run case_transport_core_server_refuse
 case_test_case "create_connection_fail" --id native --mode self-reporting --run case_transport_core_create_connection_fail
@@ -1154,6 +1269,9 @@ case_test_case "active_cid_limit_minimum_accept" --id native --mode self-reporti
 case_test_case "active_cid_limit_below_minimum" --id native --mode self-reporting --run case_transport_core_active_cid_limit_below_minimum
 case_test_case "max_ack_delay_valid_boundary" --id native --mode self-reporting --run case_transport_core_max_ack_delay_valid_boundary
 case_test_case "max_ack_delay_invalid_boundary" --id native --mode self-reporting --run case_transport_core_max_ack_delay_invalid_boundary
+case_test_case "tp_len_exact" --id 764 --mode self-reporting --run case_transport_core_tp_len_exact
+case_test_case "tp_len_past_end" --id 765 --mode self-reporting --run case_transport_core_tp_len_past_end
+case_test_case "no_save_callbacks" --id 766 --mode self-reporting --run case_transport_core_no_save_callbacks
 case_test_case "retry_invalid_token_close" --id 715 --mode self-reporting --run case_transport_core_retry_invalid_token_close
 case_test_case "retry_ignore_old_initial_dcid" --id 716 --mode self-reporting --run case_transport_core_retry_ignore_old_initial_dcid
 case_test_case "crypto_previous_level_boundary" --id native --mode self-reporting --run case_transport_core_crypto_previous_level_boundary
@@ -1178,6 +1296,7 @@ case_test_case "request_closing_notify" --id native --mode self-reporting --run 
 case_test_case "transport_MP_ping" --id native --mode self-reporting --run case_transport_core_transport_MP_ping
 case_test_case "0RTT_param_reduction" --id native --mode self-reporting --run case_transport_core__0RTT_param_reduction
 case_test_case "0RTT_rejected_param_reduction" --id native --mode self-reporting --run case_transport_core__0RTT_rejected_param_reduction
+case_test_case "server_sigterm_in_engine_call" --id 1719 --mode self-reporting --run case_transport_core_server_sigterm_in_engine_call
 
 if case_test_is_discovery; then
     case_test_run

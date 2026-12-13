@@ -190,6 +190,31 @@ case_tls_handshake__0RTT_reject()
     )
 }
 
+case_tls_resume_without_early_data()
+{
+    local work_dir reused
+    case_test_stop_server
+    work_dir=$(mktemp -d "${PWD}/ticket-resumption.XXXXXX") || return 1
+    case_test_prepare_work_dir "${PWD}" "${work_dir}" || return 1
+
+    (
+        cd "${work_dir}" || exit 1
+        trap 'case_test_stop_server; case_test_snapshot_case_logs resume_without_early_data' EXIT
+        # RFC 9001 Section 4.6.1 permits PSK resumption without QUIC 0-RTT.
+        case_test_start_server ${SERVER_BIN} -l d -e -x 947 > svr_stdlog
+        for reused in 0 1; do
+            echo "Checking handshake with session_reused=${reused}"
+            ${CLIENT_BIN} -s 4096 -l d -t 1 -E > stdlog || exit 1
+            grep -Fxq '>>>>>>>> pass:1' stdlog || exit 1
+            grep -Fq 'early_data_flag:0, conn_err:0,' stdlog || exit 1
+            grep -Fxq "session_reused:${reused}" svr_stdlog || exit 1
+            [[ -s test_session && -s tp_localhost ]] || exit 1
+        done
+        grep -aEq 'xqc_send_ctl_on_packet_sent.*pkt_type:SHORT_HEADER\|frame:.*STREAM' clog \
+            && ! grep -aEq 'xqc_send_ctl_on_packet_sent.*pkt_type:0RTT\|' clog
+    )
+}
+
 case_tls_handshake_no_crypto_without_0RTT()
 {
 case_test_stop_server
@@ -405,7 +430,7 @@ sleep 1
 
 case_test_stop_server
 > svr_stdlog
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -x 48 > svr_stdlog
+case_test_start_server ${SERVER_BIN} -l d -e -x 48 > svr_stdlog
 sleep 1
 
 rm -f test_session tp_localhost xqc_token
@@ -446,6 +471,34 @@ else
 fi
 
 
+}
+
+case_tls_handshake_cert_verify_without_callback()
+{
+    local status
+
+    # The client allows the self-signed certificate (-V 1) but sets no
+    # cert_verify_cb to accept it, so TLS rejects the certificate with
+    # unknown_ca (48), sent as CRYPTO_ERROR 0x130 (RFC 9001 Section 4.8).
+    case_test_stop_server
+    clear_log
+    case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+    ${CLIENT_BIN} -s 1024 -l d -t 1 -E -V 1 -x 948 > stdlog 2>&1
+    status=$?
+    if [[ "${status}" -eq 0 ]] \
+        && grep -aq '|no cert_verify_cb to accept it|' clog \
+        && grep -aq '|ssl alert|level:[0-9]*|alert:48|' clog \
+        && grep -Fq 'conn_err:304,' stdlog \
+        && grep -aq '|with err:0x130|' slog \
+        && ! grep -Fq '>>>>>>>> pass:1' stdlog; then
+        return 0
+    fi
+
+    echo "client exit status: ${status}"
+    grep -a -E 'cert_verify_cb|ssl alert' clog
+    grep -E 'conn_err|>>>>>>>> pass' stdlog
+    grep -a '|with err:' slog
+    return 1
 }
 
 case_tls_handshake_crypto_error_not_fixed_enum()
@@ -706,10 +759,12 @@ case_test_case "key_update_old_key_retention" --id 904 --mode self-reporting --r
 case_test_case "key_update_0RTT" --id native --mode self-reporting --run case_tls_handshake_key_update_0RTT
 case_test_case "initial_salt_v1_key_derivation" --id native --mode self-reporting --run case_tls_handshake_initial_salt_v1_key_derivation
 case_test_case "crypto_error_cert_verify" --id native --mode self-reporting --run case_tls_handshake_crypto_error_cert_verify
+case_test_case "cert_verify_without_callback" --id 948 --run case_tls_handshake_cert_verify_without_callback
 case_test_case "crypto_error_not_fixed_enum" --id native --mode self-reporting --run case_tls_handshake_crypto_error_not_fixed_enum
 case_test_case "aead_confidentiality_boundary_updates_keys" --id native --mode self-reporting --run case_tls_handshake_aead_confidentiality_boundary_updates_keys
 case_test_case "aead_confidentiality_exhaustion_stops_sender" --id native --mode self-reporting --run case_tls_handshake_aead_confidentiality_exhaustion_stops_sender
 case_test_case "key_update_stale_deadline" --id 905 --mode self-reporting --run case_tls_handshake_key_update_stale_deadline
+case_test_case "resume_without_early_data" --id 947 --run case_tls_resume_without_early_data
 
 if case_test_is_discovery; then
     case_test_run

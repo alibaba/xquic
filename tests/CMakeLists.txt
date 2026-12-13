@@ -110,6 +110,11 @@ add_executable(test_h3_qpack
     complex_case/test_h3_qpack.c
     complex_case/complex_case_common.c)
 target_link_libraries(test_h3_qpack ${APP_DEPEND_LIBS})
+
+add_executable(test_transport_recv
+    complex_case/test_transport_recv.c
+    complex_case/complex_case_common.c)
+target_link_libraries(test_transport_recv ${APP_DEPEND_LIBS})
 target_link_libraries(test_client ${APP_DEPEND_LIBS})
 
 ### deterministic in-process transfer benchmark, see scripts/perf_bench.sh ###
@@ -170,6 +175,7 @@ if(HAVE_CUNIT)
         ${UNIT_TEST_DIR}/xqc_ack_with_timestamp_test.c
         ${UNIT_TEST_DIR}/xqc_crypto_frame_test.c
         ${UNIT_TEST_DIR}/xqc_send_ctl_test.c
+        ${UNIT_TEST_DIR}/xqc_multipath_test.c
         ${UNIT_TEST_DIR}/xqc_vn_test.c
         ${UNIT_TEST_DIR}/xqc_frame_type_bit_test.c
         ${UNIT_TEST_DIR}/xqc_flow_ctl_test.c

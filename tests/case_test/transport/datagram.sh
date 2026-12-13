@@ -109,7 +109,7 @@ fi
 if [ -f xqc_token ]; then
     rm -f xqc_token
 fi
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -Q 1000 -x 200 > svr_stdlog
+case_test_start_server ${SERVER_BIN} -l d -Q 1000 -x 200 > svr_stdlog
 sleep 1
 clear_log
 echo -e "datagram_get_mss(no_saved_transport_params)...\c"
@@ -162,7 +162,7 @@ fi
 if [ -f xqc_token ]; then
     rm -f xqc_token
 fi
-case_test_start_server stdbuf -oL  ${SERVER_BIN} -l d -Q 65535 -x 201 > svr_stdlog
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -x 201 > svr_stdlog
 sleep 1
 clear_log
 echo -e "datagram_mss_limited_by_MTU...\c"
@@ -196,7 +196,7 @@ if [ -f xqc_token ]; then
 fi
 
 # timer-based dgram probe
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -Q 65535 -x 209 -e -U 2 > svr_stdlog
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -x 209 -e -U 2 > svr_stdlog
 sleep 1
 clear_log
 echo -e "timer_based_dgram_probe...\c"
@@ -229,7 +229,7 @@ if [ -f xqc_token ]; then
     rm -f xqc_token
 fi
 
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -Q 1000 -x 200 > svr_stdlog
+case_test_start_server ${SERVER_BIN} -l d -Q 1000 -x 200 > svr_stdlog
 sleep 1
 clear_log
 echo -e "datagram_mss_limited_by_max_datagram_frame_size...\c"
@@ -335,7 +335,7 @@ case_transport_datagram_1rtt_frame_allowed()
 {
 case_test_stop_server
 rm -f test_session tp_localhost xqc_token
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -Q 65535 -e -U 1 \
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -e -U 1 \
     -x 1201 > svr_stdlog
 sleep 1
 clear_log
@@ -724,7 +724,7 @@ fi
 if [ -f xqc_token ]; then
     rm -f xqc_token
 fi
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -Q 65535 -x 208 -e -U 1 > svr_stdlog
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -x 208 -e -U 1 > svr_stdlog
 sleep 1
 
 clear_log
@@ -808,7 +808,7 @@ case_transport_datagram_stop_datagram_send_redundancy_after_negotiation()
 case_test_stop_server
 rm -rf tp_localhost test_session xqc_token
 clear_log
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -Q 65535 -x 208 -e -U 1 > svr_stdlog
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -x 208 -e -U 1 > svr_stdlog
 sleep 1
 
 echo -e "stop_datagram_send_redundancy_after_negotiation...\c"
@@ -829,7 +829,7 @@ fi
 
 case_transport_datagram_send_0RTT_h3_ext_datagram_100KB()
 {
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -Q 1000 -x 200 > svr_stdlog
+case_test_start_server ${SERVER_BIN} -l d -Q 1000 -x 200 > svr_stdlog
 sleep 1
 rm -f test_session tp_localhost xqc_token
 
@@ -1351,7 +1351,7 @@ fi
 case_transport_datagram_PMTUD_force_enable_peer_omits_option()
 {
 case_test_stop_server
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -Q 65535 -U 1 -x 711 > /dev/null
+case_test_start_server ${SERVER_BIN} -l d -e -Q 65535 -U 1 -x 711 > /dev/null
 sleep 1
 
 rm -rf tp_localhost test_session xqc_token
@@ -1379,7 +1379,7 @@ grep_err_log
 case_transport_datagram_PMTUD_negotiated_mode_peer_omits_option()
 {
 case_test_stop_server
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -Q 65535 -U 1 -x 712 > /dev/null
+case_test_start_server ${SERVER_BIN} -l d -e -Q 65535 -U 1 -x 712 > /dev/null
 sleep 1
 
 rm -rf tp_localhost test_session xqc_token
@@ -1416,7 +1416,7 @@ grep_err_log
 
 
 case_test_stop_server
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -M -Q 65535 -U 1 --pmtud 1 -x 200 > svr_stdlog
+case_test_start_server ${SERVER_BIN} -l d -e -M -Q 65535 -U 1 --pmtud 1 -x 200 > svr_stdlog
 sleep 1
 
 rm -rf tp_localhost test_session xqc_token

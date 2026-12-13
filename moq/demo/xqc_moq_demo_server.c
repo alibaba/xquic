@@ -320,7 +320,14 @@ void on_subscribe(xqc_moq_user_session_t *user_session, uint64_t subscribe_id,
         }
     }
 
-    user_conn->ev_send_timer = evtimer_new(eb, xqc_app_send_callback, user_conn);
+    /*
+     * one send timer per connection, freed at its close: a later
+     * subscription restarts it instead of replacing it
+     */
+    if (user_conn->ev_send_timer == NULL) {
+        user_conn->ev_send_timer
+            = evtimer_new(eb, xqc_app_send_callback, user_conn);
+    }
     struct timeval time = { 0, 10000 };
     event_add(user_conn->ev_send_timer, &time);
 }
@@ -600,6 +607,10 @@ xqc_server_conn_close_notify(xqc_connection_t *conn, const xqc_cid_t *cid,
     if (user_session->session != NULL) {
         xqc_moq_session_destroy(user_session->session);
         user_session->session = NULL;
+    }
+    if (user_conn->ev_send_timer != NULL) {
+        /* also removes a pending timer, which would get the freed user_conn */
+        event_free(user_conn->ev_send_timer);
     }
     xqc_free(user_conn->peer_addr);
     xqc_free(user_session);

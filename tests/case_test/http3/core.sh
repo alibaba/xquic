@@ -525,7 +525,7 @@ fi
 case_http3_core_h3_MP_ping()
 {
 case_test_stop_server
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -M > /dev/null
+case_test_start_server ${SERVER_BIN} -l d -e -M > /dev/null
 sleep 1
 
 rm -rf tp_localhost test_session xqc_token
@@ -554,7 +554,7 @@ rm -rf tp_localhost test_session xqc_token
 case_http3_core_h3_engine_set_settings_api_h3()
 {
 case_test_stop_server
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -M > /dev/null
+case_test_start_server ${SERVER_BIN} -l d -e -M > /dev/null
 sleep 1
 
 rm -rf tp_localhost test_session xqc_token
@@ -1060,7 +1060,7 @@ case_http3_core_h3_max_push_id_wrong_role_rejected()
 case_test_stop_server
 clear_log
 rm -f test_session xqc_token tp_localhost
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -x 1004 > svr_stdlog
+case_test_start_server ${SERVER_BIN} -l d -e -x 1004 > svr_stdlog
 sleep 1
 echo -e "HTTP/3 server MAX_PUSH_ID gets H3_FRAME_UNEXPECTED ...\c"
 ${CLIENT_BIN} -s 1024 -l d -t 1 -E -x 1004 > stdlog
@@ -1161,7 +1161,7 @@ rm -f h3_frame_length_server.log
 
 clear_log
 rm -f test_session xqc_token tp_localhost h3_control_frame_server.log
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -x 1009 > h3_control_frame_server.log
+case_test_start_server ${SERVER_BIN} -l d -e -x 1009 > h3_control_frame_server.log
 sleep 1
 echo -e "HTTP/3 reserved control frame remains usable ...\c"
 ${CLIENT_BIN} -s 1024 -l d -t 1 -E -x 1009 > stdlog
@@ -1200,7 +1200,7 @@ case_http3_core_h3_h2_reserved_control_frame_rejected()
 case_test_stop_server
 clear_log
 rm -f test_session xqc_token tp_localhost h3_control_frame_server.log
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -x 1016 > h3_control_frame_server.log
+case_test_start_server ${SERVER_BIN} -l d -e -x 1016 > h3_control_frame_server.log
 sleep 1
 echo -e "HTTP/2 reserved frame on control stream gets H3_FRAME_UNEXPECTED ...\c"
 ${CLIENT_BIN} -s 1024 -l d -t 1 -E -x 1016 > stdlog
@@ -1231,7 +1231,7 @@ case_http3_core_h3_cancel_push_unset_rejected()
 case_test_stop_server
 clear_log
 rm -f test_session xqc_token tp_localhost h3_control_frame_server.log
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -x 1010 > h3_control_frame_server.log
+case_test_start_server ${SERVER_BIN} -l d -e -x 1010 > h3_control_frame_server.log
 sleep 1
 echo -e "HTTP/3 CANCEL_PUSH above unset maximum gets H3_ID_ERROR ...\c"
 ${CLIENT_BIN} -s 1024 -l d -t 1 -E -x 1010 > stdlog

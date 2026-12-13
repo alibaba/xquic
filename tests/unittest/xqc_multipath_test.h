@@ -1,0 +1,18 @@
+/**
+ * @copyright Copyright (c) 2022, Alibaba Group Holding Limited
+ */
+
+#ifndef XQC_MULTIPATH_TEST_H
+#define XQC_MULTIPATH_TEST_H
+
+void xqc_test_multipath_mark_path_wakes_conn(void);
+void xqc_test_multipath_mark_path_refused_no_wakeup(void);
+void xqc_test_multipath_mark_at_round_end_sent(void);
+void xqc_test_multipath_mark_at_round_end_unchanged(void);
+void xqc_test_multipath_mark_in_destroy_refused(void);
+void xqc_test_multipath_close_path_at_round_end_sent(void);
+void xqc_test_multipath_close_path_at_round_end_closing(void);
+void xqc_test_multipath_ping_at_round_end_sent(void);
+void xqc_test_multipath_ping_at_round_end_conn_closing(void);
+
+#endif

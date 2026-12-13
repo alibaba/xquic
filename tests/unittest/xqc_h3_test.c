@@ -17,6 +17,7 @@
 #include "src/http3/qpack/stable/xqc_stable.h"
 
 #include "xqc_common_test.h"
+#include "xqc_test_prng.h"
 #include "xqc_h3_test.h"
 #include "xqc_alloc_wrap.h"
 
@@ -76,13 +77,13 @@ xqc_test_h3_optional_frame_errors(void)
 #endif
 }
 
-
 ssize_t
-xqc_test_frame_parse(const char *p, size_t sz, xqc_h3_frame_pctx_t *state)
+xqc_test_frame_parse(xqc_test_prng_t *prng, const char *p, size_t sz,
+                     xqc_h3_frame_pctx_t *state)
 {
     ssize_t offset = 0;
     while (offset < sz) {
-        ssize_t len = rand() % sz + 1;
+        ssize_t len = xqc_test_prng_next(prng) % sz + 1;
         ssize_t ret = xqc_h3_frm_parse(p + offset, len, state, NULL);
         if (ret < 0) {
             return ret;
@@ -122,6 +123,7 @@ xqc_test_frame()
     xqc_h3_frame_pctx_t pctx;
     memset(&pctx, 0, sizeof(xqc_h3_frame_pctx_t));
     ssize_t processed;
+    xqc_test_prng_t prng = {1};
 
     /* write */
     /* write cancel_push frame */
@@ -160,26 +162,30 @@ xqc_test_frame()
 
     /* parse */
     /* parse cancel_push frame */
-    processed = xqc_test_frame_parse(buf->data + buf->consumed_len, buf->data_len - buf->consumed_len, &pctx);
+    processed = xqc_test_frame_parse(&prng, buf->data + buf->consumed_len,
+                                     buf->data_len - buf->consumed_len, &pctx);
     CU_ASSERT(processed > 0);
     CU_ASSERT(pctx.state == XQC_H3_FRM_STATE_END);
     CU_ASSERT(pctx.frame.frame_payload.cancel_push.push_id.vi == push_id);
     buf->consumed_len += processed;
     xqc_h3_frm_reset_pctx(&pctx);
     /* parse headers frame */
-    processed = xqc_test_frame_parse(buf->data + buf->consumed_len, buf->data_len - buf->consumed_len, &pctx);
+    processed = xqc_test_frame_parse(&prng, buf->data + buf->consumed_len,
+                                     buf->data_len - buf->consumed_len, &pctx);
     CU_ASSERT(processed > 0);
     CU_ASSERT(pctx.state == XQC_H3_FRM_STATE_PAYLOAD);
     buf->consumed_len += processed + pctx.frame.len;
     xqc_h3_frm_reset_pctx(&pctx);
     /* parse data frame */
-    processed = xqc_test_frame_parse(buf->data + buf->consumed_len, buf->data_len - buf->consumed_len, &pctx);
+    processed = xqc_test_frame_parse(&prng, buf->data + buf->consumed_len,
+                                     buf->data_len - buf->consumed_len, &pctx);
     CU_ASSERT(processed > 0);
     CU_ASSERT(pctx.state == XQC_H3_FRM_STATE_PAYLOAD);
     buf->consumed_len += processed + pctx.frame.len;
     xqc_h3_frm_reset_pctx(&pctx);
     /* parse push_promise frame */
-    processed = xqc_test_frame_parse(buf->data + buf->consumed_len, buf->data_len - buf->consumed_len, &pctx);
+    processed = xqc_test_frame_parse(&prng, buf->data + buf->consumed_len,
+                                     buf->data_len - buf->consumed_len, &pctx);
     CU_ASSERT(processed > 0);
     CU_ASSERT(pctx.state == XQC_H3_FRM_STATE_END);
     CU_ASSERT(pctx.frame.frame_payload.push_promise.push_id.vi == push_id);
@@ -192,21 +198,24 @@ xqc_test_frame()
     buf->consumed_len += processed;
     xqc_h3_frm_reset_pctx(&pctx);
     /* parse goaway frame */
-    processed = xqc_test_frame_parse(buf->data + buf->consumed_len, buf->data_len - buf->consumed_len, &pctx);
+    processed = xqc_test_frame_parse(&prng, buf->data + buf->consumed_len,
+                                     buf->data_len - buf->consumed_len, &pctx);
     CU_ASSERT(processed > 0);
     CU_ASSERT(pctx.state == XQC_H3_FRM_STATE_END);
     CU_ASSERT(pctx.frame.frame_payload.goaway.stream_id.vi == push_id);
     buf->consumed_len += processed;
     xqc_h3_frm_reset_pctx(&pctx);
     /* parse max_push_id frame */
-    processed = xqc_test_frame_parse(buf->data + buf->consumed_len, buf->data_len - buf->consumed_len, &pctx);
+    processed = xqc_test_frame_parse(&prng, buf->data + buf->consumed_len,
+                                     buf->data_len - buf->consumed_len, &pctx);
     CU_ASSERT(processed > 0);
     CU_ASSERT(pctx.state == XQC_H3_FRM_STATE_END);
     CU_ASSERT(pctx.frame.frame_payload.max_push_id.push_id.vi == push_id);
     buf->consumed_len += processed;
     xqc_h3_frm_reset_pctx(&pctx);
     /* parse settings frame */
-    processed = xqc_test_frame_parse(buf->data + buf->consumed_len, buf->data_len - buf->consumed_len, &pctx);
+    processed = xqc_test_frame_parse(&prng, buf->data + buf->consumed_len,
+                                     buf->data_len - buf->consumed_len, &pctx);
     CU_ASSERT(processed > 0);
     CU_ASSERT(pctx.state == XQC_H3_FRM_STATE_END);
     buf->consumed_len += processed;

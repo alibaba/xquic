@@ -1241,7 +1241,31 @@ xqc_demo_svr_create_socket(xqc_demo_svr_ctx_t *ctx, xqc_demo_svr_net_config_t* c
         ctx->local_addrlen6);
     printf("create ipv6 socket fd: %d\n", ctx->fd6);
 
-    if (!ctx->fd && !ctx->fd6) {
+    if (ctx->fd < 0 && ctx->fd6 < 0) {
+        return -1;
+    }
+
+    return 0;
+}
+
+/* Watch a bound socket for datagrams; return 0 once its event is added. */
+static int
+xqc_demo_svr_add_socket_event(xqc_demo_svr_ctx_t *ctx, int fd,
+                              struct event **ev)
+{
+    if (fd < 0) {
+        return -1;
+    }
+
+    *ev = event_new(ctx->eb, fd, EV_READ | EV_PERSIST,
+                    xqc_demo_svr_socket_event_callback, ctx);
+    if (*ev == NULL) {
+        return -1;
+    }
+
+    if (event_add(*ev, NULL) != 0) {
+        event_free(*ev);
+        *ev = NULL;
         return -1;
     }
 
@@ -1914,18 +1938,26 @@ main(int argc, char *argv[])
     int ret = xqc_demo_svr_create_socket(ctx, &args->net_cfg);
     if (ret < 0) {
         printf("xqc_create_socket error\n");
-        return 0;
+        return 1;
     }
 
-    /* socket event */
-    ctx->ev_socket = event_new(eb, ctx->fd, EV_READ | EV_PERSIST,
-        xqc_demo_svr_socket_event_callback, ctx);
-    event_add(ctx->ev_socket, NULL);
+    /*
+     * Watch each bound socket. The server is ready, and says so, once it
+     * watches one of them; a server that watches none exits with a failure.
+     */
+    int listening = 0;
+    if (xqc_demo_svr_add_socket_event(ctx, ctx->fd, &ctx->ev_socket) == 0) {
+        listening++;
+    }
 
-    /* socket event */
-    ctx->ev_socket6 = event_new(eb, ctx->fd6, EV_READ | EV_PERSIST,
-        xqc_demo_svr_socket_event_callback, ctx);
-    event_add(ctx->ev_socket6, NULL);
+    if (xqc_demo_svr_add_socket_event(ctx, ctx->fd6, &ctx->ev_socket6) == 0) {
+        listening++;
+    }
+
+    if (listening == 0) {
+        printf("no socket to read datagrams from\n");
+        return 1;
+    }
 
     xqc_demo_svr_report_ready();
     event_base_dispatch(eb);

@@ -5,7 +5,7 @@ require "fileutils"
 require "open3"
 require "yaml"
 
-root = ARGV.shift || abort("usage: architecture_check.rb <repo-root> [--ownership|--runner-syntax|--parallel-selftest|--run-dir-selftest|--case-filter-run-dir-selftest|--case-filter-missing-selftest|--case-filter-id-selftest|--event-dedupe-selftest|--coverage-mismatch-selftest|--build-gate-selftest|--parallel-budget-selftest|--parallel-failure-selftest|--case-timeout-selftest|--background-fd-selftest|--wait-for-log-selftest|--binary-log-selftest|--all]")
+root = ARGV.shift || abort("usage: architecture_check.rb <repo-root> [--ownership|--runner-syntax|--parallel-selftest|--run-dir-selftest|--case-filter-run-dir-selftest|--case-filter-missing-selftest|--case-filter-id-selftest|--event-dedupe-selftest|--coverage-mismatch-selftest|--build-gate-selftest|--parallel-budget-selftest|--parallel-failure-selftest|--case-timeout-selftest|--background-fd-selftest|--wait-for-log-selftest|--binary-log-selftest|--case-isolation|--case-isolation-selftest|--all]")
 modes = ARGV.empty? ? ["--all"] : ARGV
 
 def run!(env, *cmd)
@@ -1100,6 +1100,182 @@ def parallel_budget_selftest(root)
   puts "max_active=#{max_active}"
 end
 
+# A case runs as it does alone (--case): a client run must not reach the
+# server that an earlier case left running. Before its first client run,
+# test_client (CLIENT_BIN) or demo_client, a case starts the server it
+# needs, or stops the one left running when it needs none, directly or in a
+# function of its runner that it calls; and a case that runs neither does
+# not read the endpoint logs that an earlier case wrote.
+CASE_SERVER_STEP = /\b(?:case_test_start_server|case_test_stop_server|case_test_record_server)\b|\bCASE_TEST_SERVER_PID=/
+CASE_CLIENT_RUN = %r{\$\{?CLIENT_BIN\b|/demo_client\b}
+CASE_ENDPOINT_LOG = /\b(?:clog|slog|stdlog|svr_stdlog)\b/
+
+def shell_functions(text)
+  functions = {}
+  text.scan(/^(\w+)\(\)[ \t]*\n?\{[ \t]*\n(.*?)^\}/m) { |name, body| functions[name] = body }
+  text.scan(/^(\w+)\(\)[ \t]*\{(.*)\}[ \t]*$/) { |name, body| functions[name] ||= body }
+  functions
+end
+
+CASE_STEP = /(#{CASE_SERVER_STEP})|(#{CASE_CLIENT_RUN})|\b(\w+)\b/
+
+# Returns the steps of a line of shell code in their order on the line:
+# :server, :client, or the name of another function of the runner.
+def line_steps(code, functions, caller)
+  code.scan(CASE_STEP).filter_map do |server, client, word|
+    if server
+      :server
+    elsif client
+      :client
+    elsif functions.key?(word) && word != caller
+      word
+    end
+  end
+end
+
+# Returns the line of the first server step or client run of the function,
+# with the functions that it calls expanded in place, as [kind, line], or
+# nil when it has neither.
+def first_server_or_client(functions, name, stack = [])
+  return nil if stack.include?(name) || !functions.key?(name)
+
+  functions[name].each_line do |line|
+    line_steps(line.sub(/(?:^|\s)#.*/, ""), functions, name).each do |step|
+      found = if step.is_a?(Symbol)
+                [step, line.strip]
+              else
+                first_server_or_client(functions, step, stack + [name])
+              end
+      return found if found
+    end
+  end
+  nil
+end
+
+# Returns the first line of the function, with the functions that it calls
+# expanded in place, that names an endpoint log, or nil.
+def endpoint_log_line(functions, name, stack = [])
+  return nil if stack.include?(name) || !functions.key?(name)
+
+  functions[name].each_line do |line|
+    code = line.sub(/(?:^|\s)#.*/, "")
+    return line.strip if code.match?(CASE_ENDPOINT_LOG)
+
+    code.scan(/\b\w+\b/) do |word|
+      next unless functions.key?(word) && word != name
+
+      found = endpoint_log_line(functions, word, stack + [name])
+      return found if found
+    end
+  end
+  nil
+end
+
+def case_isolation_violations(runner, text)
+  functions = shell_functions(text)
+  registrations = text.gsub(/\\\n/, " ")
+                      .scan(/^case_test_case\s+"([^"]+)"[^\n]*?--run\s+(\w+)/)
+  registrations.each_with_object([]) do |(name, function), violations|
+    kind, line = first_server_or_client(functions, function)
+    if kind == :client
+      violations << "#{runner}: case #{name} runs a client before it starts " \
+                    "its server, or stops the one left running: #{line}"
+    elsif kind.nil? && (line = endpoint_log_line(functions, function))
+      violations << "#{runner}: case #{name} reads endpoint logs that no " \
+                    "client or server of its own writes: #{line}"
+    end
+  end
+end
+
+def case_isolation(root)
+  manifest = YAML.load_file(File.join(root, "tests/case_test/manifest.yml"))
+  violations = manifest.fetch("groups").flat_map do |group|
+    runner = group.fetch("runner")
+    case_isolation_violations(runner, File.read(File.join(root, runner)))
+  end
+  raise "cases depend on an earlier case's server:\n#{violations.join("\n")}" unless violations.empty?
+
+  puts "case_isolation=pass"
+end
+
+def case_isolation_selftest(root)
+  work_dir = File.join(root, "build/case_test_arch_check_case_isolation")
+  FileUtils.rm_rf(work_dir)
+  FileUtils.mkdir_p(work_dir)
+
+  runner = File.join(work_dir, "selftest_case_isolation.sh")
+  File.write(runner, <<~'SH')
+    start_then_client()
+    {
+        case_test_start_server ${SERVER_BIN} -l d > /dev/null
+        ${CLIENT_BIN} -s 1024 > stdlog
+    }
+    stop_then_client()
+    {
+        case_test_stop_server
+        ${CLIENT_BIN} -s 1024 > stdlog
+    }
+    client_only() {
+        # case_test_start_server: a comment starts nothing
+        ${CLIENT_BIN} -s 1024 > stdlog
+    }
+    client_then_start()
+    {
+        ${CLIENT_BIN} -s 1024 > stdlog &
+        case_test_start_server ${SERVER_BIN} -l d > /dev/null
+    }
+    start_in_helper()
+    {
+        case_test_start_server ${SERVER_BIN} -l d > /dev/null
+    }
+    helper_then_client()
+    {
+        start_in_helper
+        case_test_sudo ${CLIENT_BIN} -s 1024 > stdlog
+    }
+    client_in_helper() { ${CLIENT_BIN} -s 1024 > stdlog; }
+    helper_client_first()
+    {
+        client_in_helper
+        start_in_helper
+    }
+    demo_client_only()
+    {
+        "${build_dir}/demo/demo_client" -l d > stdlog
+    }
+    no_client()
+    {
+        python3 selftest.py
+    }
+    log_only()
+    {
+        result=`grep -a "version negotiation" clog`
+        [ -n "$result" ]
+    }
+    case_test_case "start_then_client" --id native --run start_then_client
+    case_test_case "stop_then_client" --id native --run stop_then_client
+    case_test_case "client_only" --id native --run client_only
+    case_test_case "client_then_start" --id native \
+        --run client_then_start
+    case_test_case "helper_then_client" --id native --run helper_then_client
+    case_test_case "helper_client_first" --id native \
+        --run helper_client_first
+    case_test_case "demo_client_only" --id native --run demo_client_only
+    case_test_case "no_client" --id native --run no_client
+    case_test_case "log_only" --id native --run log_only
+  SH
+
+  violations = case_isolation_violations("selftest", File.read(runner))
+  flagged = violations.map { |violation| violation[/case (\S+) (?:runs|reads)/, 1] }
+  expected = %w[client_only client_then_start helper_client_first demo_client_only log_only]
+  unless flagged == expected
+    raise "case isolation flagged #{flagged.inspect}, expected #{expected.inspect}\n#{violations.join("\n")}"
+  end
+
+  puts "case_isolation_selftest=pass"
+  puts "case_isolation_flagged=#{flagged.length}"
+end
+
 if modes.include?("--all") || modes.include?("--ownership")
   ownership(root)
 end
@@ -1162,4 +1338,12 @@ end
 
 if modes.include?("--all") || modes.include?("--binary-log-selftest")
   binary_log_selftest(root)
+end
+
+if modes.include?("--all") || modes.include?("--case-isolation")
+  case_isolation(root)
+end
+
+if modes.include?("--all") || modes.include?("--case-isolation-selftest")
+  case_isolation_selftest(root)
 end

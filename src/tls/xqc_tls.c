@@ -21,8 +21,7 @@
  * message: 4-byte handshake header + 2-byte legacy_version + 32-byte random.
  * Only BoringSSL needs it, see xqc_ssl_msg_cb().
  */
-#define XQC_TLS_CH_SID_LEN_OFFSET          38
-
+#define XQC_TLS_CH_SID_LEN_OFFSET 38
 
 typedef enum xqc_tls_flag_e {
     /* initial state */
@@ -1042,8 +1041,7 @@ xqc_ssl_msg_cb(int write_p, int version, int content_type,
              * A message too short to hold the length byte is left to the
              * TLS stack to reject.
              */
-            if (tls->type == XQC_TLS_TYPE_SERVER
-                && tls->cbs->transport_error_cb
+            if (tls->type == XQC_TLS_TYPE_SERVER && tls->cbs->transport_error_cb
                 && len > XQC_TLS_CH_SID_LEN_OFFSET
                 && p[XQC_TLS_CH_SID_LEN_OFFSET] > 0)
             {

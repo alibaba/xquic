@@ -12,6 +12,7 @@
 #include "src/transport/xqc_engine.h"
 #include "src/transport/xqc_packet_parser.h"
 #include "xqc_common_test.h"
+#include "xqc_random_test.h"
 
 void
 xqc_test_get_random()
@@ -29,12 +30,11 @@ xqc_test_get_random()
     xqc_random_generator_destroy(rand_gen);
 }
 
-#ifndef XQC_COMPAT_GENERATE_SR_PKT
 /*
  * Make rand_gen read its next bytes from a source at its end: its buffer
  * is used up, and its descriptor is a pipe without writer.
  */
-static void
+void
 xqc_test_random_source_ends(xqc_random_generator_t *rand_gen)
 {
     int fds[2];
@@ -48,7 +48,6 @@ xqc_test_random_source_ends(xqc_random_generator_t *rand_gen)
     rand_gen->rand_fd = fds[0];
     rand_gen->rand_buf_offset = rand_gen->rand_buf.len;
 }
-#endif
 
 /*
  * RFC 9000 Section 10.3: the bits of a stateless reset before its token are

@@ -1505,6 +1505,8 @@ main(int argc, char *argv[])
                         xqc_test_multipath_mark_at_round_end_unchanged)
         || !CU_add_test(pSuite, "xqc_test_multipath_mark_in_destroy_refused",
                         xqc_test_multipath_mark_in_destroy_refused)
+        || !CU_add_test(pSuite, "xqc_test_multipath_challenge_retry",
+                        xqc_test_multipath_challenge_retry)
         || !CU_add_test(pSuite,
                         "xqc_test_multipath_close_path_at_round_end_sent",
                         xqc_test_multipath_close_path_at_round_end_sent)

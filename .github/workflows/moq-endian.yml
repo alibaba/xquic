@@ -57,12 +57,27 @@ jobs:
               cross=()
               targets=(moq_demo_client test_moqt_negotiation)
             else
-              apt-get install -y --no-install-recommends libevent-dev:s390x libcunit1-dev:s390x
+              # Use the cross compiler's libc. Extract the two static libraries
+              # without requiring matching host and foreign libc packages.
+              deps="$PWD/build/s390x/deps"
+              mkdir -p "$deps"
+              (
+                cd "$deps"
+                apt-get download libevent-dev:s390x libcunit1-dev:s390x
+                for package in *.deb; do dpkg-deb -x "$package" .; done
+              )
+              lib="$deps/usr/lib/s390x-linux-gnu"
+              test -f "$lib/libevent.a"
+              test -f "$lib/libcunit.a"
               config=(linux64-s390x --cross-compile-prefix=s390x-linux-gnu-)
               cross=(-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=s390x
                      -DCMAKE_C_COMPILER=s390x-linux-gnu-gcc
                      -DCMAKE_CXX_COMPILER=s390x-linux-gnu-g++
-                     -DCMAKE_LIBRARY_PATH=/usr/lib/s390x-linux-gnu
+                     -DCUNIT_INCLUDE_DIR="$deps/usr/include"
+                     -DCUNIT_LIBRARY="$lib/libcunit.a"
+                     -DLIBEVENT_INCLUDE_DIR="$deps/usr/include"
+                     -DLIBEVENT_LIBRARY="$lib/libevent.a"
+                     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
                      -DCMAKE_PROJECT_INCLUDE="$PWD/build/loc.cmake")
               targets=(moq_demo_server run_tests)
               # Hide only the optional libc aliases, after the system headers.
@@ -93,12 +108,14 @@ jobs:
 
       - name: Check fixed vectors and cross-endian QUIC delivery
         run: |
+          grep -q 'loc.h.*xqc_moq_container_loc.c' build/s390x/compile_commands.json
+          emulator=(qemu-s390x -L /usr/s390x-linux-gnu)
           for kind in video audio; do
-            qemu-s390x build/s390x/tests/run_tests "xqc_test_moq_loc_${kind}_timestamp"
+            "${emulator[@]}" build/s390x/tests/run_tests "xqc_test_moq_loc_${kind}_timestamp"
           done
           openssl req -newkey rsa:2048 -x509 -nodes -subj /CN=test.xquic.com \
             -keyout build/amd64/server.key -out build/amd64/server.crt
           for mode in coexist reject; do
             python3 scripts/moq_scripts/moq_alpn_test.py build/amd64 "$mode" \
-              qemu-s390x "$PWD/build/s390x/moq/demo/moq_demo_server"
+              "${emulator[@]}" "$PWD/build/s390x/moq/demo/moq_demo_server"
           done

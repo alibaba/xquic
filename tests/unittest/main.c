@@ -390,6 +390,10 @@ main(int argc, char *argv[])
                         xqc_test_cid_mark_original_idempotent)
         || !CU_add_test(pSuite, "xqc_test_cid_delete_original",
                         xqc_test_cid_delete_original)
+        || !CU_add_test(pSuite, "xqc_test_cid_random_retry",
+                        xqc_test_cid_random_retry)
+        || !CU_add_test(pSuite, "xqc_test_mp_cid_random_retry",
+                        xqc_test_mp_cid_random_retry)
         || !CU_add_test(pSuite, "xqc_test_new_cid_log_token",
                         xqc_test_new_cid_log_token)
         || !CU_add_test(pSuite, "xqc_test_mp_new_cid_log_token",

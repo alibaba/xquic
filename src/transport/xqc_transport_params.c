@@ -8,7 +8,6 @@
 #include "src/transport/xqc_defs.h"
 #include "src/transport/xqc_cid.h"
 #include "src/transport/xqc_fec.h"
-#include "src/transport/xqc_recv_timestamps_info.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <inttypes.h>
@@ -926,8 +925,13 @@ static xqc_int_t xqc_decode_max_receive_timestamps_per_ack(xqc_transport_params_
     const uint8_t *p, const uint8_t *end, uint64_t param_type, uint64_t param_len)
 {
     ssize_t nread = xqc_vint_read(p, end, &params->max_receive_timestamps_per_ack);
-    /* [TRANSPORT] Values above 20 are invalid */
-    if (nread < 0 || params->max_receive_timestamps_per_ack > XQC_MAX_RECEIVE_TIMESTAMPS_PER_ACK) {
+    /*
+     * draft-smith-quic-receive-ts-01 Section 6 puts no upper bound on the
+     * timestamps that a peer can ask for: frames carry fewer when the
+     * sender cannot write that many. The value is one variable-length
+     * integer, so bytes after it in the parameter are malformed.
+     */
+    if (nread < 0 || (uint64_t)nread != param_len) {
         return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
     }
     return XQC_OK;

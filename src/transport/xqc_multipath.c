@@ -104,6 +104,19 @@ xqc_path_create(xqc_connection_t *conn, xqc_cid_t *scid, xqc_cid_t *dcid, uint64
     path->app_path_status_recv_seq_num = 0;
     path->path_id = path_id;
 
+    /*
+     * RFC 9000 Section 8.2.1 requires unpredictable challenge data.
+     * Generate it before claiming either CID so a failed read can be retried.
+     */
+    if (path_id != XQC_INITIAL_PATH_ID) {
+        xqc_int_t ret = xqc_generate_path_challenge_data(conn, path);
+        if (ret != XQC_OK) {
+            xqc_log(conn->log, XQC_LOG_ERROR,
+                    "|xqc_generate_path_challenge_data error|%d|", ret);
+            goto err;
+        }
+    }
+
     path->path_pn_ctl = xqc_pn_ctl_create(conn);
     if (path->path_pn_ctl == NULL) {
         goto err;
@@ -600,13 +613,6 @@ xqc_path_init(xqc_path_ctx_t *path, xqc_connection_t *conn)
         conn->validated_path_count++;
 
     } else {
-        /* generate random data for path challenge, store it to validate path_response */
-        ret = xqc_generate_path_challenge_data(conn, path);
-        if (ret != XQC_OK) {
-            xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_generate_path_challenge_data error|%d|", ret);
-            return ret;
-        }
-
         /* write path challenge frame & send immediately */
         ret = xqc_write_path_challenge_frame_to_packet(conn, path, path->app_path_status == XQC_APP_PATH_STATUS_STANDBY);
         if (ret != XQC_OK) {

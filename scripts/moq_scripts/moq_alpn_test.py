@@ -24,17 +24,17 @@ def check_timestamps(publisher, subscriber):
         print("LOC {} timestamps matched: {}".format(kind, received))
 
 
-def run(build, mode, server_command=None):
+def run(build, mode):
     work = Path(tempfile.mkdtemp(prefix="moq-demo-alpn-", dir=str(build)))
     for name in ("server.crt", "server.key"):
         shutil.copyfile(str(build / name), str(work / name))
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.bind(("127.0.0.1", 0))
         port = str(sock.getsockname()[1])
-    server_command = server_command or [str(build / "moq/demo/moq_demo_server")]
+    server_bin = str(build / "moq/demo/moq_demo_server")
     client_bin = str(build / "moq/demo/moq_demo_client")
     with (work / "server.stdout").open("w") as server_log:
-        server = subprocess.Popen(server_command + ["-p", port, "-r", "sub", "-l", "e"],
+        server = subprocess.Popen([server_bin, "-p", port, "-r", "sub", "-l", "e"],
                                   cwd=str(work), stdout=server_log,
                                   stderr=subprocess.STDOUT)
         try:
@@ -127,4 +127,4 @@ def run(build, mode, server_command=None):
 
 
 if __name__ == "__main__":
-    run(Path(sys.argv[1]).resolve(), sys.argv[2], sys.argv[3:])
+    run(Path(sys.argv[1]).resolve(), sys.argv[2])

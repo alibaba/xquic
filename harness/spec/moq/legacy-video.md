@@ -42,10 +42,8 @@ Use `--execute` in place of `--execution-plan` for live loopback evidence.
 The [ALPN runner](../../../tests/case_test/moq/negotiation.sh) and its
 [demo harness](../../../scripts/moq_scripts/moq_alpn_test.py) prove same-build
 ALPN selection, exact audio and video timestamps by sequence number, and
-the incompatible handshake boundary. The [cross-endian workflow](../../../.github/workflows/moq-endian.yml)
-runs the demo exchange from an amd64 publisher to an s390x subscriber under
-QEMU, with the optional libc byte-order aliases hidden for the LOC decoder.
-The standalone [catalog](../../../moq/tests/catalog_test.c) and
+the incompatible handshake boundary. The standalone
+[catalog](../../../moq/tests/catalog_test.c) and
 [video buffering](../../../moq/tests/video_jitter_buffer_test.c) programs
 exercise those components and report their output. The
 [legacy example runner](../../../scripts/moq_scripts/moq_case_test.sh)

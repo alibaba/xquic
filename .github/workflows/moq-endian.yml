@@ -1,0 +1,104 @@
+name: MoQ byte order
+
+on:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/moq-endian.yml'
+      - 'moq/moq_media/**'
+      - 'moq/demo/**'
+      - 'scripts/moq_scripts/moq_alpn_test.py'
+      - 'src/common/utils/vint/**'
+      - 'tests/unittest/xqc_moq_test.*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  loc:
+    name: MoQ LOC (amd64 publisher, s390x subscriber)
+    runs-on: ubuntu-24.04
+    container: debian:bookworm
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install native and cross build tools
+        run: |
+          dpkg --add-architecture s390x
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git \
+            build-essential cmake libevent-dev openssl python3 \
+            g++-s390x-linux-gnu qemu-user
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Build both endpoints from the same sources
+        run: |
+          # Tongsuo supports both byte orders. Pin the 8.3-stable revision.
+          git init -q third_party/tongsuo
+          git -C third_party/tongsuo fetch -q --depth 1 \
+            https://github.com/Tongsuo-Project/Tongsuo.git \
+            1206e6b7c0e13a7813b03e30b136202afd494f50
+          for arch in amd64 s390x; do
+            ssl="$PWD/build/$arch/ssl"
+            mkdir -p "$ssl"
+            git -C third_party/tongsuo archive FETCH_HEAD | tar -x -C "$ssl"
+            if [[ $arch == amd64 ]]; then
+              config=(linux-x86_64)
+              cross=()
+              targets=(moq_demo_client test_moqt_negotiation)
+            else
+              apt-get install -y --no-install-recommends libevent-dev:s390x libcunit1-dev:s390x
+              config=(linux64-s390x --cross-compile-prefix=s390x-linux-gnu-)
+              cross=(-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=s390x
+                     -DCMAKE_C_COMPILER=s390x-linux-gnu-gcc
+                     -DCMAKE_CXX_COMPILER=s390x-linux-gnu-g++
+                     -DCMAKE_LIBRARY_PATH=/usr/lib/s390x-linux-gnu
+                     -DCMAKE_PROJECT_INCLUDE="$PWD/build/loc.cmake")
+              targets=(moq_demo_server run_tests)
+              # Hide only the optional libc aliases, after the system headers.
+              # Keep the compiler's real target byte order and glibc's bswap.
+              cat > build/loc.h <<'EOF'
+          #include "moq/moq_media/xqc_moq_container_loc.h"
+          #include "src/common/utils/vint/xqc_variable_len_int.h"
+          #if !XQC_HOST_BIG_ENDIAN
+          #error Expected a big-endian LOC subscriber
+          #endif
+          #undef __BYTE_ORDER
+          #undef __LITTLE_ENDIAN
+          EOF
+              cat > build/loc.cmake <<'EOF'
+          set_source_files_properties(moq/moq_media/xqc_moq_container_loc.c
+              PROPERTIES COMPILE_OPTIONS "-include;${CMAKE_SOURCE_DIR}/build/loc.h")
+          EOF
+            fi
+            (cd "$ssl" && ./Configure "${config[@]}" no-shared no-tests no-asm &&
+              make -j"$(nproc)" build_libs > /dev/null)
+            cmake -S . -B "build/$arch" "${cross[@]}" -DCMAKE_BUILD_TYPE=Debug \
+              -DXQC_ENABLE_TESTING=ON -DXQC_ENABLE_MOQ=ON -DXQC_ENABLE_RENO=ON \
+              -DXQC_ENABLE_COPA=ON -DXQC_ENABLE_BBR2=ON -DXQC_ENABLE_UNLIMITED=ON \
+              -DXQC_COMPAT_DUPLICATE=ON -DSSL_TYPE=babassl -DSSL_PATH="$ssl" \
+              -DSSL_INC_PATH="$ssl/include" -DSSL_LIB_PATH="$ssl/libssl.a;$ssl/libcrypto.a"
+            cmake --build "build/$arch" --parallel "$(nproc)" --target "${targets[@]}"
+          done
+
+      - name: Check fixed vectors and cross-endian QUIC delivery
+        run: |
+          for kind in video audio; do
+            qemu-s390x build/s390x/tests/run_tests "xqc_test_moq_loc_${kind}_timestamp"
+          done
+          openssl req -newkey rsa:2048 -x509 -nodes -subj /CN=test.xquic.com \
+            -keyout build/amd64/server.key -out build/amd64/server.crt
+          for mode in coexist reject; do
+            python3 scripts/moq_scripts/moq_alpn_test.py build/amd64 "$mode" \
+              qemu-s390x "$PWD/build/s390x/moq/demo/moq_demo_server"
+          done

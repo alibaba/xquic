@@ -1508,6 +1508,10 @@ main(int argc, char *argv[])
                         "xqc_test_h3_ext_bytestream_read_frees_message",
                         xqc_test_h3_ext_bytestream_read_frees_message)
 #ifdef XQC_TEST_MOQ
+        || !CU_add_test(pSuite, "xqc_test_moq_loc_video_timestamp",
+                        xqc_test_moq_loc_video_timestamp)
+        || !CU_add_test(pSuite, "xqc_test_moq_loc_audio_timestamp",
+                        xqc_test_moq_loc_audio_timestamp)
         || !CU_add_test(pSuite, "xqc_test_moq_msg_params_decoded",
                         xqc_test_moq_msg_params_decoded)
         || !CU_add_test(pSuite, "xqc_test_moq_msg_params_over_limit",

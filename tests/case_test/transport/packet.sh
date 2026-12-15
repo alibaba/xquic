@@ -43,6 +43,9 @@ fi
 
 case_transport_packet_duplicate_packet()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "duplicate packet ...\c"
@@ -60,6 +63,9 @@ fi
 
 case_transport_packet_packet_with_wrong_cid()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "packet with wrong cid ...\c"

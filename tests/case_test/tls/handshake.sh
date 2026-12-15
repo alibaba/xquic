@@ -34,6 +34,9 @@ fi
 
 case_tls_handshake__1RTT()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 
 clear_log
@@ -56,6 +59,9 @@ fi
 
 case_tls_handshake_alpn_negotiation_success()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 
 clear_log
@@ -108,6 +114,9 @@ fi
 
 case_tls_handshake_without_session_ticket()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 
 clear_log
@@ -242,6 +251,11 @@ fi
 
 case_tls_handshake_no_crypto_with_0RTT()
 {
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l i -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -s 1024000 -l d -N -t 1 -E -1 > stdlog
+
 
 
 clear_log
@@ -258,6 +272,11 @@ fi
 
 case_tls_handshake_no_crypto_with_0RTT_twice()
 {
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l i -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -s 1024000 -l d -N -t 1 -E -1 > stdlog
+
 grep_err_log
 
 
@@ -275,6 +294,11 @@ fi
 
 case_tls_handshake__0RTT_buffer_limit_before_Initial()
 {
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l i -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -s 1024 -l d -t 1 -E > stdlog
+
 grep_err_log
 
 
@@ -365,6 +389,11 @@ case_tls_handshake_key_update_old_key_retention()
 
 case_tls_handshake_key_update_0RTT()
 {
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -s 1024 -l d -t 1 -E > stdlog
+
 grep_err_log
 
 echo -e "key update 0RTT...\c"

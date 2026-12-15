@@ -20,6 +20,8 @@
 #include "src/transport/xqc_packet_out.h"
 #include "src/transport/xqc_cid.h"
 
+static xqc_int_t xqc_generate_new_scid(xqc_connection_t *conn, uint64_t path_id,
+                                       xqc_cid_t *cid);
 
 xqc_packet_out_t *
 xqc_packet_out_create(size_t po_buf_size)
@@ -1484,28 +1486,46 @@ xqc_write_handshake_done_frame_to_packet(xqc_connection_t *conn)
 }
 
 
-xqc_int_t
-xqc_write_new_conn_id_frame_to_packet(xqc_connection_t *conn, uint64_t retire_prior_to)
+static xqc_int_t
+xqc_generate_new_scid(xqc_connection_t *conn, uint64_t path_id, xqc_cid_t *cid)
 {
-    xqc_int_t           ret = XQC_ERROR;
-    xqc_packet_out_t   *packet_out = NULL;
-    xqc_cid_t           new_conn_cid;
-    uint8_t             sr_token[XQC_STATELESS_RESET_TOKENLEN];
     xqc_cid_set_inner_t *inner_set;
+    uint64_t             seq_num;
 
-    inner_set = xqc_get_path_cid_set(&conn->scid_set, XQC_INITIAL_PATH_ID);
-
+    inner_set = xqc_get_path_cid_set(&conn->scid_set, path_id);
     if (!inner_set) {
         return -XQC_EGENERATE_CID;
     }
 
-    /* only reserve bits for server side */
-    inner_set->largest_scid_seq_num++;
-    if (XQC_OK != xqc_generate_cid(conn->engine, &conn->scid_set.user_scid, &new_conn_cid,
-                                   inner_set->largest_scid_seq_num))
+    /* Retirement can empty a path without resetting its sequence space. */
+    seq_num = inner_set->largest_scid_seq_num;
+    if (inner_set->cid_ever_inserted) {
+        seq_num++;
+    }
+
+    if (xqc_generate_cid(conn->engine, &conn->scid_set.user_scid, cid, seq_num)
+        != XQC_OK)
     {
         xqc_log(conn->log, XQC_LOG_WARN, "|generate cid error|");
         return -XQC_EGENERATE_CID;
+    }
+
+    inner_set->largest_scid_seq_num = seq_num;
+    return XQC_OK;
+}
+
+xqc_int_t
+xqc_write_new_conn_id_frame_to_packet(xqc_connection_t *conn,
+                                      uint64_t          retire_prior_to)
+{
+    xqc_int_t         ret;
+    xqc_packet_out_t *packet_out = NULL;
+    xqc_cid_t         new_conn_cid;
+    uint8_t           sr_token[XQC_STATELESS_RESET_TOKENLEN];
+
+    ret = xqc_generate_new_scid(conn, XQC_INITIAL_PATH_ID, &new_conn_cid);
+    if (ret != XQC_OK) {
+        return ret;
     }
 
     /* generate stateless reset token */
@@ -1955,25 +1975,10 @@ xqc_write_mp_new_conn_id_frame_to_packet(xqc_connection_t *conn, uint64_t retire
     xqc_packet_out_t    *packet_out = NULL;
     xqc_cid_t            new_conn_cid;
     uint8_t              sr_token[XQC_STATELESS_RESET_TOKENLEN];
-    xqc_cid_set_inner_t *inner_set;
 
-    inner_set = xqc_get_path_cid_set(&conn->scid_set, path_id);
-
-    if (!inner_set) {
-        return -XQC_EGENERATE_CID;
-    }
-
-    if (path_id == XQC_INITIAL_PATH_ID
-        || ((inner_set->unused_cnt + inner_set->used_cnt + inner_set->retired_cnt) > 0))
-    {
-        inner_set->largest_scid_seq_num++; 
-    }
-    
-    if (XQC_OK != xqc_generate_cid(conn->engine, &conn->scid_set.user_scid, &new_conn_cid,
-                                   inner_set->largest_scid_seq_num))
-    {
-        xqc_log(conn->log, XQC_LOG_WARN, "|generate cid error|");
-        return -XQC_EGENERATE_CID;
+    ret = xqc_generate_new_scid(conn, path_id, &new_conn_cid);
+    if (ret != XQC_OK) {
+        return ret;
     }
 
     /* generate stateless reset token */

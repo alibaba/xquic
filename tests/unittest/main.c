@@ -394,6 +394,8 @@ main(int argc, char *argv[])
                         xqc_test_cid_random_retry)
         || !CU_add_test(pSuite, "xqc_test_mp_cid_random_retry",
                         xqc_test_mp_cid_random_retry)
+        || !CU_add_test(pSuite, "xqc_test_mp_cid_retirement_retry",
+                        xqc_test_mp_cid_retirement_retry)
         || !CU_add_test(pSuite, "xqc_test_new_cid_log_token",
                         xqc_test_new_cid_log_token)
         || !CU_add_test(pSuite, "xqc_test_mp_new_cid_log_token",

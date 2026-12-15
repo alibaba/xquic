@@ -8,6 +8,7 @@
 void xqc_test_cid();
 void xqc_test_cid_random_retry(void);
 void xqc_test_mp_cid_random_retry(void);
+void xqc_test_mp_cid_retirement_retry(void);
 
 /* the debug log of a NEW_CONNECTION_ID frame shows the frame's token */
 void xqc_test_new_cid_log_token();

@@ -1494,11 +1494,9 @@ xqc_generate_new_scid(xqc_connection_t *conn, uint64_t path_id, xqc_cid_t *cid)
         return -XQC_EGENERATE_CID;
     }
 
-    /* Only the initial path already has a CID from the handshake. */
+    /* Retirement can empty a path without resetting its sequence space. */
     seq_num = inner_set->largest_scid_seq_num;
-    if (path_id == XQC_INITIAL_PATH_ID || inner_set->unused_cnt
-        || inner_set->used_cnt || inner_set->retired_cnt)
-    {
+    if (inner_set->cid_ever_inserted) {
         seq_num++;
     }
 

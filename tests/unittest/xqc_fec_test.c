@@ -309,20 +309,20 @@ xqc_test_reed_solomon_symbol_index_bound(void)
  */
 static size_t
 xqc_test_repair_frame(unsigned char **buf, uint64_t symbol_idx,
-    uint64_t symbol_size, size_t symbol_len)
+                      uint64_t symbol_size, size_t symbol_len)
 {
-    unsigned char frame[64];
+    unsigned char  frame[64];
     unsigned char *p = frame;
-    size_t len;
+    size_t         len;
 
-    p = xqc_put_varint(p, 0xfec6);          /* REPAIR */
-    p = xqc_put_varint(p, 0);               /* flow ID */
-    p = xqc_put_varint(p, 0);               /* block ID */
-    p = xqc_put_varint(p, symbol_idx);      /* repair payload ID */
-    p = xqc_put_varint(p, 1);               /* Repair Key Size */
-    *p++ = 0x01;                            /* Repair Key */
-    p = xqc_put_varint(p, symbol_size);     /* Repair Symbol Size */
-    memset(p, 0x5a, symbol_len);            /* Repair Symbol */
+    p = xqc_put_varint(p, 0xfec6);      /* REPAIR */
+    p = xqc_put_varint(p, 0);           /* flow ID */
+    p = xqc_put_varint(p, 0);           /* block ID */
+    p = xqc_put_varint(p, symbol_idx);  /* repair payload ID */
+    p = xqc_put_varint(p, 1);           /* Repair Key Size */
+    *p++ = 0x01;                        /* Repair Key */
+    p = xqc_put_varint(p, symbol_size); /* Repair Symbol Size */
+    memset(p, 0x5a, symbol_len);        /* Repair Symbol */
     p += symbol_len;
 
     len = p - frame;
@@ -336,9 +336,9 @@ void
 xqc_test_fec_repair_frame_past_packet(void)
 {
     xqc_connection_t *conn;
-    xqc_packet_in_t packet_in;
-    unsigned char *buf;
-    size_t len;
+    xqc_packet_in_t   packet_in;
+    unsigned char    *buf;
+    size_t            len;
 
     conn = test_engine_connect_fec();
     CU_ASSERT_PTR_NOT_NULL_FATAL(conn);

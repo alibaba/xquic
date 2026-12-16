@@ -1095,7 +1095,7 @@ xqc_parse_repair_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in,
         return ret;
     }
     rpr_symbol->repair_key_size = repair_key.len;
-    rpr_symbol->repair_key = (unsigned char *) repair_key.data;
+    rpr_symbol->repair_key = (unsigned char *)repair_key.data;
 
     /* Repair Symbol Size (i), Repair Symbol (..) */
     ret = xqc_parse_frame_bytes(&p, end, &repair_symbol);
@@ -1103,7 +1103,7 @@ xqc_parse_repair_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in,
         return ret;
     }
     rpr_symbol->payload_size = repair_symbol.len;
-    rpr_symbol->payload = (unsigned char *) repair_symbol.data;
+    rpr_symbol->payload = (unsigned char *)repair_symbol.data;
 
     if ((packet_in->pi_flag & XQC_PIF_FEC_RECOVERED) != 0) {
         ret = -XQC_EFEC_TOLERABLE_ERROR;

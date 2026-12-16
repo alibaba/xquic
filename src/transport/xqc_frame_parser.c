@@ -785,8 +785,11 @@ xqc_try_process_fec_decode(xqc_connection_t *conn, xqc_int_t block_id)
         return;
     }
 after_decoder:
-    if (block_id > conn->fec_ctl->fec_max_fin_blk_id) {
+    if (conn->fec_ctl->fec_max_fin_blk_id < 0
+        || xqc_fec_blk_precedes(conn->fec_ctl->fec_max_fin_blk_id, block_id))
+    {
         conn->fec_ctl->fec_max_fin_blk_id = block_id;
+        xqc_fec_ctl_flush_stale_blks(conn->fec_ctl);
     }
 }
 xqc_int_t

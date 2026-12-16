@@ -10,6 +10,8 @@
 #include "src/transport/xqc_conn.h"
 #include "src/transport/xqc_packet_out.h"
 #include "src/transport/fec_schemes/xqc_reed_solomon.h"
+#include "src/transport/xqc_frame.h"
+#include "src/common/utils/vint/xqc_variable_len_int.h"
 #include "xqc_common_test.h"
 
 xqc_fec_schemes_e fec_schemes[XQC_FEC_MAX_SCHEME_NUM] = {0, XQC_XOR_CODE, XQC_REED_SOLOMON_CODE, XQC_PACKET_MASK_CODE};
@@ -356,4 +358,304 @@ xqc_test_fec_final_scheme_out_of_range(void)
                     XQC_XOR_CODE);
 
     xqc_engine_destroy(conn->engine);
+}
+
+/*
+ * FEC block numbers across their restart: the sender numbers the blocks of
+ * a mode with 24 bits and starts again from the mode once the number nears
+ * XQC_FEC_MAX_BLOCK_NUM (xqc_fec_ctl_init_send_params()), after about 3.4
+ * million blocks in the default mode. The receivers below decode XOR blocks
+ * of three source symbols.
+ */
+#ifdef XQC_ENABLE_XOR
+
+#define XQC_TEST_FEC_WRAP_SYMBOLS 3
+#define XQC_TEST_FEC_WRAP_SYMBOL_LEN 32
+/* the number of the last block of the default mode before the restart */
+#define XQC_TEST_FEC_WRAP_LAST (XQC_FEC_MAX_BLOCK_NUM - XQC_BLOCK_MODE_LEN)
+
+static xqc_connection_t *
+xqc_test_fec_wrap_receiver(uint64_t window)
+{
+    xqc_connection_t *conn = test_engine_connect_fec();
+
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn->fec_ctl);
+    conn->conn_settings.fec_params.fec_decoder_scheme = XQC_XOR_CODE;
+    conn->conn_settings.fec_callback = xqc_xor_code_cb;
+    conn->conn_settings.fec_params.fec_max_window_size = window;
+    conn->remote_settings.fec_max_symbols_num = XQC_TEST_FEC_WRAP_SYMBOLS;
+    return conn;
+}
+
+/* the sender's next block of the default mode takes this number */
+static void
+xqc_test_fec_wrap_sender_at(xqc_connection_t *sender, uint32_t block_id)
+{
+    sender->fec_ctl->fec_send_block_num[XQC_DEFAULT_SIZE_REQ] = block_id;
+}
+
+static xqc_connection_t *
+xqc_test_fec_wrap_sender(uint32_t next_block_id)
+{
+    xqc_connection_t *conn = test_engine_connect_fec();
+
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn->fec_ctl);
+    conn->conn_settings.fec_params.fec_encoder_scheme = XQC_XOR_CODE;
+    xqc_test_fec_wrap_sender_at(conn, next_block_id);
+    return conn;
+}
+
+/* the number that the sender gives its next block, as it ends the last one */
+static uint64_t
+xqc_test_fec_wrap_next_block(xqc_connection_t *sender)
+{
+    uint64_t block_id;
+
+    block_id = sender->fec_ctl->fec_send_block_num[XQC_DEFAULT_SIZE_REQ];
+    xqc_fec_ctl_init_send_params(sender, XQC_DEFAULT_SIZE_REQ);
+    return block_id;
+}
+
+/* a protected packet: PADDING as its source symbol, then its SID frame */
+static void
+xqc_test_fec_wrap_recv_source(xqc_connection_t *conn, uint64_t block_id,
+                              uint64_t symbol_idx)
+{
+    unsigned char   payload[XQC_TEST_FEC_WRAP_SYMBOL_LEN + 16];
+    unsigned char  *p = payload + XQC_TEST_FEC_WRAP_SYMBOL_LEN;
+    xqc_packet_in_t packet_in;
+
+    memset(payload, 0, sizeof(payload));
+    p = xqc_put_varint(p, 0xfec5);                     /* SID */
+    p = xqc_put_varint(p, 0);                          /* flow ID */
+    p = xqc_put_varint(p, block_id << 8 | symbol_idx); /* payload ID */
+
+    memset(&packet_in, 0, sizeof(packet_in));
+    packet_in.decode_payload = payload;
+    packet_in.decode_payload_len = p - payload;
+    packet_in.pos = payload + XQC_TEST_FEC_WRAP_SYMBOL_LEN;
+    packet_in.last = p;
+    CU_ASSERT_EQUAL(xqc_process_sid_frame(conn, &packet_in), XQC_OK);
+}
+
+/*
+ * the REPAIR frame of a block, whose repair symbol is made of the given byte:
+ * 0 is the XOR of PADDING source symbols
+ */
+static void
+xqc_test_fec_wrap_recv_repair(xqc_connection_t *conn, uint64_t block_id,
+                              unsigned char byte)
+{
+    unsigned char   frame[XQC_TEST_FEC_WRAP_SYMBOL_LEN + 32];
+    unsigned char  *p = frame;
+    xqc_packet_in_t packet_in;
+
+    p = xqc_put_varint(p, 0xfec6);   /* REPAIR */
+    p = xqc_put_varint(p, 0);        /* flow ID */
+    p = xqc_put_varint(p, block_id); /* block ID */
+    p = xqc_put_varint(p, 0);        /* repair payload ID */
+    p = xqc_put_varint(p, 1);        /* Repair Key Size */
+    *p++ = 0x01;                     /* Repair Key */
+    p = xqc_put_varint(p, XQC_TEST_FEC_WRAP_SYMBOL_LEN);
+    memset(p, byte, XQC_TEST_FEC_WRAP_SYMBOL_LEN);
+    p += XQC_TEST_FEC_WRAP_SYMBOL_LEN;
+
+    memset(&packet_in, 0, sizeof(packet_in));
+    packet_in.pos = frame;
+    packet_in.last = p;
+    CU_ASSERT_EQUAL(xqc_process_repair_frame(conn, &packet_in), XQC_OK);
+}
+
+/* a block that arrives whole */
+static void
+xqc_test_fec_wrap_recv_block(xqc_connection_t *conn, uint64_t block_id)
+{
+    uint64_t i;
+
+    for (i = 0; i < XQC_TEST_FEC_WRAP_SYMBOLS; i++) {
+        xqc_test_fec_wrap_recv_source(conn, block_id, i);
+    }
+}
+
+/* a block that loses its second source symbol: its other symbols arrive */
+static void
+xqc_test_fec_wrap_recv_lossy_block(xqc_connection_t *conn, uint64_t block_id)
+{
+    xqc_test_fec_wrap_recv_source(conn, block_id, 0);
+    xqc_test_fec_wrap_recv_source(conn, block_id, 2);
+    xqc_test_fec_wrap_recv_repair(conn, block_id, 0);
+}
+
+static uint32_t
+xqc_test_fec_wrap_recovered(xqc_connection_t *conn)
+{
+    return xqc_conn_get_stats(conn->engine, &conn->scid_set.user_scid)
+        .fec_recover_pkt_cnt;
+}
+
+#endif
+
+/*
+ * The blocks numbered after the restart are new blocks to the receiver: each
+ * one that lost a source symbol gets it back from its repair symbol, as the
+ * blocks numbered before the restart do.
+ */
+void
+xqc_test_fec_block_number_wrap(void)
+{
+#ifdef XQC_ENABLE_XOR
+    xqc_connection_t *sender = xqc_test_fec_wrap_sender(XQC_TEST_FEC_WRAP_LAST);
+    xqc_connection_t *receiver
+        = xqc_test_fec_wrap_receiver(XQC_SYMBOL_CACHE_LEN);
+    uint64_t last, block_id;
+    uint32_t recovered;
+    int      i;
+
+    /* the last block before the restart arrives whole */
+    last = xqc_test_fec_wrap_next_block(sender);
+    xqc_test_fec_wrap_recv_block(receiver, last);
+    recovered = xqc_test_fec_wrap_recovered(receiver);
+
+    /* the next three blocks each lose a source symbol */
+    for (i = 0; i < 3; i++) {
+        block_id = xqc_test_fec_wrap_next_block(sender);
+        CU_ASSERT(block_id < last);
+        xqc_test_fec_wrap_recv_lossy_block(receiver, block_id);
+        CU_ASSERT_EQUAL(xqc_test_fec_wrap_recovered(receiver),
+                        recovered + i + 1);
+    }
+
+    xqc_engine_destroy(receiver->engine);
+    xqc_engine_destroy(sender->engine);
+#endif
+}
+
+/*
+ * A finished block stays finished across the restart: the symbols of the last
+ * block before it and of the first block after it, arriving again after both
+ * recovered their lost symbol, recover nothing.
+ */
+void
+xqc_test_fec_block_number_wrap_late_block(void)
+{
+#ifdef XQC_ENABLE_XOR
+    xqc_connection_t *sender = xqc_test_fec_wrap_sender(XQC_TEST_FEC_WRAP_LAST);
+    xqc_connection_t *receiver
+        = xqc_test_fec_wrap_receiver(XQC_SYMBOL_CACHE_LEN);
+    uint64_t last, first;
+
+    last = xqc_test_fec_wrap_next_block(sender);
+    first = xqc_test_fec_wrap_next_block(sender);
+    xqc_test_fec_wrap_recv_lossy_block(receiver, last);
+    xqc_test_fec_wrap_recv_lossy_block(receiver, first);
+    CU_ASSERT_EQUAL(xqc_test_fec_wrap_recovered(receiver), 2);
+
+    xqc_test_fec_wrap_recv_lossy_block(receiver, last);
+    xqc_test_fec_wrap_recv_lossy_block(receiver, first);
+    CU_ASSERT_EQUAL(xqc_test_fec_wrap_recovered(receiver), 2);
+
+    xqc_engine_destroy(receiver->engine);
+    xqc_engine_destroy(sender->engine);
+#endif
+}
+
+/*
+ * A full window drops its oldest block first. Across the restart, the oldest
+ * block is the one numbered before it, not the one with the lowest number: a
+ * block left incomplete before the restart goes, and a block that waits for
+ * its repair symbol after the restart keeps its source symbols.
+ */
+void
+xqc_test_fec_block_number_wrap_window(void)
+{
+#ifdef XQC_ENABLE_XOR
+    xqc_connection_t *sender = xqc_test_fec_wrap_sender(XQC_TEST_FEC_WRAP_LAST);
+    /* two buffered source symbols; one more than that fills the window */
+    xqc_connection_t *receiver = xqc_test_fec_wrap_receiver(2);
+    uint64_t          stale, waiting, next;
+    uint32_t          recovered;
+
+    /* the last block before the restart loses all but its first symbol */
+    stale = xqc_test_fec_wrap_next_block(sender);
+    xqc_test_fec_wrap_recv_source(receiver, stale, 0);
+
+    /*
+     * the first block after it loses its second symbol and waits for its
+     * repair symbol, while the first symbol of the next block fills the window
+     */
+    waiting = xqc_test_fec_wrap_next_block(sender);
+    CU_ASSERT(waiting < stale);
+    xqc_test_fec_wrap_recv_source(receiver, waiting, 0);
+    xqc_test_fec_wrap_recv_source(receiver, waiting, 2);
+    next = xqc_test_fec_wrap_next_block(sender);
+    xqc_test_fec_wrap_recv_source(receiver, next, 0);
+
+    recovered = xqc_test_fec_wrap_recovered(receiver);
+    xqc_test_fec_wrap_recv_repair(receiver, waiting, 0);
+    CU_ASSERT_EQUAL(xqc_test_fec_wrap_recovered(receiver), recovered + 1);
+
+    xqc_engine_destroy(receiver->engine);
+    xqc_engine_destroy(sender->engine);
+#endif
+}
+
+/*
+ * A block left incomplete is gone before the sender numbers a block like it
+ * again, once it has used all the other numbers: the new block recovers its
+ * lost symbol from its own symbols, not with those of the old one.
+ */
+void
+xqc_test_fec_block_number_wrap_stale_block(void)
+{
+#ifdef XQC_ENABLE_XOR
+    xqc_connection_t *sender = xqc_test_fec_wrap_sender(0);
+    xqc_connection_t *receiver
+        = xqc_test_fec_wrap_receiver(XQC_SYMBOL_CACHE_LEN);
+    /* an eighth of the number space, in numbers of the default mode */
+    uint32_t eighth = (XQC_FEC_MAX_BLOCK_NUM + 1) / 8 / XQC_BLOCK_MODE_LEN
+                      * XQC_BLOCK_MODE_LEN;
+    uint64_t block_id, stale;
+    uint32_t recovered;
+    int      i;
+
+    block_id = xqc_test_fec_wrap_next_block(sender);
+    xqc_test_fec_wrap_recv_block(receiver, block_id);
+
+    /*
+     * the second block loses two source symbols, more than its repair symbol
+     * recovers; that one is made of 0x1f bytes, an unknown frame type, so a
+     * symbol recovered with it is no packet
+     */
+    stale = xqc_test_fec_wrap_next_block(sender);
+    xqc_test_fec_wrap_recv_source(receiver, stale, 0);
+    xqc_test_fec_wrap_recv_repair(receiver, stale, 0x1f);
+
+    /*
+     * the sender goes through all its numbers, and the receiver finishes a
+     * block every eighth of them, then the last block before the restart and
+     * the first block after it
+     */
+    for (i = 1; i < 8; i++) {
+        xqc_test_fec_wrap_sender_at(sender, i * eighth);
+        block_id = xqc_test_fec_wrap_next_block(sender);
+        xqc_test_fec_wrap_recv_block(receiver, block_id);
+    }
+    xqc_test_fec_wrap_sender_at(sender, XQC_TEST_FEC_WRAP_LAST);
+    for (i = 0; i < 2; i++) {
+        block_id = xqc_test_fec_wrap_next_block(sender);
+        xqc_test_fec_wrap_recv_block(receiver, block_id);
+    }
+
+    /* the next block is numbered like the incomplete one and loses a symbol */
+    block_id = xqc_test_fec_wrap_next_block(sender);
+    CU_ASSERT_EQUAL(block_id, stale);
+    recovered = xqc_test_fec_wrap_recovered(receiver);
+    xqc_test_fec_wrap_recv_lossy_block(receiver, block_id);
+    CU_ASSERT_EQUAL(xqc_test_fec_wrap_recovered(receiver), recovered + 1);
+
+    xqc_engine_destroy(receiver->engine);
+    xqc_engine_destroy(sender->engine);
+#endif
 }

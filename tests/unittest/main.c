@@ -1531,6 +1531,14 @@ main(int argc, char *argv[])
                         xqc_test_fec_final_scheme)
         || !CU_add_test(pSuite, "xqc_test_fec_final_scheme_out_of_range",
                         xqc_test_fec_final_scheme_out_of_range)
+        || !CU_add_test(pSuite, "xqc_test_fec_block_number_wrap",
+                        xqc_test_fec_block_number_wrap)
+        || !CU_add_test(pSuite, "xqc_test_fec_block_number_wrap_late_block",
+                        xqc_test_fec_block_number_wrap_late_block)
+        || !CU_add_test(pSuite, "xqc_test_fec_block_number_wrap_window",
+                        xqc_test_fec_block_number_wrap_window)
+        || !CU_add_test(pSuite, "xqc_test_fec_block_number_wrap_stale_block",
+                        xqc_test_fec_block_number_wrap_stale_block)
         || !CU_add_test(pSuite, "xqc_test_fec_cc_decoder_symbol_size",
                         xqc_test_fec_cc_decoder_symbol_size)
         || !CU_add_test(pSuite, "xqc_test_fec_cc_decoder_max_symbol_size",

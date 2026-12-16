@@ -285,6 +285,11 @@ xqc_test_cubic_epoch_cwnd(xqc_cubic_t *cubic, xqc_usec_t elapsed)
     xqc_packet_out_t  po;
     xqc_usec_t        t0;
 
+    /*
+     * zeroed like a path's congestion controller, as init leaves min_rtt,
+     * and so that a run inherits nothing from the previous one
+     */
+    memset(cubic, 0, sizeof(*cubic));
     memset(&params, 0, sizeof(params));
     memset(&po, 0, sizeof(po));
     xqc_cubic_cb.xqc_cong_ctl_init(cubic, NULL, params);
@@ -313,7 +318,7 @@ xqc_test_cubic_epoch_cwnd(xqc_cubic_t *cubic, xqc_usec_t elapsed)
 
 /* Within 347 s of K, W_cubic(t) keeps the window growing. */
 void
-xqc_test_cubic_epoch_growth()
+xqc_test_cubic_epoch_growth(void)
 {
     xqc_cubic_t cubic;
     uint64_t    cwnd = xqc_test_cubic_epoch_cwnd(&cubic, 300000000);
@@ -326,7 +331,7 @@ xqc_test_cubic_epoch_growth()
  * origin point: the window keeps growing at every elapsed time.
  */
 void
-xqc_test_cubic_epoch_past_347s()
+xqc_test_cubic_epoch_past_347s(void)
 {
     xqc_cubic_t cubic;
     xqc_usec_t  k, elapsed;

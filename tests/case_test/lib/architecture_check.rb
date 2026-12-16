@@ -7,7 +7,7 @@ require "open3"
 require "rbconfig"
 require "yaml"
 
-root = ARGV.shift || abort("usage: architecture_check.rb <repo-root> [--ownership|--runner-syntax|--parallel-selftest|--run-dir-selftest|--case-filter-run-dir-selftest|--case-filter-missing-selftest|--case-filter-id-selftest|--event-dedupe-selftest|--coverage-mismatch-selftest|--build-gate-selftest|--parallel-budget-selftest|--parallel-failure-selftest|--case-timeout-selftest|--server-stop-selftest|--server-owner-selftest|--server-stop-exit-selftest|--server-setup-exit-selftest|--port-cleanup-selftest|--shard-kill-selftest|--shard-orphan-selftest|--timeout-missing-selftest|--background-fd-selftest|--watchdog-selftest|--wait-for-log-selftest|--binary-log-selftest|--all]")
+root = ARGV.shift || abort("usage: architecture_check.rb <repo-root> [--ownership|--runner-syntax|--parallel-selftest|--run-dir-selftest|--case-filter-run-dir-selftest|--case-filter-missing-selftest|--case-filter-id-selftest|--event-dedupe-selftest|--coverage-mismatch-selftest|--build-gate-selftest|--parallel-budget-selftest|--parallel-failure-selftest|--case-timeout-selftest|--server-stop-selftest|--server-owner-selftest|--server-stop-exit-selftest|--server-setup-exit-selftest|--server-clean-stop-selftest|--port-cleanup-selftest|--shard-kill-selftest|--shard-orphan-selftest|--timeout-missing-selftest|--background-fd-selftest|--watchdog-selftest|--wait-for-log-selftest|--binary-log-selftest|--all]")
 modes = ARGV.empty? ? ["--all"] : ARGV
 
 def run!(env, *cmd)
@@ -1219,6 +1219,54 @@ def server_setup_exit_check(root, name, setup, port_base)
   raise "#{name}: server that ignored SIGTERM still runs\n#{output}" if server_running
 end
 
+# A server that exits by itself on SIGTERM did not time out, also when the
+# deadline of its stop expires before the stop cancels it, as when the
+# runner does not run in between: the stop waits for the deadline to exit
+# before it sends its SIGTERM.
+def server_clean_stop_selftest(root)
+  output, status, server_running, = server_group_selftest(
+    root, "server_clean_stop",
+    <<~'SH',
+      selftest_clean_stop()
+      {
+          server_command[2]='trap "exit 0" TERM; exec 3> "$1"; echo ready > "$0"
+              while :; do sleep 1 3>&- & wait "$!"; done'
+          case_test_start_server "${server_command[@]}"
+          read -r _ < "${server_command[3]}"
+          kill()
+          {
+              # deadline_pid: the deadline of case_test_stop_server, which
+              # calls this function. Once it exited, ps shows it as a zombie,
+              # or not at all once bash has reaped it.
+              local state
+              local waited=0
+              if [[ $# -eq 1 && "$1" == "${deadline_pid:-}" ]]; then
+                  state="$(ps -o stat= -p "$1")"
+                  while [[ -n "${state}" && "${state}" != *Z* && "${waited}" -lt 100 ]]; do
+                      sleep 0.1
+                      waited=$((waited + 1))
+                      state="$(ps -o stat= -p "$1")"
+                  done
+              fi
+              builtin kill "$@"
+          }
+          case_test_stop_server
+          unset -f kill
+      }
+      case_test_case "selftest.clean_stop" --id native --run selftest_clean_stop
+    SH
+    { "CASE_TEST_PORT_BASE" => "19985" }
+  )
+
+  raise "a clean stop was reported as a stop timeout\n#{output}" if output.include?("server-stop-timeout")
+  unless status.success? && output.include?("[case-test:selftest.server_clean_stop] selftest.clean_stop >>>>>>>> pass:1")
+    raise "the case whose server stopped cleanly did not pass\n#{output}"
+  end
+  raise "the server that exited on SIGTERM still runs\n#{output}" if server_running
+
+  puts "server_clean_stop_selftest=pass"
+end
+
 # A process that binds a free UDP port, which no other process can hold
 # then, reports it, and reports each SIGTERM, which it survives, and each
 # SIGWINCH on stdout.
@@ -1847,6 +1895,10 @@ end
 
 if modes.include?("--all") || modes.include?("--server-setup-exit-selftest")
   server_setup_exit_selftest(root)
+end
+
+if modes.include?("--all") || modes.include?("--server-clean-stop-selftest")
+  server_clean_stop_selftest(root)
 end
 
 if modes.include?("--all") || modes.include?("--port-cleanup-selftest")

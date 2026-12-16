@@ -90,6 +90,7 @@ case_test_stop_server()
     local timeout_s="${CASE_TEST_SERVER_STOP_TIMEOUT:-10}"
     local deadline_pid=""
     local deadline_status=0
+    local server_status=0
     local report
 
     if [[ -z "${pid}" ]]; then
@@ -116,14 +117,17 @@ case_test_stop_server()
         deadline_pid="$!"
     fi
 
-    wait "${pid}" 2> /dev/null || true
+    wait "${pid}" 2> /dev/null || server_status="$?"
 
     if [[ -z "${deadline_pid}" ]]; then
         return 0
     fi
     kill "${deadline_pid}" 2> /dev/null || true
     wait "${deadline_pid}" 2> /dev/null || deadline_status="$?"
-    if [[ "${deadline_status}" -ne 124 ]]; then
+    # The deadline can expire after the server has exited, when this shell
+    # does not run in between: only a server that the SIGKILL of the deadline
+    # ended (128 + 9) timed out.
+    if [[ "${deadline_status}" -ne 124 || "${server_status}" -ne 137 ]]; then
         return 0
     fi
 

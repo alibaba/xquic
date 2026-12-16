@@ -141,4 +141,21 @@ void xqc_test_send_ctl_persistent_congestion_clock_backwards(void);
 void xqc_test_ack_delay(void);
 void xqc_test_ack_delay_clock_backwards(void);
 
+/*
+ * RFC 9000 13.2.4: an ACK-only packet carries a PING, ahead of the ACK
+ * frame, once a smoothed RTT has passed without an ack-eliciting packet,
+ * nothing is in flight and the receive record holds several ranges; it
+ * carries the ACK frame alone otherwise.
+ */
+void xqc_test_ack_only_packet_ping(void);
+void xqc_test_ack_only_packet_no_ping(void);
+
+/*
+ * The same with multipath: an ACK_MP packet that the scheduler can send on
+ * another path than its own gets no PING; one that stays on its path gets
+ * one PING per smoothed RTT.
+ */
+void xqc_test_ack_mp_rerouted_no_ping(void);
+void xqc_test_ack_mp_own_path_one_ping(void);
+
 #endif

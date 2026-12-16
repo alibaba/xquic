@@ -13,14 +13,15 @@
 
 #include "xqc_alloc_wrap.h"
 #include "xqc_common_test.h"
-
+#include "xqc_test_prng.h"
 
 ssize_t
-xqc_test_h3_ext_frame_parse(const char *p, size_t sz, xqc_h3_frame_pctx_t *state)
+xqc_test_h3_ext_frame_parse(xqc_test_prng_t *prng, const char *p, size_t sz,
+                            xqc_h3_frame_pctx_t *state)
 {
     ssize_t offset = 0;
     while (offset < sz) {
-        ssize_t len = rand() % sz + 1;
+        ssize_t len = xqc_test_prng_next(prng) % sz + 1;
         ssize_t ret = xqc_h3_frm_parse(p + offset, len, state, NULL);
         if (ret < 0) {
             return ret;
@@ -48,6 +49,7 @@ xqc_test_h3_ext_frame()
     xqc_h3_frame_pctx_t pctx;
     memset(&pctx, 0, sizeof(xqc_h3_frame_pctx_t));
     ssize_t processed;
+    xqc_test_prng_t prng = {1};
 
     /* write */
     /* write bidi_stream_type frame */
@@ -71,14 +73,18 @@ xqc_test_h3_ext_frame()
 
     /* parse */
     /* parse bidi_stream_type frame */
-    processed = xqc_test_h3_ext_frame_parse(buf->data + buf->consumed_len, buf->data_len - buf->consumed_len, &pctx);
+    processed
+        = xqc_test_h3_ext_frame_parse(&prng, buf->data + buf->consumed_len,
+                                      buf->data_len - buf->consumed_len, &pctx);
     CU_ASSERT(processed > 0);
     CU_ASSERT(pctx.state == XQC_H3_FRM_STATE_END);
     CU_ASSERT(pctx.frame.frame_payload.stream_type.stream_type.vi == XQC_H3_BIDI_STREAM_TYPE_REQUEST);
     buf->consumed_len += processed;
     xqc_h3_frm_reset_pctx(&pctx);
     /* parse bidi_stream_type frame */
-    processed = xqc_test_h3_ext_frame_parse(buf->data + buf->consumed_len, buf->data_len - buf->consumed_len, &pctx);
+    processed
+        = xqc_test_h3_ext_frame_parse(&prng, buf->data + buf->consumed_len,
+                                      buf->data_len - buf->consumed_len, &pctx);
     CU_ASSERT(processed > 0);
     CU_ASSERT(pctx.state == XQC_H3_FRM_STATE_END);
     CU_ASSERT(pctx.frame.frame_payload.stream_type.stream_type.vi == XQC_H3_BIDI_STREAM_TYPE_BYTESTREAM);

@@ -43,6 +43,9 @@ fi
 
 case_transport_packet_duplicate_packet()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "duplicate packet ...\c"
@@ -60,6 +63,9 @@ fi
 
 case_transport_packet_packet_with_wrong_cid()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "packet with wrong cid ...\c"
@@ -346,172 +352,120 @@ fi
 # ${SERVER_BIN} should be killed after this case, since some of the test case requires ${SERVER_BIN} without param `-E`
 }
 
+# Reuse the six existing endpoint scenarios. Require completed application
+# data and the draft frame on the expected direction(s), including when
+# a zero local limit only allows sending. Detect accidental legacy fallback.
+ack_timestamp_exchange()
+{
+    local server_case=$1 client_case=$2 direction=$3
+    local mode=${4:-single} size=102400 type=3178307
+    local server=(${SERVER_BIN}) client_args=()
+    if [[ $mode == multipath ]]; then
+        server+=(-M)
+        client_args=(-M -i lo -i lo)
+        size=1024000
+        type=3178309
+    elif [[ $mode == legacy ]]; then
+        server=("$XQC_LEGACY_ACK_SERVER" ${CASE_TEST_PORT_ARG} -o slog)
+        client_args=(-M -i lo)
+    fi
+
+    case_test_stop_server
+    clear_log
+    case_test_start_server "${server[@]}" -l d -e -x "$server_case" > /dev/null
+    sleep 1
+    ${CLIENT_BIN} -s "$size" -l d -t 1 -E -x "$client_case" \
+        "${client_args[@]}" > stdlog || return 1
+    grep -q '>>>>>>>> pass:1' stdlog || return 1
+
+    if [[ $mode == legacy ]]; then
+        local legacy_report='xqc_parse_timestamps_in_ack_ext[|]report_num:[1-9]'
+        grep -q 'transport_parameter:enable_multipath=0' stdlog \
+            && grep -Eq "$legacy_report" clog && grep -Eq "$legacy_report" slog \
+            && ! grep -Eq 'ack_ts_sent|ack_ts_received' clog slog
+        return
+    fi
+
+    if grep -Eq 'xqc_parse_timestamps_in_ack_ext|xqc_write_packet_receive_timestamps_into_buf' clog slog; then
+        return 1
+    fi
+
+    if [[ $mode == multipath ]]; then
+        grep -Fq 'path validated|path_id:1|' clog || return 1
+        grep -Eq "ack_ts_received[|]type:$type[|]path:1[|]report_num:[1-9]" \
+            clog slog || return 1
+    fi
+
+    local report="ack_ts_received[|]type:$type[|].*report_num:[1-9]"
+    case "$direction" in
+        both)
+            grep -Eq "$report" clog && grep -Eq "$report" slog
+            ;;
+        client_only)
+            grep -Eq "$report" slog && ! grep -q 'ack_ts_received' clog
+            ;;
+        disabled)
+            ! grep -Eq 'ack_ts_sent|ack_ts_received' clog slog
+            ;;
+    esac
+}
+
 case_transport_packet_ack_timestamp_frame_case_1()
 {
-case_test_stop_server
-case_test_start_server ${SERVER_BIN} -l d -e -x 1 --qlog_importance c > /dev/null
-sleep 1
-
-case_test_stop_server
-clear_log
-echo -e "ack_timestamp_frame: server enable, 0 < max_ts_per_ack < 64 and client enable, 0 < max_ts_per_ack < 64 ...\c"
-case_test_start_server ${SERVER_BIN} -l d -e -x 450 > /dev/null
-sleep 1
-${CLIENT_BIN} -s 102400 -l d -t 1 -E -x 450 > stdlog
-cli_res1=`grep -a "xqc_write_packet_receive_timestamps_into_buf|ts_info_len" clog | wc -l`
-cli_res2=`grep -a "xqc_parse_timestamps_in_ack_ext|report_num:" clog | wc -l`
-
-svr_res1=`grep -a "xqc_write_packet_receive_timestamps_into_buf|ts_info_len" slog | wc -l`
-svr_res2=`grep -a "xqc_parse_timestamps_in_ack_ext|report_num:" slog | wc -l`
-
-if [ "$cli_res1" -gt 0 ] && [ "$cli_res2" -gt 0 ] && [ "$svr_res1" -gt 0 ] && [ "$svr_res2" -gt 0 ]; then
-    echo ">>>>>>>> pass:1"
-    case_print_result "ack_timestamp_frame_case_1" "pass"
-else
-    echo ">>>>>>>> pass:0"
-    case_print_result "ack_timestamp_frame_case_1" "fail"
-fi
-
-
+    # Set XQC_LEGACY_ACK_SERVER to the absolute path of a pre-04 test_server.
+    if ack_timestamp_exchange 450 450 both \
+        && { [[ -z ${XQC_LEGACY_ACK_SERVER:-} ]] \
+             || ack_timestamp_exchange 450 450 both legacy; }; then
+        case_print_result "ack_timestamp_frame_case_1" "pass"
+    else
+        case_print_result "ack_timestamp_frame_case_1" "fail"
+    fi
 }
 
 case_transport_packet_ack_timestamp_frame_case_2()
 {
-
-
-case_test_stop_server
-clear_log
-echo -e "ack_timestamp_frame: server enable, 0 < max_ts_per_ack < 64 and client disable, 0 < max_ts_per_ack < 64 ...\c"
-case_test_start_server ${SERVER_BIN} -l d -e -x 450 > /dev/null
-sleep 1
-${CLIENT_BIN} -s 102400 -l d -t 1 -E -x 451 > stdlog
-cli_res1=`grep -a "xqc_write_packet_receive_timestamps_into_buf|ts_info_len" clog | wc -l`
-cli_res2=`grep -a "xqc_parse_timestamps_in_ack_ext|report_num:" clog | wc -l`
-
-svr_res1=`grep -a "xqc_write_packet_receive_timestamps_into_buf|ts_info_len" slog | wc -l`
-svr_res2=`grep -a "xqc_parse_timestamps_in_ack_ext|report_num:" slog | wc -l`
-
-echo -e "$cli_res1 $cli_res2 $svr_res1 $svr_res2"
-
-if [ "$cli_res1" -eq 0 ] && [ "$cli_res2" -eq 0 ] && [ "$svr_res1" -eq 0 ] && [ "$svr_res2" -eq 0 ]; then
-    echo ">>>>>>>> pass:1"
-    case_print_result "ack_timestamp_frame_case_2" "pass"
-else
-    echo ">>>>>>>> pass:0"
-    case_print_result "ack_timestamp_frame_case_2" "fail"
-fi
-
-
+    if ack_timestamp_exchange 450 451 disabled; then
+        case_print_result "ack_timestamp_frame_case_2" "pass"
+    else
+        case_print_result "ack_timestamp_frame_case_2" "fail"
+    fi
 }
 
 case_transport_packet_ack_timestamp_frame_case_3()
 {
-
-
-case_test_stop_server
-clear_log
-echo -e "ack_timestamp_frame: server enable, 0 < max_ts_per_ack < 64 and client enable, max_ts_per_ack >= 64 clamped to 63 ...\c"
-case_test_start_server ${SERVER_BIN} -l d -e -x 450 > /dev/null
-sleep 1
-${CLIENT_BIN} -s 102400 -l d -t 1 -E -x 452 > stdlog
-cli_res1=`grep -a "xqc_write_packet_receive_timestamps_into_buf|ts_info_len" clog | wc -l`
-cli_res2=`grep -a "xqc_parse_timestamps_in_ack_ext|report_num:" clog | wc -l`
-
-svr_res1=`grep -a "xqc_write_packet_receive_timestamps_into_buf|ts_info_len" slog | wc -l`
-svr_res2=`grep -a "xqc_parse_timestamps_in_ack_ext|report_num:" slog | wc -l`
-
-if [ "$cli_res1" -gt 0 ] && [ "$cli_res2" -gt 0 ] && [ "$svr_res1" -gt 0 ] && [ "$svr_res2" -gt 0 ]; then
-    echo ">>>>>>>> pass:1"
-    case_print_result "ack_timestamp_frame_case_3" "pass"
-else
-    echo ">>>>>>>> pass:0"
-    case_print_result "ack_timestamp_frame_case_3" "fail"
-fi
-
-
+    if ack_timestamp_exchange 450 452 both; then
+        case_print_result "ack_timestamp_frame_case_3" "pass"
+    else
+        case_print_result "ack_timestamp_frame_case_3" "fail"
+    fi
 }
 
 case_transport_packet_ack_timestamp_frame_case_4()
 {
-
-
-case_test_stop_server
-clear_log
-echo -e "ack_timestamp_frame: server enable, 0 < max_ts_per_ack < 64 and client enable, max_ts_per_ack = 0 ...\c"
-case_test_start_server ${SERVER_BIN} -l d -e -x 450 > /dev/null
-sleep 1
-${CLIENT_BIN} -s 102400 -l d -t 1 -E -x 453 > stdlog
-cli_res1=`grep -a "xqc_write_packet_receive_timestamps_into_buf|ts_info_len" clog | wc -l`
-cli_res2=`grep -a "xqc_parse_timestamps_in_ack_ext|report_num:" clog | wc -l`
-
-svr_res1=`grep -a "xqc_write_packet_receive_timestamps_into_buf|ts_info_len" slog | wc -l`
-svr_res2=`grep -a "xqc_parse_timestamps_in_ack_ext|report_num:" slog | wc -l`
-
-if [ "$cli_res1" -gt 0 ] && [ "$cli_res2" -eq 0 ] && [ "$svr_res1" -eq 0 ] && [ "$svr_res2" -gt 0 ]; then
-    echo ">>>>>>>> pass:1"
-    case_print_result "ack_timestamp_frame_case_4" "pass"
-else
-    echo ">>>>>>>> pass:0"
-    case_print_result "ack_timestamp_frame_case_4" "fail"
-fi
-
-
+    if ack_timestamp_exchange 450 453 client_only; then
+        case_print_result "ack_timestamp_frame_case_4" "pass"
+    else
+        case_print_result "ack_timestamp_frame_case_4" "fail"
+    fi
 }
 
 case_transport_packet_ack_timestamp_frame_case_5()
 {
-
-
-case_test_stop_server
-clear_log
-echo -e "ack_timestamp_frame: server disable, 0 < max_ts_per_ack < 64 and client enable, 0 < max_ts_per_ack < 64  ...\c"
-case_test_start_server ${SERVER_BIN} -l d -e -x 451 > /dev/null
-sleep 1
-${CLIENT_BIN} -s 102400 -l d -t 1 -E -x 450 > stdlog
-cli_res1=`grep -a "xqc_write_packet_receive_timestamps_into_buf|ts_info_len" clog | wc -l`
-cli_res2=`grep -a "xqc_parse_timestamps_in_ack_ext|report_num:" clog | wc -l`
-
-svr_res1=`grep -a "xqc_write_packet_receive_timestamps_into_buf|ts_info_len" slog | wc -l`
-svr_res2=`grep -a "xqc_parse_timestamps_in_ack_ext|report_num:" slog | wc -l`
-
-if [ "$cli_res1" -eq 0 ] && [ "$cli_res2" -eq 0 ] && [ "$svr_res1" -eq 0 ] && [ "$svr_res2" -eq 0 ]; then
-    echo ">>>>>>>> pass:1"
-    case_print_result "ack_timestamp_frame_case_5" "pass"
-else
-    echo ">>>>>>>> pass:0"
-    case_print_result "ack_timestamp_frame_case_5" "fail"
-fi
-
-
+    if ack_timestamp_exchange 451 450 disabled; then
+        case_print_result "ack_timestamp_frame_case_5" "pass"
+    else
+        case_print_result "ack_timestamp_frame_case_5" "fail"
+    fi
 }
 
 case_transport_packet_ack_timestamp_frame_case_6()
 {
-
-
-case_test_stop_server
-clear_log
-echo -e "ack_timestamp_frame: server enable, max_ts_per_ack > 64 clamped to 63 and client enable, 0 < max_ts_per_ack < 64  ...\c"
-case_test_start_server ${SERVER_BIN} -l d -e -x 452 > /dev/null
-sleep 1
-${CLIENT_BIN} -s 102400 -l d -t 1 -E -x 450 > stdlog
-cli_res1=`grep -a "xqc_write_packet_receive_timestamps_into_buf|ts_info_len" clog | wc -l`
-cli_res2=`grep -a "xqc_parse_timestamps_in_ack_ext|report_num:" clog | wc -l`
-
-svr_res1=`grep -a "xqc_write_packet_receive_timestamps_into_buf|ts_info_len" slog | wc -l`
-svr_res2=`grep -a "xqc_parse_timestamps_in_ack_ext|report_num:" slog | wc -l`
-
-
-if [ "$cli_res1" -gt 0 ] && [ "$cli_res2" -gt 0 ] && [ "$svr_res1" -gt 0 ] && [ "$svr_res2" -gt 0 ]; then
-    echo ">>>>>>>> pass:1"
-    case_print_result "ack_timestamp_frame_case_6" "pass"
-else
-    echo ">>>>>>>> pass:0"
-    case_print_result "ack_timestamp_frame_case_6" "fail"
-fi
-
-## ACK_ECN (0x03) frame parsing tests (issue #632)
-
+    if ack_timestamp_exchange 452 450 both \
+        && ack_timestamp_exchange 452 450 both multipath; then
+        case_print_result "ack_timestamp_frame_case_6" "pass"
+    else
+        case_print_result "ack_timestamp_frame_case_6" "fail"
+    fi
 }
 
 case_transport_packet_ack_ecn_parse_both()

@@ -1873,41 +1873,128 @@ xqc_test_closing_blocked_past_timer(xqc_engine_t *engine, const xqc_cid_t *cid,
 }
 
 /*
- * The peer's CONNECTION_CLOSE (NO_ERROR, in an Initial packet) arrives now.
- * xqc_conn_continue_send() then has the engine process the connection, as
- * it does after a received packet.
+ * A client connected to a server in memory, on the virtual clock: the
+ * client connection writes its datagrams with write, or records them for
+ * the pair with NULL. stream is a stream of the client connection. Returns
+ * the pair, or NULL with the clock stopped.
  */
-static void
-xqc_test_closing_peer_close(xqc_engine_t *engine, xqc_connection_t *conn)
+static xqc_test_pair_t *
+xqc_test_draining_pair(xqc_socket_write_ex_pt write, xqc_stream_t **stream)
 {
-    unsigned char   frame[] = {0x1c, 0x00, 0x00, 0x00};
-    xqc_packet_in_t packet_in;
+    xqc_conn_settings_t settings;
+    xqc_test_pair_t    *pair;
+    xqc_connection_t   *conn;
 
-    memset(&packet_in, 0, sizeof(packet_in));
-    packet_in.pi_pkt.pkt_type = XQC_PTYPE_INIT;
-    packet_in.pi_pkt.pkt_pns = XQC_PNS_INIT;
-    packet_in.pos = frame;
-    packet_in.last = frame + sizeof(frame);
-    CU_ASSERT(xqc_process_frames(conn, &packet_in) == XQC_OK);
-    CU_ASSERT(conn->conn_state == XQC_CONN_STATE_DRAINING);
-    CU_ASSERT(xqc_conn_continue_send(engine, &conn->scid_set.user_scid)
-              == XQC_OK);
+    xqc_test_clock_start();
+    memset(&settings, 0, sizeof(settings));
+    settings.proto_version = XQC_VERSION_V1;
+    pair = xqc_test_pair_connect(&settings);
+    CU_ASSERT_PTR_NOT_NULL(pair);
+    if (pair == NULL) {
+        xqc_test_clock_stop();
+        return NULL;
+    }
+
+    conn = pair->client.conn;
+    *stream = xqc_stream_create(pair->client.engine, &conn->scid_set.user_scid,
+                                NULL, NULL);
+    CU_ASSERT_PTR_NOT_NULL(*stream);
+    if (write != NULL) {
+        conn->transport_cbs.write_socket_ex = write;
+    }
+    pair->client.out_cnt = 0;
+    return pair;
 }
 
 /*
- * A stateless reset with the token of the connection ID that the
- * connection sends to arrives now (RFC 9000 Section 10.3.1), then the
- * engine processes the connection.
+ * The server closes the connection: its CONNECTION_CLOSE reaches the
+ * client now, through the client engine's receive path, which moves the
+ * client connection to draining.
  */
 static void
-xqc_test_closing_stateless_reset(xqc_engine_t *engine, xqc_connection_t *conn)
+xqc_test_draining_peer_close(xqc_test_pair_t *pair)
 {
-    CU_ASSERT(xqc_conn_handle_stateless_reset(
-                  conn, conn->dcid_set.current_dcid.sr_token)
+    CU_ASSERT(xqc_conn_close(pair->server.engine,
+                             &pair->server.conn->scid_set.user_scid)
               == XQC_OK);
+    /* the event timer that the close sets goes off */
+    xqc_engine_main_logic(pair->server.engine);
+    CU_ASSERT(pair->server.out_cnt > 0);
+    xqc_test_pair_deliver(&pair->server, &pair->client);
+    CU_ASSERT(pair->client.conn->conn_state == XQC_CONN_STATE_DRAINING);
+}
+
+/*
+ * A stateless reset with the token of the server's connection ID reaches
+ * the client now, through the client engine's receive path (RFC 9000
+ * Section 10.3): a short header packet with a connection ID that the
+ * client does not know, which moves the client connection to draining.
+ */
+static void
+xqc_test_draining_stateless_reset(xqc_test_pair_t *pair)
+{
+    xqc_connection_t    *conn = pair->client.conn;
+    xqc_cid_set_inner_t *set;
+    xqc_cid_inner_t     *cid;
+    unsigned char        datagram[64];
+
+    set = xqc_get_path_cid_set(&conn->dcid_set, XQC_INITIAL_PATH_ID);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(set);
+    CU_ASSERT_FATAL(!xqc_list_empty(&set->cid_list));
+    cid = xqc_list_entry(set->cid_list.next, xqc_cid_inner_t, list);
+
+    memset(datagram, 0, sizeof(datagram));
+    datagram[0] = 0x40;
+    memcpy(datagram + sizeof(datagram) - XQC_STATELESS_RESET_TOKENLEN,
+           cid->cid.sr_token, XQC_STATELESS_RESET_TOKENLEN);
+    xqc_engine_packet_process(
+        pair->client.engine, datagram, sizeof(datagram),
+        (struct sockaddr *)&pair->client.addr, sizeof(pair->client.addr),
+        (struct sockaddr *)&pair->server.addr, sizeof(pair->server.addr),
+        xqc_test_clock_now(), &pair->client);
+    xqc_engine_finish_recv(pair->client.engine);
     CU_ASSERT(conn->conn_state == XQC_CONN_STATE_DRAINING);
-    CU_ASSERT(xqc_conn_continue_send(engine, &conn->scid_set.user_scid)
-              == XQC_OK);
+}
+
+/*
+ * The calls that send on a connection leave a draining one where the
+ * engine keeps it, in its wakeup queue until its draining timer expires:
+ * it sends nothing more (RFC 9000 Section 10.2.2), and none of them may
+ * queue it again.
+ */
+static void
+xqc_test_draining_send_calls(xqc_test_pair_t *pair, xqc_stream_t *stream)
+{
+    xqc_engine_t     *engine = pair->client.engine;
+    xqc_connection_t *conn = pair->client.conn;
+    const xqc_cid_t  *cid = &conn->scid_set.user_scid;
+    xqc_usec_t        due = conn->next_tick_time;
+    xqc_conn_flag_t queues = XQC_CONN_FLAG_TICKING | XQC_CONN_FLAG_WAIT_WAKEUP;
+
+    CU_ASSERT((conn->conn_flag & queues) == XQC_CONN_FLAG_WAIT_WAKEUP);
+    CU_ASSERT(xqc_conn_continue_send(engine, cid) == XQC_OK);
+    CU_ASSERT(xqc_conn_send_ping(engine, cid, NULL) == -XQC_CLOSING);
+    CU_ASSERT(xqc_stream_reset(stream, 0) == -XQC_CLOSING);
+    CU_ASSERT((conn->conn_flag & queues) == XQC_CONN_FLAG_WAIT_WAKEUP);
+    CU_ASSERT(conn->next_tick_time == due);
+    CU_ASSERT(pair->client.out_cnt == 0);
+}
+
+/*
+ * The client connection, draining from now, sends nothing and ends three
+ * PTOs later: the engine destroys it when its draining timer expires.
+ */
+static void
+xqc_test_draining_ends(xqc_test_pair_t *pair)
+{
+    xqc_connection_t *conn = pair->client.conn;
+    xqc_cid_t         cid;
+
+    xqc_cid_copy(&cid, &conn->scid_set.user_scid);
+    xqc_test_closing_ends_at(pair->client.engine, &cid,
+                             xqc_test_clock_now()
+                                 + 3 * xqc_conn_get_max_pto(conn));
+    CU_ASSERT(pair->client.out_cnt == 0);
 }
 
 /*
@@ -1939,30 +2026,34 @@ xqc_test_closing_undecryptable(xqc_engine_t *engine, const xqc_cid_t *cid)
  * RFC 9000 Section 10.2.2: the draining state lasts three times the PTO. A
  * connection whose closing timer expired before the socket took its
  * CONNECTION_CLOSE has no timer left but its idle timer: the peer's
- * CONNECTION_CLOSE that moves it to draining starts the timer again, and
- * the connection ends three PTOs later.
+ * CONNECTION_CLOSE that the engine receives moves it to draining and starts
+ * the timer again, the calls that send on it do not queue it again, and the
+ * timer ends it three PTOs later.
  */
 void
 xqc_test_conn_close_blocked_then_peer_close(void)
 {
-    xqc_connection_t *conn;
-    xqc_engine_t     *engine;
-    xqc_cid_t         cid;
-    xqc_usec_t        pto;
+    xqc_test_pair_t *pair;
+    xqc_stream_t    *stream;
+    xqc_usec_t       pto;
 
-    engine = xqc_test_closing_conn(xqc_test_closing_write_blocked, &cid, &pto);
-    if (engine == NULL) {
+    pair = xqc_test_draining_pair(xqc_test_closing_write_blocked, &stream);
+    if (pair == NULL) {
         return;
     }
 
-    conn = xqc_test_closing_blocked_past_timer(engine, &cid, pto);
-    if (conn != NULL) {
+    pto = xqc_conn_get_max_pto(pair->client.conn);
+    if (xqc_test_closing_blocked_past_timer(
+            pair->client.engine, &pair->client.conn->scid_set.user_scid, pto)
+        != NULL)
+    {
         xqc_test_clock_advance(pto);
-        xqc_test_closing_peer_close(engine, conn);
-        xqc_test_closing_ends_at(engine, &cid, xqc_test_clock_now() + 3 * pto);
+        xqc_test_draining_peer_close(pair);
+        xqc_test_draining_send_calls(pair, stream);
+        xqc_test_draining_ends(pair);
     }
 
-    xqc_engine_destroy(engine);
+    xqc_test_pair_destroy(pair);
     xqc_test_clock_stop();
 }
 
@@ -1970,24 +2061,27 @@ xqc_test_conn_close_blocked_then_peer_close(void)
 void
 xqc_test_conn_close_blocked_then_reset(void)
 {
-    xqc_connection_t *conn;
-    xqc_engine_t     *engine;
-    xqc_cid_t         cid;
-    xqc_usec_t        pto;
+    xqc_test_pair_t *pair;
+    xqc_stream_t    *stream;
+    xqc_usec_t       pto;
 
-    engine = xqc_test_closing_conn(xqc_test_closing_write_blocked, &cid, &pto);
-    if (engine == NULL) {
+    pair = xqc_test_draining_pair(xqc_test_closing_write_blocked, &stream);
+    if (pair == NULL) {
         return;
     }
 
-    conn = xqc_test_closing_blocked_past_timer(engine, &cid, pto);
-    if (conn != NULL) {
+    pto = xqc_conn_get_max_pto(pair->client.conn);
+    if (xqc_test_closing_blocked_past_timer(
+            pair->client.engine, &pair->client.conn->scid_set.user_scid, pto)
+        != NULL)
+    {
         xqc_test_clock_advance(pto);
-        xqc_test_closing_stateless_reset(engine, conn);
-        xqc_test_closing_ends_at(engine, &cid, xqc_test_clock_now() + 3 * pto);
+        xqc_test_draining_stateless_reset(pair);
+        xqc_test_draining_send_calls(pair, stream);
+        xqc_test_draining_ends(pair);
     }
 
-    xqc_engine_destroy(engine);
+    xqc_test_pair_destroy(pair);
     xqc_test_clock_stop();
 }
 
@@ -2039,25 +2133,21 @@ xqc_test_conn_close_blocked_idle_timeout(void)
 void
 xqc_test_conn_peer_close_draining(void)
 {
-    xqc_connection_t *conn;
-    xqc_engine_t     *engine;
-    xqc_cid_t         cid;
-    xqc_usec_t        pto;
+    xqc_test_pair_t *pair;
+    xqc_stream_t    *stream;
 
-    engine = xqc_test_closing_conn(xqc_test_closing_write, &cid, &pto);
-    if (engine == NULL) {
+    pair = xqc_test_draining_pair(NULL, &stream);
+    if (pair == NULL) {
         return;
     }
 
-    xqc_test_clock_advance(pto);
-    conn = xqc_engine_conns_hash_find(engine, &cid, 's');
-    CU_ASSERT_PTR_NOT_NULL(conn);
-    if (conn != NULL) {
-        xqc_test_closing_peer_close(engine, conn);
-        xqc_test_closing_ends_at(engine, &cid, xqc_test_clock_now() + 3 * pto);
-    }
+    xqc_test_draining_peer_close(pair);
+    CU_ASSERT(pair->client.out_cnt == 1);
+    pair->client.out_cnt = 0;
+    xqc_test_draining_send_calls(pair, stream);
+    xqc_test_draining_ends(pair);
 
-    xqc_engine_destroy(engine);
+    xqc_test_pair_destroy(pair);
     xqc_test_clock_stop();
 }
 
@@ -2068,26 +2158,19 @@ xqc_test_conn_peer_close_draining(void)
 void
 xqc_test_conn_stateless_reset_draining(void)
 {
-    xqc_connection_t *conn;
-    xqc_engine_t     *engine;
-    xqc_cid_t         cid;
-    xqc_usec_t        pto;
+    xqc_test_pair_t *pair;
+    xqc_stream_t    *stream;
 
-    engine = xqc_test_closing_conn(xqc_test_closing_write, &cid, &pto);
-    if (engine == NULL) {
+    pair = xqc_test_draining_pair(NULL, &stream);
+    if (pair == NULL) {
         return;
     }
 
-    xqc_test_clock_advance(pto);
-    conn = xqc_engine_conns_hash_find(engine, &cid, 's');
-    CU_ASSERT_PTR_NOT_NULL(conn);
-    if (conn != NULL) {
-        xqc_test_closing_stateless_reset(engine, conn);
-        xqc_test_closing_ends_at(engine, &cid, xqc_test_clock_now() + 3 * pto);
-        CU_ASSERT(xqc_test_closing_datagrams == 0);
-    }
+    xqc_test_draining_stateless_reset(pair);
+    xqc_test_draining_send_calls(pair, stream);
+    xqc_test_draining_ends(pair);
 
-    xqc_engine_destroy(engine);
+    xqc_test_pair_destroy(pair);
     xqc_test_clock_stop();
 }
 

@@ -851,6 +851,57 @@ fi
 
 }
 
+# Cases 1306 and 1307: the client creates path 1, whose datagrams are lost,
+# and closes the connection 3.5 s (1306) or 7.5 s (1307) later. With the
+# max_ack_delay of 1 s of the server, the validation deadline of path 1
+# comes 5.25 s after its creation, and the closing period lasts about 3 s.
+# 1306: the deadline falls in the closing period, in which the client sends
+# only CONNECTION_CLOSE (RFC 9000 Section 10.2.1): it must not abandon
+# path 1. 1307: the deadline passes on the open connection, which abandons
+# path 1 (RFC 9000 Section 8.2.4) before the close.
+case_transport_multipath_close_and_path_deadline()
+{
+case_test_stop_server
+case_test_start_server ${SERVER_BIN} -l d -e -M -x $1 > /dev/null
+rm -rf tp_localhost test_session xqc_token
+clear_log
+case_test_sudo ${CLIENT_BIN} -s 1024 -l d -t 20 -M -i lo -i lo -x $1 > stdlog
+created=`grep -a "create a new path" stdlog`
+close_line=`grep -a -n "|state to closing|" clog | head -1 | cut -d: -f1`
+abandon_line=`grep -a -n "|closing path:1|" clog | head -1 | cut -d: -f1`
+errlog=`grep_err_log`
+}
+
+case_transport_multipath_close_before_path_deadline()
+{
+echo -e "no path abandoned while closing ...\c"
+case_transport_multipath_close_and_path_deadline 1306
+if [ -z "$errlog" ] && [ -n "$created" ] && [ -n "$close_line" ] \
+    && [ -z "$abandon_line" ]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "close_before_path_deadline" "pass"
+else
+    echo ">>>>>>>> pass:0 (created:${created:+y} closed:${close_line:+y}" \
+        "abandoned:${abandon_line:+y} errlog:${errlog:+y})"
+    case_print_result "close_before_path_deadline" "fail"
+fi
+}
+
+case_transport_multipath_close_after_path_deadline()
+{
+echo -e "path abandoned before the close ...\c"
+case_transport_multipath_close_and_path_deadline 1307
+if [ -z "$errlog" ] && [ -n "$created" ] && [ -n "$close_line" ] \
+    && [ -n "$abandon_line" ] && [ "$abandon_line" -lt "$close_line" ]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "close_after_path_deadline" "pass"
+else
+    echo ">>>>>>>> pass:0 (created:${created:+y} closed:${close_line:+y}" \
+        "abandoned:${abandon_line:+y} errlog:${errlog:+y})"
+    case_print_result "close_after_path_deadline" "fail"
+fi
+}
+
 case_test_case "MPNS_enable_multipath_negotiate" --id native --mode self-reporting --run case_transport_multipath_MPNS_enable_multipath_negotiate
 case_test_case "MPNS_unnegotiated_frozen_rejected" --id 1302 --mode self-reporting --run case_transport_multipath_MPNS_unnegotiated_frozen_rejected
 case_test_case "MPNS_send_1M_data_on_multiple_paths" --id native --mode self-reporting --run case_transport_multipath_MPNS_send_1M_data_on_multiple_paths
@@ -880,6 +931,8 @@ case_test_case "MP_h3_ext_datagram_PMTUD_0RTT" --id native --mode self-reporting
 case_test_case "freeze_path0" --id native --mode self-reporting --run case_transport_multipath_freeze_path0
 case_test_case "freeze_path1" --id native --mode self-reporting --run case_transport_multipath_freeze_path1
 case_test_case "probing_standby_path" --id native --mode self-reporting --run case_transport_multipath_probing_standby_path
+case_test_case "close_before_path_deadline" --id 1306 --mode self-reporting --run case_transport_multipath_close_before_path_deadline --timeout 60
+case_test_case "close_after_path_deadline" --id 1307 --mode self-reporting --run case_transport_multipath_close_after_path_deadline --timeout 60
 
 if case_test_is_discovery; then
     case_test_run

@@ -9,7 +9,6 @@
 #include "xqc_common_test.h"
 #include "xqc_test_clock.h"
 #include "xqc_alloc_wrap.h"
-#include "xqc_test_clock.h"
 
 #include "src/common/xqc_malloc.h"
 #include "src/transport/xqc_send_ctl.h"
@@ -2145,5 +2144,249 @@ xqc_test_ack_only_packet_no_ping(void)
 
         xqc_engine_destroy(conn->engine);
     }
+    xqc_test_clock_stop();
+}
+
+/* the smoothed RTTs of the two paths of the ACK_MP tests */
+#define XQC_TEST_ACK_MP_SRTT_SLOW 100000
+#define XQC_TEST_ACK_MP_SRTT_FAST 10000
+
+/*
+ * A record of two ranges for path 1 of the ACK_MP tests: received packets
+ * that its own ACK_MP frames report
+ */
+static void
+xqc_test_ack_mp_own_ranges(xqc_recv_record_t *record)
+{
+    xqc_recv_record_add(record, 1);
+    xqc_recv_record_add(record, 2);
+    xqc_recv_record_add(record, 5);
+}
+
+/* whether a record holds exactly the ranges of xqc_test_ack_mp_own_ranges */
+static xqc_bool_t
+xqc_test_ack_mp_own_ranges_kept(xqc_recv_record_t *record)
+{
+    xqc_recv_record_t expected;
+    xqc_list_head_t  *pos, *want;
+    xqc_bool_t        same = XQC_TRUE;
+
+    xqc_memzero(&expected, sizeof(expected));
+    xqc_init_list_head(&expected.list_head);
+    xqc_test_ack_mp_own_ranges(&expected);
+    if (record->node_count != expected.node_count) {
+        same = XQC_FALSE;
+    }
+
+    want = expected.list_head.next;
+    xqc_list_for_each(pos, &record->list_head)
+    {
+        xqc_pktno_range_node_t *got
+            = xqc_list_entry(pos, xqc_pktno_range_node_t, list);
+        xqc_pktno_range_node_t *exp
+            = xqc_list_entry(want, xqc_pktno_range_node_t, list);
+
+        if (!same || want == &expected.list_head
+            || got->pktno_range.low != exp->pktno_range.low
+            || got->pktno_range.high != exp->pktno_range.high)
+        {
+            same = XQC_FALSE;
+            break;
+        }
+        want = want->next;
+    }
+
+    xqc_recv_record_destroy(&expected);
+    return same;
+}
+
+/*
+ * The two-path pair of xqc_test_send_ctl_two_path_pair(), on the virtual
+ * clock, once the client has sent the PATH_CHALLENGE that the creation of
+ * path 1 queued: nothing is queued to send.
+ */
+static xqc_test_pair_t *
+xqc_test_ack_mp_pair(void)
+{
+    xqc_test_pair_t  *pair;
+    xqc_connection_t *conn;
+
+    xqc_test_clock_start();
+    pair = xqc_test_send_ctl_two_path_pair();
+    conn = pair->client.conn;
+    xqc_conn_schedule_packets_to_paths(conn);
+    xqc_conn_send_packets(conn);
+    pair->client.out_cnt = 0;
+    CU_ASSERT_FATAL(
+        xqc_list_empty(&conn->conn_send_queue->sndq_send_packets_high_pri));
+    return pair;
+}
+
+/*
+ * The peer sends packet pn on path, which the client must acknowledge:
+ * write the ACK_MP frames, then schedule and send as the engine does.
+ * Return whether the new ACK_MP packet carried a PING, and the path that
+ * its datagram took in *sent_on.
+ */
+static xqc_bool_t
+xqc_test_ack_mp_round(xqc_test_pair_t *pair, xqc_path_ctx_t *path,
+                      xqc_packet_number_t pn, uint64_t *sent_on)
+{
+    xqc_connection_t *conn = pair->client.conn;
+    xqc_send_queue_t *sq = conn->conn_send_queue;
+    xqc_pn_ctl_t     *pn_ctl = xqc_get_pn_ctl(conn, path);
+    xqc_packet_out_t *po;
+    xqc_bool_t        ping;
+
+    CU_ASSERT_FATAL(xqc_list_empty(&sq->sndq_send_packets_high_pri));
+    xqc_recv_record_add(&pn_ctl->ctl_recv_record[XQC_PNS_APP_DATA], pn);
+    path->path_flag |= XQC_PATH_FLAG_SHOULD_ACK_INIT << XQC_PNS_APP_DATA;
+    conn->ack_flag |= 1 << (XQC_PNS_APP_DATA + path->path_id * XQC_PNS_N);
+    CU_ASSERT_FATAL(xqc_write_ack_or_mp_ack_or_ext_ack_to_packets(conn)
+                    == XQC_OK);
+    CU_ASSERT_FATAL(!xqc_list_empty(&sq->sndq_send_packets_high_pri));
+    po = xqc_list_entry(sq->sndq_send_packets_high_pri.prev, xqc_packet_out_t,
+                        po_list);
+    CU_ASSERT_FATAL(po->po_frame_types & XQC_FRAME_BIT_ACK_MP);
+    ping = (po->po_frame_types & XQC_FRAME_BIT_PING) != 0;
+
+    pair->client.out_cnt = 0;
+    xqc_conn_schedule_packets_to_paths(conn);
+    xqc_conn_send_packets(conn);
+    CU_ASSERT_FATAL(pair->client.out_cnt == 1);
+    *sent_on = pair->client.out[0].path_id;
+    return ping;
+}
+
+/*
+ * RFC 9000 13.2.4 with multipath: the scheduler may send the ACK_MP packets
+ * of path 0 on path 1, with mp_ack_on_any_path or once path 0 is frozen.
+ * The rate of the PINGs of path 0 and its bytes in flight say nothing of
+ * path 1: those packets get no PING. Two of them within a smoothed RTT of
+ * path 0, which meets every other condition of a PING, take path 1, whose
+ * window is full, as ACK-only packets: path 1 keeps its bytes in flight and
+ * the ranges that its own ACK_MP frames report.
+ */
+void
+xqc_test_ack_mp_rerouted_no_ping(void)
+{
+    static const struct {
+        uint8_t    any_path;
+        xqc_bool_t frozen;
+    } cases[] = {
+        {1, XQC_FALSE},
+        {0, XQC_TRUE},
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        xqc_test_pair_t    *pair;
+        xqc_connection_t   *conn;
+        xqc_path_ctx_t     *a, *b;
+        xqc_send_ctl_t     *a_ctl, *b_ctl;
+        xqc_pn_ctl_t       *a_pn, *b_pn;
+        uint64_t            cwnd, sent_on, b_flight;
+        xqc_packet_number_t largest;
+
+        pair = xqc_test_ack_mp_pair();
+        conn = pair->client.conn;
+        a = conn->conn_initial_path;
+        b = xqc_conn_find_path_by_path_id(conn, 1);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(b);
+        a_ctl = a->path_send_ctl;
+        b_ctl = b->path_send_ctl;
+        a_pn = xqc_get_pn_ctl(conn, a);
+        b_pn = xqc_get_pn_ctl(conn, b);
+        conn->conn_settings.mp_ack_on_any_path = cases[i].any_path;
+        if (cases[i].frozen) {
+            CU_ASSERT_FATAL(xqc_set_application_path_status(
+                                a, XQC_APP_PATH_STATUS_FROZEN, XQC_FALSE)
+                            == XQC_OK);
+        }
+
+        /* path 0 meets the other conditions of a PING */
+        CU_ASSERT_FATAL(a_ctl->ctl_bytes_in_flight == 0);
+        a_ctl->ctl_srtt = XQC_TEST_ACK_MP_SRTT_SLOW;
+        a_ctl->ctl_time_of_last_sent_ack_eliciting_packet[XQC_PNS_APP_DATA]
+            = xqc_test_clock_now() - 2 * XQC_TEST_ACK_MP_SRTT_SLOW;
+        largest = a_pn->ctl_recv_record[XQC_PNS_APP_DATA].node_count
+                      ? xqc_recv_record_largest(
+                            &a_pn->ctl_recv_record[XQC_PNS_APP_DATA])
+                      : 0;
+
+        /* path 1: the scheduler's choice, a full window, its own ranges */
+        b_ctl->ctl_srtt = XQC_TEST_ACK_MP_SRTT_FAST;
+        cwnd = b_ctl->ctl_cong_callback->xqc_cong_ctl_get_cwnd(b_ctl->ctl_cong);
+        b_flight = b_ctl->ctl_bytes_in_flight;
+        b_ctl->ctl_bytes_in_flight = cwnd;
+        xqc_test_ack_mp_own_ranges(&b_pn->ctl_recv_record[XQC_PNS_APP_DATA]);
+
+        CU_ASSERT(!xqc_test_ack_mp_round(pair, a, largest + 2, &sent_on));
+        CU_ASSERT(sent_on == b->path_id);
+        xqc_test_clock_advance(XQC_TEST_ACK_MP_SRTT_SLOW / 10);
+        CU_ASSERT(!xqc_test_ack_mp_round(pair, a, largest + 4, &sent_on));
+        CU_ASSERT(sent_on == b->path_id);
+
+        CU_ASSERT(b_ctl->ctl_bytes_in_flight == cwnd);
+        CU_ASSERT(xqc_test_ack_mp_own_ranges_kept(
+            &b_pn->ctl_recv_record[XQC_PNS_APP_DATA]));
+
+        b_ctl->ctl_bytes_in_flight = b_flight;
+        xqc_test_pair_destroy(pair);
+        xqc_test_clock_stop();
+    }
+}
+
+/*
+ * The ACK_MP packets of a path that the scheduler keeps on it: the first
+ * one, after a smoothed RTT without an ack-eliciting packet and with
+ * nothing in flight, carries a PING and leaves on the path; the next one
+ * within the smoothed RTT carries none. The other path keeps its ranges.
+ */
+void
+xqc_test_ack_mp_own_path_one_ping(void)
+{
+    xqc_test_pair_t    *pair;
+    xqc_connection_t   *conn;
+    xqc_path_ctx_t     *a, *b;
+    xqc_send_ctl_t     *a_ctl;
+    xqc_pn_ctl_t       *a_pn, *b_pn;
+    uint64_t            sent_on, b_flight;
+    xqc_packet_number_t largest;
+
+    pair = xqc_test_ack_mp_pair();
+    conn = pair->client.conn;
+    a = conn->conn_initial_path;
+    b = xqc_conn_find_path_by_path_id(conn, 1);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(b);
+    a_ctl = a->path_send_ctl;
+    a_pn = xqc_get_pn_ctl(conn, a);
+    b_pn = xqc_get_pn_ctl(conn, b);
+    CU_ASSERT_FATAL(conn->conn_settings.mp_ack_on_any_path == 0);
+
+    CU_ASSERT_FATAL(a_ctl->ctl_bytes_in_flight == 0);
+    a_ctl->ctl_srtt = XQC_TEST_ACK_MP_SRTT_SLOW;
+    a_ctl->ctl_time_of_last_sent_ack_eliciting_packet[XQC_PNS_APP_DATA]
+        = xqc_test_clock_now() - 2 * XQC_TEST_ACK_MP_SRTT_SLOW;
+    largest = a_pn->ctl_recv_record[XQC_PNS_APP_DATA].node_count
+                  ? xqc_recv_record_largest(
+                        &a_pn->ctl_recv_record[XQC_PNS_APP_DATA])
+                  : 0;
+    b->path_send_ctl->ctl_srtt = XQC_TEST_ACK_MP_SRTT_FAST;
+    b_flight = b->path_send_ctl->ctl_bytes_in_flight;
+    xqc_test_ack_mp_own_ranges(&b_pn->ctl_recv_record[XQC_PNS_APP_DATA]);
+
+    CU_ASSERT(xqc_test_ack_mp_round(pair, a, largest + 2, &sent_on));
+    CU_ASSERT(sent_on == a->path_id);
+    CU_ASSERT(a_ctl->ctl_bytes_in_flight > 0);
+    xqc_test_clock_advance(XQC_TEST_ACK_MP_SRTT_SLOW / 10);
+    CU_ASSERT(!xqc_test_ack_mp_round(pair, a, largest + 4, &sent_on));
+    CU_ASSERT(sent_on == a->path_id);
+
+    CU_ASSERT(b->path_send_ctl->ctl_bytes_in_flight == b_flight);
+    CU_ASSERT(xqc_test_ack_mp_own_ranges_kept(
+        &b_pn->ctl_recv_record[XQC_PNS_APP_DATA]));
+
+    xqc_test_pair_destroy(pair);
     xqc_test_clock_stop();
 }

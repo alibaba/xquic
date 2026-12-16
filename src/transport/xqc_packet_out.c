@@ -652,15 +652,33 @@ xqc_write_ack_or_mp_ack_or_ext_ack_to_one_packet(xqc_connection_t *conn, xqc_pac
  * the RFC suggests once per round trip: the peer's acknowledgment of it lets
  * xqc_send_ctl_on_ack_received() remove the ranges that the packet's ACK
  * frame reported.
+ *
+ * Only a packet that leaves on this path gets the PING: its sending updates
+ * the time and the bytes in flight checked here, and the peer acknowledges
+ * it in the packet number space whose ranges its ACK frame reports. The
+ * scheduler can send an ACK_MP packet on another path, with
+ * mp_ack_on_any_path, or once its own path is frozen or no longer active:
+ * there the PING would count against the congestion window of a path that
+ * did not decide it, and the acknowledgment of the packet would remove the
+ * ranges of that other path.
  */
 static xqc_bool_t
-xqc_ack_packet_needs_ping(xqc_path_ctx_t *path, xqc_pn_ctl_t *pn_ctl,
-                          xqc_pkt_num_space_t pns, xqc_usec_t now)
+xqc_ack_packet_needs_ping(xqc_connection_t *conn, xqc_path_ctx_t *path,
+                          xqc_pn_ctl_t *pn_ctl, xqc_pkt_num_space_t pns,
+                          xqc_bool_t is_mp_ack, xqc_usec_t now)
 {
     xqc_send_ctl_t *send_ctl = path->path_send_ctl;
 
     if (pns != XQC_PNS_APP_DATA || pn_ctl->ctl_recv_record[pns].node_count < 2
         || send_ctl->ctl_bytes_in_flight > 0)
+    {
+        return XQC_FALSE;
+    }
+
+    if (is_mp_ack
+        && (conn->conn_settings.mp_ack_on_any_path
+            || path->path_state != XQC_PATH_STATE_ACTIVE
+            || path->app_path_status == XQC_APP_PATH_STATUS_FROZEN))
     {
         return XQC_FALSE;
     }
@@ -783,7 +801,7 @@ write_new:
              * The PING goes before the ACK frame: a copy of the packet for
              * a PTO probe removes the ACK frame and what follows it.
              */
-            if (xqc_ack_packet_needs_ping(path, pn_ctl, pns,
+            if (xqc_ack_packet_needs_ping(conn, path, pn_ctl, pns, is_mp_ack,
                                           xqc_monotonic_timestamp()))
             {
                 ret = xqc_gen_ping_frame(packet_out);

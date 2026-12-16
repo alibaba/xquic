@@ -150,4 +150,12 @@ void xqc_test_ack_delay_clock_backwards(void);
 void xqc_test_ack_only_packet_ping(void);
 void xqc_test_ack_only_packet_no_ping(void);
 
+/*
+ * The same with multipath: an ACK_MP packet that the scheduler can send on
+ * another path than its own gets no PING; one that stays on its path gets
+ * one PING per smoothed RTT.
+ */
+void xqc_test_ack_mp_rerouted_no_ping(void);
+void xqc_test_ack_mp_own_path_one_ping(void);
+
 #endif

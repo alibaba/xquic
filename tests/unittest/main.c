@@ -1675,6 +1675,10 @@ main(int argc, char *argv[])
                         xqc_test_ack_only_packet_ping)
         || !CU_add_test(pSuite, "xqc_test_ack_only_packet_no_ping",
                         xqc_test_ack_only_packet_no_ping)
+        || !CU_add_test(pSuite, "xqc_test_ack_mp_rerouted_no_ping",
+                        xqc_test_ack_mp_rerouted_no_ping)
+        || !CU_add_test(pSuite, "xqc_test_ack_mp_own_path_one_ping",
+                        xqc_test_ack_mp_own_path_one_ping)
         /* RFC 9000 §6.2 Version Negotiation abort suite */
         || !CU_add_test(pSuite, "xqc_test_vn_abort_on_unsupported_version",
                         xqc_test_vn_abort_on_unsupported_version)

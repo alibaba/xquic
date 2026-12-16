@@ -95,6 +95,19 @@ typedef enum {
     XQC_REBINDING_MTU_VALIDATING,
 } xqc_rebinding_state_t;
 
+/*
+ * The validation of the path MTU (RFC 9000 Sections 8.2.1 and 8.2.3), which
+ * a PATH_RESPONSE to a PATH_CHALLENGE expanded to 1200 bytes does with that
+ * of the peer address. One to an unexpanded PATH_CHALLENGE validates the
+ * peer address only: an expanded PATH_CHALLENGE then validates the path MTU.
+ */
+typedef enum {
+    XQC_PATH_MTU_UNVALIDATED = 0,
+    /* the expanded PATH_CHALLENGE, path_challenge_data, is out */
+    XQC_PATH_MTU_VALIDATING,
+    XQC_PATH_MTU_VALIDATED,
+} xqc_path_mtu_state_t;
+
 typedef struct {
     /* Path lifetime statistics are preserved when a candidate is cleared. */
     uint32_t              count;
@@ -202,7 +215,8 @@ struct xqc_path_ctx_s {
      * datagram smaller than 1200 bytes, so its validation leaves the path
      * MTU to validate
      */
-    xqc_bool_t path_challenge_unpadded;
+    xqc_bool_t           path_challenge_unpadded;
+    xqc_path_mtu_state_t path_mtu_state;
 
     /* 
      * Record pkt receive timestamp info. Null if local 
@@ -312,10 +326,12 @@ xqc_msec_t xqc_path_get_idle_timeout(xqc_path_ctx_t *path);
 
 xqc_usec_t xqc_path_get_validation_timeout(xqc_path_ctx_t *path);
 
-xqc_bool_t xqc_path_challenge_data_match(const xqc_path_ctx_t *path,
-                                         const unsigned char  *data);
+xqc_bool_t xqc_path_on_response(xqc_path_ctx_t      *path,
+                                const unsigned char *data);
 
 void xqc_path_validate(xqc_path_ctx_t *path);
+
+void xqc_path_mtu_validation_timeout(xqc_path_ctx_t *path);
 
 xqc_int_t xqc_conn_is_current_mp_version_supported(xqc_multipath_version_t mp_version);
 

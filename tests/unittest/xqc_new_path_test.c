@@ -590,7 +590,8 @@ xqc_test_np_drop_challenge_and_ack(xqc_test_np_t *t, xqc_bool_t from_server,
 void
 xqc_test_new_path_challenge_resent_unexpanded(void)
 {
-    xqc_test_np_t *t = xqc_test_np_open(xqc_test_np_drop_challenge_and_ack);
+    xqc_test_np_t  *t = xqc_test_np_open(xqc_test_np_drop_challenge_and_ack);
+    xqc_path_ctx_t *path;
 
     if (t == NULL) {
         return;
@@ -611,6 +612,65 @@ xqc_test_new_path_challenge_resent_unexpanded(void)
     CU_ASSERT(t->short_budget_len < XQC_QUIC_MIN_MSS);
     CU_ASSERT_EQUAL(t->short_budget_client_state, XQC_PATH_STATE_ACTIVE);
     xqc_test_np_check_validated(t);
+
+    /*
+     * Section 8.2.3: the PATH_RESPONSE to the expanded PATH_CHALLENGE that
+     * followed validated the path MTU
+     */
+    path = xqc_test_np_path(t->server_conn);
+    CU_ASSERT(path != NULL && path->path_mtu_state == XQC_PATH_MTU_VALIDATED);
+
+    xqc_test_np_close(t);
+}
+
+/*
+ * The losses of xqc_test_np_drop_challenge_and_ack(), and those of the
+ * server's datagrams of 1200 bytes or more on path 1 once it validated the
+ * path: from the server, the path MTU is under 1200 bytes
+ */
+static xqc_bool_t
+xqc_test_np_drop_challenge_ack_and_mtu(xqc_test_np_t *t, xqc_bool_t from_server,
+                                       size_t len)
+{
+    if (from_server && t->server_validated && len >= XQC_QUIC_MIN_MSS) {
+        return XQC_TRUE;
+    }
+
+    return xqc_test_np_drop_challenge_and_ack(t, from_server, len);
+}
+
+/*
+ * RFC 9000 Sections 8.2.3, 8.2.4 and 14: no PATH_RESPONSE comes back to the
+ * expanded PATH_CHALLENGE that follows the validation of path 1 by an
+ * unexpanded one, as on a path whose MTU is under 1200 bytes. The server
+ * does not validate the path MTU, and once the time of a path validation
+ * has run out, it abandons the path, which the client closes too.
+ */
+void
+xqc_test_new_path_mtu_probe_lost(void)
+{
+    xqc_test_np_t *t = xqc_test_np_open(xqc_test_np_drop_challenge_ack_and_mtu);
+    xqc_path_ctx_t *client_path, *server_path;
+
+    if (t == NULL) {
+        return;
+    }
+
+    xqc_test_np_run(t, g_np_now + 5000000);
+
+    CU_ASSERT(t->short_budget > 0);
+    CU_ASSERT(t->server_validated);
+    CU_ASSERT(!t->amplified);
+    /* the first PATH_CHALLENGE, and the expanded ones after it */
+    CU_ASSERT(t->server_dropped >= 2);
+
+    server_path = xqc_test_np_path(t->server_conn);
+    client_path = xqc_test_np_path(t->client_conn);
+    CU_ASSERT(server_path != NULL
+              && server_path->path_mtu_state == XQC_PATH_MTU_UNVALIDATED
+              && server_path->path_state >= XQC_PATH_STATE_CLOSING);
+    CU_ASSERT(client_path != NULL
+              && client_path->path_state >= XQC_PATH_STATE_CLOSING);
 
     xqc_test_np_close(t);
 }

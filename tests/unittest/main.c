@@ -1575,6 +1575,8 @@ main(int argc, char *argv[])
                         xqc_test_new_path_validated_by_both_ends)
         || !CU_add_test(pSuite, "xqc_test_new_path_challenge_resent_unexpanded",
                         xqc_test_new_path_challenge_resent_unexpanded)
+        || !CU_add_test(pSuite, "xqc_test_new_path_mtu_probe_lost",
+                        xqc_test_new_path_mtu_probe_lost)
         || !CU_add_test(pSuite, "xqc_test_new_path_burst_within_limit",
                         xqc_test_new_path_burst_within_limit)
         || !CU_add_test(pSuite,

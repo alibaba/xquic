@@ -181,6 +181,12 @@ xqc_test_path_validation_create_path(xqc_connection_t *conn)
         return NULL;
     }
 
+    /* as xqc_path_create() does, for the paths that the tests close */
+    for (xqc_send_type_t type = 0; type < XQC_SEND_TYPE_N; type++) {
+        xqc_init_list_head(&path->path_schedule_buf[type]);
+    }
+    xqc_init_list_head(&path->path_reinj_tmp_buf);
+
     path->parent_conn = conn;
     path->path_id = 1;
     path->app_path_status = XQC_APP_PATH_STATUS_AVAILABLE;
@@ -432,9 +438,9 @@ xqc_test_new_path_anti_amplification_resend(void)
     xqc_engine_destroy(conn->engine);
 }
 
-/* the number of queued packets that carry a PATH_CHALLENGE */
+/* the number of queued packets that carry a frame of the type of bit */
 static int
-xqc_test_queued_path_challenges(xqc_connection_t *conn)
+xqc_test_queued_frames(xqc_connection_t *conn, xqc_frame_type_bit_t bit)
 {
     xqc_list_head_t  *pos;
     xqc_packet_out_t *po;
@@ -443,7 +449,7 @@ xqc_test_queued_path_challenges(xqc_connection_t *conn)
     xqc_list_for_each(pos, &conn->conn_send_queue->sndq_send_packets_high_pri)
     {
         po = xqc_list_entry(pos, xqc_packet_out_t, po_list);
-        if (po->po_frame_types & XQC_FRAME_BIT_PATH_CHALLENGE) {
+        if (po->po_frame_types & bit) {
             n++;
         }
     }
@@ -451,45 +457,11 @@ xqc_test_queued_path_challenges(xqc_connection_t *conn)
     return n;
 }
 
-/*
- * RFC 9000 Sections 8.2.1 and 8.2.3: a path validated by an unexpanded
- * PATH_CHALLENGE is challenged again with a new payload, now expanded.
- */
-void
-xqc_test_new_path_mtu_validation(void)
+/* the number of queued packets that carry a PATH_CHALLENGE */
+static int
+xqc_test_queued_path_challenges(xqc_connection_t *conn)
 {
-    xqc_connection_t *conn = test_engine_connect();
-    unsigned char     first[XQC_PATH_CHALLENGE_DATA_LEN];
-    xqc_path_ctx_t   *path;
-    int               queued;
-
-    CU_ASSERT_FATAL(conn != NULL);
-    conn->conn_type = XQC_CONN_TYPE_SERVER;
-    conn->enable_multipath = XQC_TRUE;
-
-    for (int unpadded = 0; unpadded <= 1; unpadded++) {
-        path = xqc_test_path_validation_create_path(conn);
-        CU_ASSERT_FATAL(path != NULL);
-        CU_ASSERT_EQUAL(xqc_path_init(path, conn), XQC_OK);
-        CU_ASSERT_EQUAL(path->path_state, XQC_PATH_STATE_VALIDATING);
-
-        path->path_challenge_unpadded = unpadded;
-        xqc_memcpy(first, path->path_challenge_data, sizeof(first));
-        queued = xqc_test_queued_path_challenges(conn);
-
-        xqc_path_validate(path);
-        CU_ASSERT_EQUAL(path->path_state, XQC_PATH_STATE_ACTIVE);
-        CU_ASSERT_FALSE(path->path_challenge_unpadded);
-        CU_ASSERT_EQUAL(xqc_test_queued_path_challenges(conn),
-                        queued + unpadded);
-        CU_ASSERT_EQUAL(memcmp(first, path->path_challenge_data, sizeof(first))
-                            != 0,
-                        unpadded);
-
-        xqc_test_path_validation_destroy_path(path);
-    }
-
-    xqc_engine_destroy(conn->engine);
+    return xqc_test_queued_frames(conn, XQC_FRAME_BIT_PATH_CHALLENGE);
 }
 
 /* count the PATH_RESPONSE frames ignored as echoing no PATH_CHALLENGE */
@@ -547,6 +519,128 @@ xqc_test_path_response_ignored(xqc_connection_t    *conn,
     conn->log->user_data = log_user_data;
 
     return ignored > 0;
+}
+
+/*
+ * Path 1 of the server conn, being validated: in the connection, its
+ * PATH_CHALLENGE queued, unexpanded if unpadded. Returns its payload in
+ * challenge.
+ */
+static xqc_path_ctx_t *
+xqc_test_new_path_validating(xqc_connection_t *conn, xqc_bool_t unpadded,
+                             unsigned char *challenge)
+{
+    xqc_path_ctx_t *path = xqc_test_path_validation_create_path(conn);
+
+    CU_ASSERT_PTR_NOT_NULL_FATAL(path);
+    xqc_list_add_tail(&path->path_list, &conn->conn_paths_list);
+    CU_ASSERT_EQUAL_FATAL(xqc_path_init(path, conn), XQC_OK);
+    CU_ASSERT_EQUAL(path->path_state, XQC_PATH_STATE_VALIDATING);
+    CU_ASSERT_EQUAL(path->path_mtu_state, XQC_PATH_MTU_UNVALIDATED);
+    path->path_challenge_unpadded = unpadded;
+    xqc_memcpy(challenge, path->path_challenge_data,
+               XQC_PATH_CHALLENGE_DATA_LEN);
+    return path;
+}
+
+/* take the path out of the connection, as closed, and free it */
+static void
+xqc_test_new_path_remove(xqc_path_ctx_t *path)
+{
+    xqc_set_path_state(path, XQC_PATH_STATE_CLOSED);
+    xqc_list_del_init(&path->path_list);
+    xqc_test_path_validation_destroy_path(path);
+}
+
+/*
+ * RFC 9000 Sections 8.2.1 and 8.2.3: a path validated by a PATH_RESPONSE to
+ * an expanded PATH_CHALLENGE has its path MTU validated too. One validated
+ * by an unexpanded PATH_CHALLENGE is challenged again with a new payload,
+ * now expanded, within the time of a path validation (Section 8.2.4): the
+ * PATH_RESPONSE to the unexpanded PATH_CHALLENGE, again, leaves the path MTU
+ * to validate, and the one to the expanded PATH_CHALLENGE validates it.
+ * Without the latter, the path MTU is not validated when the time runs out,
+ * and the server stops using the path, while it has another one (Section
+ * 14): it abandons it.
+ */
+void
+xqc_test_new_path_mtu_validation(void)
+{
+    xqc_connection_t *conn;
+    unsigned char     first[XQC_PATH_CHALLENGE_DATA_LEN];
+    unsigned char     second[XQC_PATH_CHALLENGE_DATA_LEN];
+    xqc_path_ctx_t   *path;
+    xqc_timer_t      *timer;
+    xqc_usec_t        expiry;
+    int               queued;
+
+    xqc_test_clock_start();
+    conn = test_engine_connect();
+    CU_ASSERT_FATAL(conn != NULL);
+    conn->conn_type = XQC_CONN_TYPE_SERVER;
+    conn->enable_multipath = XQC_TRUE;
+
+    for (int unpadded = 0; unpadded <= 1; unpadded++) {
+        path = xqc_test_new_path_validating(conn, unpadded, first);
+        timer = &path->path_send_ctl->path_timer_manager
+                     .timer[XQC_TIMER_PATH_MTU_VALIDATION];
+        queued = xqc_test_queued_path_challenges(conn);
+
+        CU_ASSERT_FALSE(xqc_test_path_response_ignored(conn, first));
+        CU_ASSERT_EQUAL(path->path_state, XQC_PATH_STATE_ACTIVE);
+        CU_ASSERT_FALSE(path->path_challenge_unpadded);
+        CU_ASSERT_EQUAL(xqc_test_queued_path_challenges(conn),
+                        queued + unpadded);
+        if (!unpadded) {
+            CU_ASSERT_EQUAL(path->path_mtu_state, XQC_PATH_MTU_VALIDATED);
+            CU_ASSERT_FALSE(timer->timer_is_set);
+            xqc_test_new_path_remove(path);
+            continue;
+        }
+
+        CU_ASSERT_EQUAL(path->path_mtu_state, XQC_PATH_MTU_VALIDATING);
+        CU_ASSERT(timer->timer_is_set);
+        CU_ASSERT_EQUAL(timer->expire_time,
+                        xqc_test_clock_now()
+                            + xqc_path_get_validation_timeout(path));
+        xqc_memcpy(second, path->path_challenge_data, sizeof(second));
+        CU_ASSERT(memcmp(first, second, sizeof(first)) != 0);
+
+        CU_ASSERT_FALSE(xqc_test_path_response_ignored(conn, first));
+        CU_ASSERT_EQUAL(path->path_mtu_state, XQC_PATH_MTU_VALIDATING);
+        CU_ASSERT_FALSE(xqc_test_path_response_ignored(conn, second));
+        CU_ASSERT_EQUAL(path->path_mtu_state, XQC_PATH_MTU_VALIDATED);
+        CU_ASSERT_FALSE(timer->timer_is_set);
+        CU_ASSERT_EQUAL(path->path_state, XQC_PATH_STATE_ACTIVE);
+        xqc_test_new_path_remove(path);
+    }
+
+    /* no PATH_RESPONSE to the expanded PATH_CHALLENGE in time */
+    path = xqc_test_new_path_validating(conn, XQC_TRUE, first);
+    timer = &path->path_send_ctl->path_timer_manager
+                 .timer[XQC_TIMER_PATH_MTU_VALIDATION];
+    CU_ASSERT_FALSE(xqc_test_path_response_ignored(conn, first));
+    CU_ASSERT_EQUAL(path->path_mtu_state, XQC_PATH_MTU_VALIDATING);
+    CU_ASSERT_EQUAL(conn->active_path_count, 2);
+    expiry = timer->expire_time;
+
+    xqc_test_clock_set(expiry - 1);
+    xqc_timer_expire(&path->path_send_ctl->path_timer_manager,
+                     xqc_test_clock_now());
+    CU_ASSERT_EQUAL(path->path_mtu_state, XQC_PATH_MTU_VALIDATING);
+    CU_ASSERT_EQUAL(path->path_state, XQC_PATH_STATE_ACTIVE);
+
+    xqc_test_clock_set(expiry);
+    xqc_timer_expire(&path->path_send_ctl->path_timer_manager,
+                     xqc_test_clock_now());
+    CU_ASSERT_EQUAL(path->path_mtu_state, XQC_PATH_MTU_UNVALIDATED);
+    CU_ASSERT_EQUAL(path->path_state, XQC_PATH_STATE_CLOSING);
+    CU_ASSERT_EQUAL(xqc_test_queued_frames(conn, XQC_FRAME_BIT_PATH_ABANDON),
+                    1);
+    xqc_test_new_path_remove(path);
+
+    xqc_engine_destroy(conn->engine);
+    xqc_test_clock_stop();
 }
 
 /*

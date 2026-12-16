@@ -35,6 +35,7 @@ typedef enum xqc_timer_type {
     XQC_TIMER_PACING,
     XQC_TIMER_NAT_REBINDING,
     XQC_TIMER_PATH_IDLE,
+    XQC_TIMER_PATH_MTU_VALIDATION,
     XQC_TIMER_PATH_DRAINING,
 
     /* connection level (conn->conn_timer_manager->timer[XQC_TIMER_N]) */

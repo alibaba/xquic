@@ -243,10 +243,10 @@ def declared_names(code)
     next [] if flags.match?(/[fFp]/)
 
     local = %w[local declare typeset].include?(command) && !flags.include?("g")
-    words.split.filter_map do |word|
+    words.split.map do |word|
       name = word[/\A(#{SHELL_NAME})(?:\[|\+?=|\z)/, 1]
       [name, local] if name
-    end
+    end.compact
   end
 end
 

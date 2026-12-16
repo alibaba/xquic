@@ -159,7 +159,7 @@ errlog=`grep_err_log`
 if [ -z "$errlog" ] && [ "$result" == ">>>>>>>> pass:1" ] && [ -n "$svr_qlog_res1" ] && [ -n "$svr_qlog_res2" ] \
     && [ -n "$svr_qlog_res3" ] && [ -z "$svr_qlog_res4" ] && [ -n "$cli_qlog_res1" ] && [ -n "$cli_qlog_res2" ] \
     && [ -n "$cli_qlog_res3" ] && [ -z "$cli_qlog_res4" ] \
-    && ! grep -aEq '\[(parameters_advertised|path_created|path_abandoned|path_status_updated)\]|\[packets_acked\].*\|pkt_num:|\|(mp_ready|event_path_id):' clog slog; then
+    && ! grep -aEq '\[(parameters_advertised|path_created|path_abandoned|path_status_updated|mp_frame)\]|\[packets_acked\].*\|pkt_num:|\|(mp_ready|event_path_id):' clog slog; then
     echo ">>>>>>>> pass:1"
     case_print_result "qlog_importance_extra" "pass"
 else
@@ -240,13 +240,17 @@ fi
 run_multipath_qlog()
 {
     local id=$1
+    local -a client_opts=()
     shift
+    if [[ "$id" == 1386 ]]; then
+        client_opts+=(-y)
+    fi
     case_test_stop_server
     clear_log
     rm -f tp_localhost test_session xqc_token
     case_test_start_server ${SERVER_BIN} -l d -e -x "$id" "$@" --qlog_importance e > /dev/null
     sleep 1
-    ${CLIENT_BIN} -s 32768 -l d -t 1 -E -M -i lo -i lo -x "$id" --qlog_importance e > stdlog || return 1
+    ${CLIENT_BIN} -s 32768 -l d -t 1 -E -M -i lo -i lo "${client_opts[@]}" -x "$id" --qlog_importance e > stdlog || return 1
     case_test_stop_server
     grep -q ">>>>>>>> pass:1" stdlog || return 1
     python3 -B "$ROOT_DIR/scripts/qlog_parser.py" --clog clog --slog slog \
@@ -273,6 +277,11 @@ for trace in traces:
     if not negotiated:
         assert all("path_id" not in e for e in events)
     assert any(e["name"] == "quic:packets_acked" for e in events) == negotiated
+    created = [e for e in events if e["name"] == "quic:frames_created"]
+    parsed = [e for e in events if e["name"] == "quic:frames_parsed"]
+    assert bool(created) == bool(parsed) == negotiated
+    assert all("path_id" not in e for e in created)
+    received = {}
     seen = set()
     for event in events:
         if event["name"] not in ("quic:packet_sent", "quic:packet_received"):
@@ -281,9 +290,37 @@ for trace in traces:
         if header["packet_type"] == "1RTT" and negotiated:
             assert isinstance(header["packet_number"], int)
             seen.add(event["path_id"])
+            if event["name"] == "quic:packet_received":
+                key = (event["path_id"], header["packet_number"])
+                received[key] = event["data"].get("frames", [])
         else:
             assert "path_id" not in event
     assert seen == ({0, 1} if negotiated else set()), seen
+    if not negotiated:
+        assert all("frames" not in e["data"] for e in events)
+        continue
+    for event in parsed:
+        key = (event["path_id"], event["data"]["packet_numbers"][0])
+        assert event["data"]["frames"][0] in received[key], event
+    frames = [f for packet in received.values() for f in packet]
+    acks = [f for f in frames if f["frame_type"] == "path_ack"]
+    assert acks and all(f["acked_ranges"] and "ect0" not in f for f in acks)
+    assert any(f["frame_type"] == "path_new_connection_id" and
+               f["connection_id_length"] * 2 == len(f["connection_id"])
+               for f in frames)
+    if role == "server":
+        assert any(f["frame_type"] == "path_status_backup" and f["path_id"] == 1
+                   for f in frames)
+
+    # The scheduler may choose either carrier. Compare the actual frame
+    # targets with the peer's sent packet on that carrier, including ACKs.
+    peer = next(t for t in traces if t["vantage_point"]["type"] != role)
+    sent = {(e["path_id"], e["data"]["header"]["packet_number"]): e["data"]["frames"]
+            for e in peer["events"] if e["name"] == "quic:packet_sent" and "frames" in e["data"]}
+    for key, packet in received.items():
+        # Early STREAM frames may have been built before negotiation.
+        if any(f["frame_type"] != "stream" for f in packet):
+            assert sent.get(key) == packet, (key, sent.get(key), packet)
 PY
 }
 

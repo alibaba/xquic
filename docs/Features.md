@@ -72,10 +72,10 @@ python ../scripts/qlog_parser.py --clog clog --slog slog --qlog_path demo_qlog.j
 
 ### Export multipath qlog
 
-The default export keeps the qlog 0.4 format. For the packet and path events
-in [draft-huitema-quic-qlog-multipath-00 §§3–7](https://datatracker.ietf.org/doc/html/draft-huitema-quic-qlog-multipath-00#section-3),
+The default export keeps the qlog 0.4 format. For the packet, path and frame events
+in [draft-huitema-quic-qlog-multipath-00 §§3–8](https://datatracker.ietf.org/doc/html/draft-huitema-quic-qlog-multipath-00#section-3),
 capture a fresh log with event logging enabled. Use Base for path changes
-and Extra for individual acknowledgments. From the build directory, run
+and Extra for individual acknowledgments and frames. From the build directory, run
 
 ```sh
 python3 ../scripts/qlog_parser.py --clog clog --slog slog \
@@ -96,8 +96,27 @@ packet (`pkt_num`). The multipath exporter uses only these first
 acknowledgments and reports the original sending path for 1-RTT packets.
 
 The export includes path creation, abandonment and preference changes,
-packet events and path-specific recovery updates. Frame details and
-retransmission markers are outside this export. For HTTP/3 and QPACK
+packet events and path-specific recovery updates. For HTTP/3 and QPACK
 events, use the default format.
+
+With Extra or Selected at Debug, inspect `quic:frames_created` and
+`quic:frames_parsed`. A newly built frame may have no carrier yet. After
+a successful send or receive, `data.frames` contains the recorded frames in
+wire order. For example, a packet on path 0 acknowledging path 1 has
+`path_id: 0` on the event and `path_id: 1` on the `path_ack` frame.
+`ack_delay` is in milliseconds and `acked_ranges` contains inclusive ranges.
+
+| Coverage | Frames and events |
+| --- | --- |
+| Paired endpoint logs | `path_ack` without ECN, `path_status_backup`, `path_new_connection_id` and STREAM metadata. |
+| Transport fixtures | `path_status_available`, `path_abandon`, `path_retire_connection_id`, `max_path_id` and loss recovery across paths. |
+| Converter fixtures only | `path_ack` with all three ECN counts, `paths_blocked` and `path_cids_blocked`. The draft-10 transport does not provide these fields. |
+
+`quic:marked_for_retransmit` identifies the original path and the recorded
+frames retained for repair. The new packet reports its actual sending path.
+Probes and redundant copies do not imply loss. Frame lists cover only the
+types above. Frames built before negotiation or missing from a filtered or
+incomplete log can be absent. Private FROZEN has no standard mapping.
+The exporter omits payload bytes and stateless reset tokens.
 
 

@@ -16,6 +16,7 @@ xqc_packet_in_init(xqc_packet_in_t *packet_in,
     xqc_usec_t recv_time)
 {
     packet_in->buf = packet_in_buf;
+    packet_in->pi_qlog_frame = 0;
     packet_in->buf_size = packet_in_size;
     packet_in->datagram_size = packet_in_size;
     packet_in->decode_payload = decode_payload;

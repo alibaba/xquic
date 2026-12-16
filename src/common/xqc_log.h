@@ -84,6 +84,7 @@ typedef enum {
     TRA_DATAGRAM_DROPPED,
     TRA_STREAM_STATE_UPDATED,
     TRA_FRAMES_PROCESSED,
+    TRA_MP_FRAME,
     TRA_STREAM_DATA_MOVED,
     TRA_DATAGRAM_DATA_MOVED,
     TRA_STATELESS_RESET,
@@ -140,6 +141,7 @@ typedef struct xqc_log_s {
     uint8_t  tp_sent;
     uint8_t  tp_received;
     uint8_t  mp_ready;
+    uint64_t mp_frame_id;
 } xqc_log_t;
 
 static inline xqc_log_t *
@@ -158,6 +160,7 @@ xqc_log_init(xqc_log_level_t log_level, xqc_flag_t log_event, qlog_event_importa
     log->tp_sent = 0;
     log->tp_received = 0;
     log->mp_ready = 0;
+    log->mp_frame_id = 0;
     log->log_event = log_event;
     log->log_timestamp = log_timestamp;
     log->log_level_name = log_level_name;
@@ -200,6 +203,7 @@ xqc_log_implement(xqc_log_t *log, xqc_log_type_t type, const char *func, const c
 
 typedef struct {
     uint64_t path_id;
+    uint64_t frame_id;
 } xqc_qlog_fields_t;
 
 void xqc_qlog_implement_with_fields(xqc_log_t *log, xqc_log_type_t type,

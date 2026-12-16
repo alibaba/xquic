@@ -43,6 +43,38 @@ void xqc_log_TRA_PARAMETERS_ADVERTISED_callback(xqc_log_t        *log,
                                                 xqc_connection_t *conn,
                                                 xqc_bool_t        local);
 
+/* Borrow decoded fields only for the duration of the callback. */
+typedef struct {
+    unsigned                         type;
+    uint64_t                         path_id;
+    uint64_t                         sequence;
+    uint64_t                         error_code;
+    uint64_t                         status;
+    uint64_t                         maximum;
+    uint64_t                         retire_prior_to;
+    const xqc_cid_t                 *cid;
+    xqc_usec_t                       delay;
+    uint64_t                         count;
+    const struct xqc_recv_record_s  *record;
+    const struct xqc_ack_info_s     *ack;
+    const struct xqc_stream_frame_s *received;
+    uint64_t                         stream_id;
+    const xqc_packet_out_t          *source;
+    xqc_bool_t                       retransmit;
+} xqc_mp_qlog_frame_t;
+
+void xqc_log_TRA_MP_FRAME_callback(xqc_log_t *log, const char *func,
+                                   xqc_packet_out_t *out, xqc_packet_in_t *in,
+                                   const xqc_mp_qlog_frame_t *frame);
+
+#define xqc_log_mp_frame(conn, out, in, ...)                                   \
+    do {                                                                       \
+        if ((conn)->enable_multipath && (conn)->log->mp_ready) {               \
+            xqc_log_event((conn)->log, TRA_MP_FRAME, out, in,                  \
+                          (&(xqc_mp_qlog_frame_t){__VA_ARGS__}));              \
+        }                                                                      \
+    } while (0)
+
 void xqc_log_CON_MTU_UPDATED_callback(xqc_log_t *log, const char *func,
     xqc_connection_t *conn, int32_t is_done);
 

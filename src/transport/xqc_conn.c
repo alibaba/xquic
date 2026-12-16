@@ -1966,6 +1966,13 @@ xqc_conn_should_close(xqc_connection_t *conn, xqc_path_ctx_t *path)
     return XQC_FALSE;
 }
 
+/*
+ * The packet size of the connection is the smallest one of its open paths
+ * (RFC 10069 Section 5.8). It goes up as PMTUD finds that they carry more,
+ * and down when one of them carries less (RFC 9000 Section 14.2): the lost
+ * packets that no longer fit are then resent in packets that do
+ * (xqc_send_queue_split_lost()).
+ */
 void 
 xqc_conn_try_to_update_mss(xqc_connection_t *conn)
 {
@@ -1988,7 +1995,9 @@ xqc_conn_try_to_update_mss(xqc_connection_t *conn)
         }
     }
 
-    if (min_pkt_out_size > conn->pkt_out_size) {
+    if (min_pkt_out_size != 0 && min_pkt_out_size != conn->pkt_out_size) {
+        xqc_log(conn->log, XQC_LOG_INFO, "|PMTUD|packet size|from:%uz|to:%uz|",
+                conn->pkt_out_size, min_pkt_out_size);
         conn->pkt_out_size = min_pkt_out_size;
         /* try to update PMTUD probing info */
         conn->max_pkt_out_size = max_pkt_out_size;
@@ -2297,6 +2306,7 @@ xqc_convert_pkt_0rtt_2_1rtt(xqc_connection_t *conn, xqc_packet_out_t *packet_out
     memmove(packet_out->po_buf + ret, ori_payload, ori_payload_len);
     packet_out->po_payload = packet_out->po_buf + ret;
     packet_out->po_used_size += ori_payload_len;
+    xqc_packet_out_move_frames(packet_out, ori_hdr_len, ret);
 
     if (packet_out->po_ack_offset > 0) {
         if (packet_out->po_ack_offset < hdr_offset_diff) {
@@ -3196,6 +3206,14 @@ xqc_path_send_one_or_two_ack_elicit_pkts(xqc_path_ctx_t *path,
         }
 
         if (!xqc_packet_out_can_pto_probe(packet_out, path->path_id)) {
+            continue;
+        }
+
+        /*
+         * built before the path MTU went down: a copy would be lost as well,
+         * and elicit no ACK. Without a packet that fits, PINGs probe.
+         */
+        if (xqc_packet_out_exceeds_mss(c, packet_out)) {
             continue;
         }
 
@@ -5946,6 +5964,8 @@ xqc_conn_reassemble_packet(xqc_connection_t *conn, xqc_packet_out_t *ori_po)
     for (int i = 0; i < XQC_MAX_STREAM_FRAME_IN_PO; i++) {
         new_po->po_stream_frames[i] = ori_po->po_stream_frames[i];
     }
+    xqc_packet_out_move_frames(new_po, ori_po->po_payload - ori_po->po_buf,
+                               new_po->po_payload - new_po->po_buf);
 
     /* set RESEND flag */
     new_po->po_flag |= XQC_POF_RESEND;
@@ -7067,16 +7087,31 @@ xqc_conn_get_queue_fin_timeout(xqc_connection_t *conn)
     return conn->conn_settings.fec_conn_queue_rpr_timeout;
 }
 
-void
-xqc_conn_decrease_unacked_stream_ref(xqc_connection_t *conn, xqc_packet_out_t *packet_out)
+/*
+ * The stream references that packet_out and its copies hold are given back
+ * once: when the first of them is acknowledged or dropped, or when their
+ * frames go into smaller packets (split, xqc_send_queue_split_lost()),
+ * which take references of their own and carry the FIN to acknowledge.
+ */
+static void
+xqc_conn_put_unacked_stream_ref(xqc_connection_t *conn,
+                                xqc_packet_out_t *packet_out, xqc_bool_t split)
 {
     int first_time_ack = 1;
+    xqc_packet_out_t *origin;
+
     if (packet_out->po_flag & XQC_POF_STREAM_UNACK) {
         first_time_ack = first_time_ack && (!packet_out->po_acked);
-        if (packet_out->po_origin) {
-            first_time_ack = first_time_ack && (!packet_out->po_origin->po_acked);
+        origin = packet_out->po_origin;
+        if (origin) {
+            first_time_ack = first_time_ack && (!origin->po_acked);
+
+        } else {
+            origin = packet_out;
         }
-        if (first_time_ack) {
+
+        /* the references went to smaller packets when the packet was split */
+        if (first_time_ack && !(origin->po_flag & XQC_POF_SPLIT)) {
             xqc_stream_t *stream;
             for (int i = 0; i < XQC_MAX_STREAM_FRAME_IN_PO; i++) {
                 if (packet_out->po_stream_frames[i].ps_is_used == 0) {
@@ -7091,7 +7126,9 @@ xqc_conn_decrease_unacked_stream_ref(xqc_connection_t *conn, xqc_packet_out_t *p
                         stream->stream_unacked_pkt--;
                     }
 
-                    if (packet_out->po_stream_frames[i].ps_has_fin && stream->stream_stats.first_fin_ack_time == 0) {
+                    if (!split && packet_out->po_stream_frames[i].ps_has_fin
+                        && stream->stream_stats.first_fin_ack_time == 0)
+                    {
                         stream->stream_stats.first_fin_ack_time = xqc_monotonic_timestamp();
                     }
 
@@ -7108,6 +7145,21 @@ xqc_conn_decrease_unacked_stream_ref(xqc_connection_t *conn, xqc_packet_out_t *p
         }
         packet_out->po_flag &= ~XQC_POF_STREAM_UNACK;
     }
+}
+
+void
+xqc_conn_decrease_unacked_stream_ref(xqc_connection_t *conn,
+                                     xqc_packet_out_t *packet_out)
+{
+    xqc_conn_put_unacked_stream_ref(conn, packet_out, XQC_FALSE);
+}
+
+/* the stream references of a packet whose frames went into smaller packets */
+void
+xqc_conn_release_unacked_stream_ref(xqc_connection_t *conn,
+                                    xqc_packet_out_t *packet_out)
+{
+    xqc_conn_put_unacked_stream_ref(conn, packet_out, XQC_TRUE);
 }
 
 void

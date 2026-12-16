@@ -63,7 +63,8 @@ printf_null(const char *format, ...)
 
 #define TEST_SERVER_ADDR "127.0.0.1"
 #define TEST_SERVER_PORT 8443
-
+/* the second loopback address, to which case 812 moves path 0 */
+#define TEST_CLIENT_NEW_IP "127.0.0.2"
 
 #define XQC_PACKET_TMP_BUF_LEN 1500
 #define MAX_BUF_SIZE (100*1024*1024)
@@ -191,6 +192,7 @@ static void xqc_client_key_update_conn_closed(void);
 
 typedef struct user_datagram_block_s {
     unsigned char *recv_data;
+    size_t         recv_cap;
     unsigned char *data;
     size_t         data_len;
     size_t         data_sent;
@@ -684,13 +686,27 @@ xqc_client_datagram_mss_updated_callback(xqc_connection_t *conn, size_t mss, voi
     printf("[dgram]|mss_callback|updated_mss:%zu|\n", mss);
 }
 
+/*
+ * With echo checking, keep a received datagram for the comparison with what
+ * was sent, if there is room: there is none when this side sends no
+ * datagram, as in cases 814 and 815, whose server sends some anyway.
+ */
+static void
+xqc_client_dgram_keep(user_dgram_blk_t *blk, const void *data, size_t len)
+{
+    if (g_echo_check && blk->recv_data != NULL
+        && blk->data_recv <= blk->recv_cap
+        && len <= blk->recv_cap - blk->data_recv)
+    {
+        memcpy(blk->recv_data + blk->data_recv, data, len);
+    }
+}
+
 static void
 xqc_client_datagram_read_callback(xqc_connection_t *conn, void *user_data, const void *data, size_t data_len, uint64_t dgram_ts)
 {
     user_conn_t *user_conn = (user_conn_t*)user_data;
-    if (g_echo_check) {
-        memcpy(user_conn->dgram_blk->recv_data + user_conn->dgram_blk->data_recv, data, data_len);
-    }
+    xqc_client_dgram_keep(user_conn->dgram_blk, data, data_len);
     user_conn->dgram_blk->data_recv += data_len;
     //printf("[dgram]|read_data|size:%zu|recv_time:%"PRIu64"|\n", data_len, dgram_ts);
     if (g_test_case == 206 && g_no_crypt) {
@@ -886,9 +902,7 @@ static void
 xqc_client_h3_ext_datagram_read_callback(xqc_h3_conn_t *conn, const void *data, size_t data_len, void *user_data, uint64_t ts)
 {
     user_conn_t *user_conn = (user_conn_t*)user_data;
-    if (g_echo_check) {
-        memcpy(user_conn->dgram_blk->recv_data + user_conn->dgram_blk->data_recv, data, data_len);
-    }
+    xqc_client_dgram_keep(user_conn->dgram_blk, data, data_len);
     user_conn->dgram_blk->data_recv += data_len;
     // printf("[h3-dgram]|read_data|size:%zu|recv_time:%"PRIu64"|\n", data_len, ts);
     if (g_test_case == 206 && g_no_crypt) {
@@ -1439,6 +1453,76 @@ xqc_client_get_path_fd_by_id(user_conn_t *user_conn, uint64_t path_id)
 }
 
 
+/*
+ * the cases that move path 0 to its rebinding socket mid-transfer: 812 and
+ * 814 to another IP address, the others to another port
+ */
+static int
+xqc_client_case_moves_path0(void)
+{
+    return g_test_case == 103 || g_test_case == 800 || g_test_case == 812
+           || g_test_case == 813 || g_test_case == 814 || g_test_case == 815;
+}
+
+static int
+xqc_client_case_moves_path0_ip(void)
+{
+    return g_test_case == 812 || g_test_case == 814;
+}
+
+/*
+ * cases 814-815: path 0 moves once the server has sent
+ * XQC_TEST_CASE_LARGE_PKTS datagrams above XQC_TEST_CASE_PATH_MTU, more than
+ * its PMTU probes: PMTUD has raised its packet size. The other paths close
+ * then, so that the rest of the transfer goes on path 0 only, and what the
+ * server sends to the old address of path 0 is lost, as when a NAT mapping
+ * goes away.
+ */
+#define XQC_TEST_CASE_LARGE_PKTS 10
+
+static int g_large_pkts_recvd;
+static int g_path0_moved;
+
+static int
+xqc_client_old_path0_gone(int fd)
+{
+    return (g_test_case == 814 || g_test_case == 815) && g_path0_moved
+           && fd == g_client_path[0].path_fd;
+}
+
+static void
+xqc_client_count_large_pkt(user_conn_t *user_conn, xqc_engine_t *engine,
+                           size_t size)
+{
+    if ((g_test_case != 814 && g_test_case != 815) || g_path0_moved
+        || size <= XQC_TEST_CASE_PATH_MTU
+        || ++g_large_pkts_recvd < XQC_TEST_CASE_LARGE_PKTS)
+    {
+        return;
+    }
+
+    g_path0_moved = 1;
+    for (int i = 1; i < g_multi_interface_cnt; i++) {
+        if (g_client_path[i].is_in_used) {
+            xqc_conn_close_path(engine, &user_conn->cid,
+                                g_client_path[i].path_id);
+        }
+    }
+    printf("[case-%d]|path 0 moves|large_pkts:%d|\n", g_test_case,
+           g_large_pkts_recvd);
+}
+
+/* path 0 sends from its rebinding socket now */
+static int
+xqc_client_path0_moved(int path_idx)
+{
+    if (g_test_case == 814 || g_test_case == 815) {
+        return g_path0_moved;
+    }
+
+    return g_client_path[path_idx].send_size > g_send_body_size / 10;
+}
+
 /* 多路必须保证传正确的path id，因为conn_fd写死了，跟initial path不一定匹配 */
 ssize_t
 xqc_client_write_socket_ex(uint64_t path_id,
@@ -1570,9 +1654,8 @@ xqc_client_write_socket_ex(uint64_t path_id,
     }
 
     if (hsk_completed) {
-        if ((g_test_case == 103 || g_test_case == 800)
-            && path_id == 0 && path_idx >= 0
-            && g_client_path[path_idx].send_size > g_send_body_size/10)
+        if (xqc_client_case_moves_path0() && path_id == 0 && path_idx >= 0
+            && xqc_client_path0_moved(path_idx))
         {
             fd = g_client_path[path_idx].rebinding_path_fd;
         }
@@ -1849,9 +1932,12 @@ xqc_client_bind_to_interface(int fd, const char *interface_name)
     return XQC_OK;
 }
 
-static int 
-xqc_client_create_socket(int type, 
-    const struct sockaddr *saddr, socklen_t saddr_len, char *interface_type)
+/* a socket connected to saddr, from local_addr unless it is NULL */
+static int
+xqc_client_create_bound_socket(int type, const struct sockaddr *saddr,
+                               socklen_t saddr_len, char *interface_type,
+                               const struct sockaddr *local_addr,
+                               socklen_t              local_addrlen)
 {
     int size;
     int fd = -1;
@@ -1900,6 +1986,11 @@ xqc_client_create_socket(int type,
         goto err;
     }
 
+    if (local_addr != NULL && bind(fd, local_addr, local_addrlen) < 0) {
+        printf("bind socket failed, errno: %d\n", get_sys_errno());
+        goto err;
+    }
+
     /* connect to peer addr */
 #if !defined(__APPLE__)
     if (connect(fd, (struct sockaddr *)saddr, saddr_len) < 0) {
@@ -1915,6 +2006,13 @@ err:
     return -1;
 }
 
+static int
+xqc_client_create_socket(int type, const struct sockaddr *saddr,
+                         socklen_t saddr_len, char *interface_type)
+{
+    return xqc_client_create_bound_socket(type, saddr, saddr_len,
+                                          interface_type, NULL, 0);
+}
 
 void 
 xqc_convert_addr_text_to_sockaddr(int type,
@@ -1975,11 +2073,21 @@ xqc_client_create_path_socket(xqc_user_path_t *path,
     }
 #ifndef XQC_SYS_WINDOWS
 
-    if (g_test_case == 103 || g_test_case == 104
-        || g_test_case == 800)
-    {
-        path->rebinding_path_fd = xqc_client_create_socket((g_ipv6 ? AF_INET6 : AF_INET), 
-                                        path->peer_addr, path->peer_addrlen, path_interface);
+    if (xqc_client_case_moves_path0() || g_test_case == 104) {
+        struct sockaddr_in     new_ip;
+        const struct sockaddr *local_addr = NULL;
+
+        if (xqc_client_case_moves_path0_ip()) {
+            /* IPv4 only: the IPv6 loopback has a single address */
+            memset(&new_ip, 0, sizeof(new_ip));
+            new_ip.sin_family = AF_INET;
+            inet_pton(AF_INET, TEST_CLIENT_NEW_IP, &new_ip.sin_addr);
+            local_addr = (struct sockaddr *)&new_ip;
+        }
+
+        path->rebinding_path_fd = xqc_client_create_bound_socket(
+            (g_ipv6 ? AF_INET6 : AF_INET), path->peer_addr, path->peer_addrlen,
+            path_interface, local_addr, sizeof(new_ip));
         if (path->rebinding_path_fd < 0) {
             printf("|xqc_client_create_path_socket error|");
             return XQC_ERROR;
@@ -2017,9 +2125,7 @@ xqc_client_create_path(xqc_user_path_t *path,
         return XQC_ERROR;
     }
 
-    if (g_test_case == 103 || g_test_case == 104
-        || g_test_case == 800)
-    {
+    if (xqc_client_case_moves_path0() || g_test_case == 104) {
         path->rebinding_ev_socket = event_new(eb, path->rebinding_path_fd, EV_READ | EV_PERSIST,
                                               xqc_client_socket_event_callback, user_conn);
         if (path->rebinding_ev_socket == NULL) {
@@ -5220,6 +5326,11 @@ xqc_client_socket_read_handler(user_conn_t *user_conn, int fd)
 
         if (TEST_DROP) continue;
 
+        /* cases 814-815 */
+        if (xqc_client_old_path0_gone(fd)) {
+            continue;
+        }
+
         if (g_test_case == XQC_TEST_CASE_KEY_UPDATE_STALE_DEADLINE) {
             xqc_client_key_update_copy_packet(user_conn, packet_buf,
                                               recv_size);
@@ -5279,6 +5390,9 @@ xqc_client_socket_read_handler(user_conn_t *user_conn, int fd)
             printf("xqc_client_read_handler: packet process err, ret: %d\n", ret);
             return;
         }
+
+        /* cases 814-815 */
+        xqc_client_count_large_pkt(user_conn, p_ctx->engine, recv_size);
 
         if (g_test_case == XQC_TEST_CASE_KEY_UPDATE_STALE_DEADLINE) {
             xqc_client_key_update_start(user_conn);
@@ -7352,6 +7466,7 @@ int main(int argc, char *argv[]) {
                 user_conn->dgram_blk->data_len = g_send_body_size;
                 if (g_echo_check) {
                     user_conn->dgram_blk->recv_data = calloc(1, g_send_body_size << 4);
+                    user_conn->dgram_blk->recv_cap = g_send_body_size << 4;
                     user_conn->dgram_blk->recv_data[0] = 0x2;
                 }
                 xqc_client_h3_ext_datagram_send(user_conn);
@@ -7420,6 +7535,7 @@ int main(int argc, char *argv[]) {
         user_conn->dgram_blk->data_len = g_send_body_size;
         if (g_echo_check) {
             user_conn->dgram_blk->recv_data = calloc(1, g_send_body_size << 4);
+            user_conn->dgram_blk->recv_cap = g_send_body_size << 4;
         }
         if (user_conn->h3 == 2) {
             xqc_client_h3_ext_datagram_send(user_conn);

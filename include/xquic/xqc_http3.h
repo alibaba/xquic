@@ -398,9 +398,16 @@ typedef void (*xqc_h3_ext_datagram_acked_notify_pt)(xqc_h3_conn_t *conn,
 
 
 /**
- * @brief the callback to notify application the MSS of QUIC datagrams. Note, 
- *        the MSS of QUIC datagrams will never shrink. If the MSS is zero, it 
- *        means this connection does not support sending QUIC datagrams.
+ * @brief the callback to notify application the MSS of QUIC datagrams. If
+ *        the MSS is zero, it means this connection does not support sending
+ *        QUIC datagrams.
+ *
+ * The MSS can go down as well as up, as xqc_datagram_mss_updated_notify_pt
+ * describes, and each change is notified. xqc_h3_ext_datagram_send() refuses
+ * a datagram larger than the current MSS with -XQC_EDGRAM_TOO_LARGE, and
+ * sends nothing of it: an application that keeps the MSS updates it in this
+ * callback, or calls xqc_h3_ext_datagram_get_mss() again on that error, and
+ * sends its data again in datagrams that fit.
  * 
  * @param conn the connection handle
  * @param user_data the dgram_data set by xqc_h3_ext_datagram_set_user_data

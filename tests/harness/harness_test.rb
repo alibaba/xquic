@@ -583,6 +583,82 @@ class HarnessTest
     end
   end
 
+  def test_case_804_probe_loss_verdict
+    runner = File.join(ROOT, "tests/case_test/congestion/core.sh")
+    Dir.mktmpdir("case804") do |dir|
+      env = {
+        "CASE_TEST_WORK_DIR" => dir, "CASE_TEST_CASE" => "804",
+        "CASE_TEST_CLIENT_BIN" => "sh client.sh", "CASE_TEST_SERVER_BIN" => "true",
+        "CASE_TEST_SERVER_WAIT" => "0", "CASE_TEST_PORT" => ""
+      }
+      File.write(File.join(dir, "client.sh"), <<~SH)
+        cat fixture > clog
+        echo '>>>>>>>> pass:1'
+      SH
+      fixture = File.join(dir, "fixture")
+      log = <<~LOG
+        |pkt_num:46|enc_size:1452|pkt_type:SHORT_HEADER|
+        |PMTUD probe lost|pns:2|pkt_num:46|
+        |pkt_num:59|enc_size:%d|pkt_type:SHORT_HEADER|
+        |mark lost|pns:2|pkt_num:59|po_sent_time:700|
+        |OnLostDetection|largest_lost sent time: 700|
+      LOG
+      # The same ordinary-loss record is valid at the path MTU and invalid
+      # one byte above it, even when another probe was handled correctly.
+      {1300 => true, 1301 => false}.each do |size, expected|
+        File.write(fixture, format(log, size))
+        output, status = Open3.capture2e(env, "bash", runner)
+        assert status.success? == expected, "datagram size #{size}: #{output}"
+        assert_includes output, "|mark lost|pns:2|pkt_num:59|" unless expected
+      end
+
+      File.write(fixture, format(log, 1300))
+      awk = File.join(dir, "awk")
+      File.write(awk, "#!/bin/sh\nexit 2\n")
+      File.chmod(0o755, awk)
+      output, status = Open3.capture2e(env.merge("PATH" => "#{dir}:#{ENV.fetch('PATH')}"),
+                                       "bash", runner)
+      refute status.success?, output
+      assert_includes output, "probe_status:2"
+    end
+  end
+
+  def test_xqc_build_builds_in_its_build_directory_or_stops
+    Dir.mktmpdir("xqc-build") do |root|
+      FileUtils.cp(File.join(ROOT, "xqc_build.sh"), root)
+      kept = %w[include third_party].map { |dir| File.join(root, dir, "kept") }
+      kept.each do |path|
+        FileUtils.mkdir_p(File.dirname(path))
+        File.write(path, "")
+      end
+      # The cmake stub records where it runs and its source directory.
+      bin = File.join(root, "bin")
+      log = File.join(root, "cmake.log")
+      FileUtils.mkdir_p(bin)
+      File.write(File.join(bin, "cmake"), "#!/bin/sh\nfor src; do :; done\necho \"$PWD $src\" >> \"#{log}\"\n")
+      File.write(File.join(bin, "make"), "#!/bin/sh\nexit 0\n")
+      File.chmod(0o755, File.join(bin, "cmake"), File.join(bin, "make"))
+      env = {"PATH" => "#{bin}:#{ENV.fetch('PATH')}", "ANDROID_NDK" => root}
+      build = lambda do |build_dir|
+        Open3.capture2e(env, "bash", File.join(root, "xqc_build.sh"), "android", build_dir, "artifacts",
+                        File.join(root, "include"), "libssl.a;libcrypto.a", chdir: root)
+      end
+
+      # An absolute build directory, one cmake run for each Android ABI
+      output, status = build.call(File.join(root, "out"))
+      assert status.success?, output
+      assert_equal "#{File.join(root, 'out')} #{root}\n" * 2, File.read(log)
+      kept.each { |path| assert File.exist?(path), "#{path} deleted: #{output}" }
+
+      # A build directory that cannot be made and entered
+      File.delete(log)
+      output, status = build.call("missing/out")
+      assert_equal 1, status.exitstatus
+      refute File.exist?(log), output
+      kept.each { |path| assert File.exist?(path), "#{path} deleted: #{output}" }
+    end
+  end
+
   private
 
   def assert(condition, message = "Expected condition to be true")

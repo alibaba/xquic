@@ -247,11 +247,30 @@ test_2d_hash_table_non_pow2_bkt()
         xqc_2d_ht_compare_value, NULL);
     CU_ASSERT(ht2d != NULL);
     xqc_2d_hash_table_free(ht2d);
+}
 
+static void
+test_2d_hash_table_oversized_bkt(void)
+{
+    xqc_2d_hash_table_t *ht2d = NULL;
+    size_t               bkt_cnt = 0;
 
-    /* bucket count exceeding power-of-2 limit shall fail creation */
+    /*
+     * the smallest bucket count that rounds up to a power of 2 whose list
+     * heads take more than SIZE_MAX bytes shall fail creation
+     */
+    bkt_cnt = (SIZE_MAX / sizeof(xqc_list_head_t) + 1) / 2 + 1;
+    ht2d = xqc_2d_hash_table_create(bkt_cnt, xqc_2d_ht_compare_data,
+                                    xqc_2d_ht_compare_value, NULL);
+    CU_ASSERT(ht2d == NULL);
+
+    /*
+     * so shall SIZE_MAX buckets: 64-bit targets cannot round it up to a power
+     * of 2, and the list heads of the 2^32 buckets that 32-bit targets round
+     * it up to take more than SIZE_MAX bytes
+     */
     ht2d = xqc_2d_hash_table_create(SIZE_MAX, xqc_2d_ht_compare_data,
-        xqc_2d_ht_compare_value, NULL);
+                                    xqc_2d_ht_compare_value, NULL);
     CU_ASSERT(ht2d == NULL);
 }
 
@@ -266,4 +285,6 @@ test_2d_hash_table()
     test_2d_hash_table_robust();
 
     test_2d_hash_table_non_pow2_bkt();
+
+    test_2d_hash_table_oversized_bkt();
 }

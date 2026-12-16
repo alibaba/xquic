@@ -23,6 +23,7 @@
 #include "src/common/xqc_time.h"
 #include "src/common/xqc_priority_q.h"
 #include "src/tls/xqc_tls_defs.h"
+#include "src/transport/xqc_conn.h"
 #include "src/transport/xqc_engine.h"
 #include "xqc_alloc_wrap.h"
 #include "xqc_alloc_fail_test.h"
@@ -290,14 +291,21 @@ xqc_test_conn_create_recv_ts_alloc_failures(void)
         const xqc_cid_t *cid = xqc_test_af_connect_ack_ext(
             engine, XQC_ACK_EXT_FEATURE_BIT_RECV_TS);
         xqc_test_alloc_count = -1;
+        if (cid != NULL) {
+            xqc_connection_t *conn = xqc_engine_get_conn_by_scid(engine, cid);
+            CU_ASSERT(conn != NULL && conn->conn_initial_path != NULL
+                      && conn->conn_initial_path->recv_ts_info != NULL);
+
+        } else {
+            CU_ASSERT(xqc_test_alloc_failed);
+        }
         xqc_engine_destroy(engine);
         if (!xqc_test_alloc_failed) {
-            /* nothing failed: the connection was created */
-            CU_ASSERT(cid != NULL);
             break;
         }
     }
     CU_ASSERT(n > 1);
+    CU_ASSERT(!xqc_test_alloc_failed);
 }
 
 #endif

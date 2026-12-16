@@ -49,14 +49,14 @@ xqc_test_recv_record()
     xqc_recv_record_destroy(&record);
 }
 
-
 /*
  * Once the peer has acknowledged an ACK frame, the ranges that it covered
- * are deleted, but the largest packet number received stays recorded:
- * later packet numbers are decoded against it (RFC 9000 Appendix A.3).
+ * are deleted, but the largest packet number received stays the one that
+ * later packet numbers are decoded against (RFC 9000 Appendix A.3), also
+ * when every range is deleted.
  */
 void
-xqc_test_recv_record_del_keeps_largest()
+xqc_test_recv_record_del_keeps_largest(void)
 {
     xqc_recv_record_t record;
     memset(&record, 0, sizeof(xqc_recv_record_t));
@@ -72,22 +72,56 @@ xqc_test_recv_record_del_keeps_largest()
     xqc_recv_record_del(&record, 301);
     CU_ASSERT(record.node_count == 1);
     CU_ASSERT(xqc_recv_record_largest(&record) == 310);
+    CU_ASSERT(xqc_recv_record_largest_pn(&record) == 310);
 
     /* an acknowledged ACK frame that covered every packet received */
     xqc_recv_record_del(&record, 311);
-    CU_ASSERT(record.node_count == 1);
-    CU_ASSERT(xqc_recv_record_largest(&record) == 310);
+    CU_ASSERT(record.node_count == 0);
+    CU_ASSERT(xqc_recv_record_largest_pn(&record) == 310);
 
     /* packet 311 comes with a 1-byte packet number */
-    CU_ASSERT(xqc_packet_decode_packet_number(xqc_recv_record_largest(&record),
-                                              311 & 0xff, 8) == 311);
+    CU_ASSERT(xqc_packet_decode_packet_number(
+                  xqc_recv_record_largest_pn(&record), 311 & 0xff, 8)
+              == 311);
     CU_ASSERT(xqc_recv_record_add(&record, 311) == XQC_PKTRANGE_OK);
     CU_ASSERT(xqc_recv_record_largest(&record) == 311);
+    CU_ASSERT(xqc_recv_record_largest_pn(&record) == 311);
     CU_ASSERT(record.node_count == 1);
 
     xqc_recv_record_destroy(&record);
+    CU_ASSERT(xqc_recv_record_largest_pn(&record) == 0);
 }
 
+/*
+ * A packet that arrives out of order after the ranges were deleted gets a
+ * range of its own, from which the next ACK frame starts (RFC 9000 Section
+ * 13.2.5), but packet numbers are still decoded against the largest packet
+ * number received. Packet 850 arrives after 1000, whose range was deleted;
+ * packet 1001 comes with a 1-byte packet number, which decodes to 745
+ * against 850.
+ */
+void
+xqc_test_recv_record_largest_pn_after_reordering(void)
+{
+    xqc_recv_record_t record;
+    memset(&record, 0, sizeof(xqc_recv_record_t));
+    xqc_init_list_head(&record.list_head);
+
+    CU_ASSERT(xqc_recv_record_add(&record, 1000) == XQC_PKTRANGE_OK);
+    xqc_recv_record_del(&record, 1001);
+    CU_ASSERT(record.node_count == 0);
+
+    CU_ASSERT(xqc_recv_record_add(&record, 850) == XQC_PKTRANGE_OK);
+    CU_ASSERT(record.node_count == 1);
+    CU_ASSERT(xqc_recv_record_largest(&record) == 850);
+    CU_ASSERT(xqc_recv_record_largest_pn(&record) == 1000);
+
+    CU_ASSERT(xqc_packet_decode_packet_number(
+                  xqc_recv_record_largest_pn(&record), 1001 & 0xff, 8)
+              == 1001);
+
+    xqc_recv_record_destroy(&record);
+}
 
 /*
  * The receive timestamps ring flags the slots whose packet opens a new

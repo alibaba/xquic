@@ -6,7 +6,8 @@
 #define _XQC_RECV_RECORD_TEST_H_INCLUDED_
 
 void xqc_test_recv_record ();
-void xqc_test_recv_record_del_keeps_largest();
+void xqc_test_recv_record_del_keeps_largest(void);
+void xqc_test_recv_record_largest_pn_after_reordering(void);
 void xqc_test_recv_timestamps_range_flag();
 
 /*

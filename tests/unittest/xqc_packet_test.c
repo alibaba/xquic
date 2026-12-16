@@ -20,6 +20,7 @@
 #include "src/transport/xqc_conn.h"
 #include "src/transport/xqc_packet_out.h"
 #include "src/transport/xqc_send_queue.h"
+#include "src/transport/xqc_send_ctl.h"
 
 #define XQC_TEST_SHORT_HEADER_PACKET_A "\x40\xAB\x3f\x12\x0a\xcd\xef\x00\x89"
 #define XQC_TEST_LONG_HEADER_PACKET_B "\xC0\x00\x00\x00\x01\x08\xAB\x3f\x12\x0a\xcd\xef\x00\x89\x08\xAB\x3f\x12\x0a\xcd\xef\x00\x89"
@@ -693,11 +694,17 @@ xqc_test_coalesced_teardown(test_ctx *cli, test_ctx *svr)
     xqc_test_clock_stop();
 }
 
-
+/*
+ * An Initial packet of the client, encrypted into buf, with a packet number
+ * of (pn_bits + 1) bytes, a CONNECTION_CLOSE frame if asked and padding up
+ * to packet_size bytes; its size, or 0 on failure.
+ */
 static size_t
-xqc_test_build_initial(test_ctx *cli, const xqc_cid_t *dcid,
-    xqc_packet_number_t packet_number, xqc_bool_t connection_close,
-    size_t packet_size, unsigned char *buf, size_t buf_cap)
+xqc_test_build_initial_pn_bits(test_ctx *cli, const xqc_cid_t *dcid,
+                               xqc_packet_number_t packet_number,
+                               unsigned char       pn_bits,
+                               xqc_bool_t connection_close, size_t packet_size,
+                               unsigned char *buf, size_t buf_cap)
 {
     xqc_packet_out_t *packet_out;
     size_t encrypted_size = 0;
@@ -722,8 +729,7 @@ xqc_test_build_initial(test_ctx *cli, const xqc_cid_t *dcid,
         packet_out, packet_out->po_pkt.pkt_dcid.cid_buf,
         packet_out->po_pkt.pkt_dcid.cid_len,
         packet_out->po_pkt.pkt_scid.cid_buf,
-        packet_out->po_pkt.pkt_scid.cid_len, NULL, 0, XQC_VERSION_V1,
-        XQC_PKTNO_BITS);
+        packet_out->po_pkt.pkt_scid.cid_len, NULL, 0, XQC_VERSION_V1, pn_bits);
     if (written <= 0) {
         goto end;
     }
@@ -762,6 +768,16 @@ end:
     return encrypted_size;
 }
 
+static size_t
+xqc_test_build_initial(test_ctx *cli, const xqc_cid_t *dcid,
+                       xqc_packet_number_t packet_number,
+                       xqc_bool_t connection_close, size_t packet_size,
+                       unsigned char *buf, size_t buf_cap)
+{
+    return xqc_test_build_initial_pn_bits(cli, dcid, packet_number,
+                                          XQC_PKTNO_BITS, connection_close,
+                                          packet_size, buf, buf_cap);
+}
 
 void
 xqc_test_coalesced_matching_dcid_processed(void)
@@ -998,6 +1014,56 @@ xqc_test_coalesced_initial_datagram_too_small(void)
     CU_ASSERT_EQUAL(ret, XQC_OK);
     CU_ASSERT_EQUAL(svr.c->conn_err, TRA_PROTOCOL_VIOLATION);
     CU_ASSERT_EQUAL(svr.c->conn_close_recv_time, 0);
+
+    xqc_test_coalesced_teardown(&cli, &svr);
+}
+
+/*
+ * RFC 9000 Appendix A.3: a packet number is decoded against the largest
+ * packet number received in its space, also once the ranges that
+ * acknowledged ACK frames covered are deleted. The server receives the
+ * client's Initial packet 300 and deletes every range of the space, as the
+ * acknowledgment of an ACK frame that covers packet 300 does. The client's
+ * Initial packet 301 then comes with a 1-byte packet number, which decodes
+ * to 45 against an empty record and to 301 against packet 300.
+ */
+void
+xqc_test_packet_decode_after_ranges_deleted(void)
+{
+    test_ctx           cli = {0};
+    test_ctx           svr = {0};
+    unsigned char      buf[2048];
+    xqc_recv_record_t *record;
+    size_t             size;
+    xqc_int_t          ret;
+
+    ret = xqc_test_coalesced_setup(&cli, &svr);
+    CU_ASSERT_EQUAL(ret, XQC_OK);
+    if (ret != XQC_OK) {
+        xqc_test_coalesced_teardown(&cli, &svr);
+        return;
+    }
+    record = &xqc_get_pn_ctl(svr.c, svr.c->conn_initial_path)
+                  ->ctl_recv_record[XQC_PNS_INIT];
+
+    size = xqc_test_build_initial_pn_bits(
+        &cli, &cli.c->dcid_set.current_dcid, 300, XQC_PKTNO_BITS, XQC_FALSE,
+        XQC_TEST_COALESCED_PACKET_SIZE, buf, sizeof(buf));
+    CU_ASSERT_NOT_EQUAL(size, 0);
+    ret = xqc_conn_process_packet(svr.c, buf, size, xqc_test_clock_now());
+    CU_ASSERT_EQUAL(ret, XQC_OK);
+    CU_ASSERT_EQUAL(xqc_recv_record_largest(record), 300);
+
+    xqc_recv_record_del(record, 301);
+    CU_ASSERT_EQUAL(record->node_count, 0);
+
+    size = xqc_test_build_initial_pn_bits(
+        &cli, &cli.c->dcid_set.current_dcid, 301, 0, XQC_FALSE,
+        XQC_TEST_COALESCED_PACKET_SIZE, buf, sizeof(buf));
+    CU_ASSERT_NOT_EQUAL(size, 0);
+    xqc_conn_process_packet(svr.c, buf, size, xqc_test_clock_now());
+    CU_ASSERT_EQUAL(xqc_recv_record_largest(record), 301);
+    CU_ASSERT_EQUAL(svr.c->conn_err, 0);
 
     xqc_test_coalesced_teardown(&cli, &svr);
 }

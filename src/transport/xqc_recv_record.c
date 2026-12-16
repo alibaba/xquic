@@ -150,6 +150,10 @@ xqc_recv_record_add(xqc_recv_record_t *recv_record, xqc_packet_number_t packet_n
         }
     }
 
+    if (packet_number > recv_record->rr_largest_pn) {
+        recv_record->rr_largest_pn = packet_number;
+    }
+
     return XQC_PKTRANGE_OK;
 }
 
@@ -159,18 +163,6 @@ xqc_recv_record_add(xqc_recv_record_t *recv_record, xqc_packet_number_t packet_n
 void
 xqc_recv_record_del(xqc_recv_record_t *recv_record, xqc_packet_number_t del_from)
 {
-    /*
-     * Keep the largest packet number received: the packet numbers of later
-     * packets are decoded against it (RFC 9000 Appendix A.3). The peer can
-     * acknowledge an ACK frame that covers every packet received in the
-     * space, and with multipath the MP_ACK frame that does so can arrive
-     * on another path than the packets of the space.
-     */
-    xqc_packet_number_t largest = xqc_recv_record_largest(recv_record);
-    if (del_from > largest) {
-        del_from = largest;
-    }
-
     if (del_from < recv_record->rr_del_from) {
         return;
     }
@@ -210,6 +202,7 @@ xqc_recv_record_destroy(xqc_recv_record_t *recv_record)
     }
     recv_record->node_count = 0;
     recv_record->rr_del_from = 0;
+    recv_record->rr_largest_pn = 0;
 }
 
 /* 把src的链表逐个节点移动到dst */
@@ -231,6 +224,8 @@ xqc_recv_record_move(xqc_recv_record_t *dst, xqc_recv_record_t *src)
 
     dst->rr_del_from = src->rr_del_from;
     src->rr_del_from = 0;
+    dst->rr_largest_pn = src->rr_largest_pn;
+    src->rr_largest_pn = 0;
     dst->node_count = src->node_count;
     src->node_count = 0;
 }
@@ -251,6 +246,12 @@ xqc_recv_record_largest(xqc_recv_record_t *recv_record)
     } else {
         return 0;
     }
+}
+
+xqc_packet_number_t
+xqc_recv_record_largest_pn(xqc_recv_record_t *recv_record)
+{
+    return recv_record->rr_largest_pn;
 }
 
 uint32_t

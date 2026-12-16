@@ -40,6 +40,7 @@ void xqc_test_ack_range_zero_boundary(void);
 
 void xqc_test_ack_range_negative_rejected(void);
 void xqc_test_ack_frame_64_bit_ranges(void);
+void xqc_test_ack_delay_saturates(void);
 
 void xqc_test_stream_frame_offset_overflow();
 

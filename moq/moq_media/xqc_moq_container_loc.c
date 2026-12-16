@@ -67,7 +67,7 @@ xqc_moq_decode_video_container_loc(uint8_t *buf, xqc_int_t buf_len, xqc_moq_vide
 
     memcpy(&val, buf + processed, sizeof(val));
     processed += sizeof(val);
-#if __BYTE_ORDER == __LITTLE_ENDIAN
+#if !XQC_HOST_BIG_ENDIAN
     val = bswap_64(val);
 #endif
     video_frame->timestamp_us = val;
@@ -132,7 +132,7 @@ xqc_moq_decode_audio_container_loc(uint8_t *buf, xqc_int_t buf_len, xqc_moq_audi
 
     memcpy(&val, buf + processed, sizeof(val));
     processed += sizeof(val);
-#if __BYTE_ORDER == __LITTLE_ENDIAN
+#if !XQC_HOST_BIG_ENDIAN
     val = bswap_64(val);
 #endif
     audio_frame->timestamp_us = val;

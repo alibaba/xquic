@@ -776,6 +776,8 @@ xqc_app_send_callback(int fd, short what, void* arg)
             printf("xqc_moq_write_video_frame error\n");
             return;
         }
+        printf("sent video seq_num:%" PRIu64 ", timestamp_us:%" PRIu64 "\n",
+               video_frame.seq_num, video_frame.timestamp_us);
     }
 
     if (user_conn->audio_subscribe_id != -1) {
@@ -790,6 +792,8 @@ xqc_app_send_callback(int fd, short what, void* arg)
             printf("xqc_moq_write_audio_frame error\n");
             return;
         }
+        printf("sent audio seq_num:%" PRIu64 ", timestamp_us:%" PRIu64 "\n",
+               audio_frame.seq_num, audio_frame.timestamp_us);
     }
 
     struct timeval time = { 0, 33333 };

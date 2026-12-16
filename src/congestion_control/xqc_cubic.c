@@ -21,7 +21,7 @@
  * Largest |t - K| (in 1/1024 s) whose C * |t - K|^3 fits in 64 bits:
  * floor(cbrt((2^64 - 1) / 410)), 347 s.
  */
-#define XQC_CUBIC_MAX_OFFS          355668
+#define XQC_CUBIC_MAX_OFFS 355668
 
 #define XQC_CUBIC_MIN_WIN           (4 * XQC_CUBIC_MSS)
 #define XQC_CUBIC_MAX_MIN_WIN       (16 * XQC_CUBIC_MSS)

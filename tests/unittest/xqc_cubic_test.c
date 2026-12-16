@@ -281,9 +281,9 @@ xqc_test_cubic_clock_backwards(void)
 static uint64_t
 xqc_test_cubic_epoch_cwnd(xqc_cubic_t *cubic, xqc_usec_t elapsed)
 {
-    xqc_cc_params_t   params;
-    xqc_packet_out_t  po;
-    xqc_usec_t        t0;
+    xqc_cc_params_t  params;
+    xqc_packet_out_t po;
+    xqc_usec_t       t0;
 
     /*
      * zeroed like a path's congestion controller, as init leaves min_rtt,

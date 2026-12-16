@@ -1084,6 +1084,8 @@ main(int argc, char *argv[])
                         xqc_test_active_cid_limit_minimum)
         || !CU_add_test(pSuite, "xqc_test_check_transport_params_cids",
                         xqc_test_check_transport_params_cids)
+        || !CU_add_test(pSuite, "xqc_test_tp_remembered_values_above_32_bits",
+                        xqc_test_tp_remembered_values_above_32_bits)
         || !CU_add_test(pSuite, "xqc_test_engine_packet_process",
                         xqc_test_engine_packet_process)
         || !CU_add_test(pSuite, "xqc_test_stream_frame", xqc_test_stream_frame)

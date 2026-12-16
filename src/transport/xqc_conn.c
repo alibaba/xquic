@@ -7098,16 +7098,20 @@ xqc_conn_put_unacked_stream_ref(xqc_connection_t *conn,
                                 xqc_packet_out_t *packet_out, xqc_bool_t split)
 {
     int first_time_ack = 1;
-    xqc_packet_out_t *origin
-        = packet_out->po_origin ? packet_out->po_origin : packet_out;
+    xqc_packet_out_t *origin;
 
     if (packet_out->po_flag & XQC_POF_STREAM_UNACK) {
         first_time_ack = first_time_ack && (!packet_out->po_acked);
-        if (packet_out->po_origin) {
-            first_time_ack = first_time_ack && (!packet_out->po_origin->po_acked);
+        origin = packet_out->po_origin;
+        if (origin) {
+            first_time_ack = first_time_ack && (!origin->po_acked);
+
+        } else {
+            origin = packet_out;
         }
-        first_time_ack = first_time_ack && !(origin->po_flag & XQC_POF_SPLIT);
-        if (first_time_ack) {
+
+        /* the references went to smaller packets when the packet was split */
+        if (first_time_ack && !(origin->po_flag & XQC_POF_SPLIT)) {
             xqc_stream_t *stream;
             for (int i = 0; i < XQC_MAX_STREAM_FRAME_IN_PO; i++) {
                 if (packet_out->po_stream_frames[i].ps_is_used == 0) {

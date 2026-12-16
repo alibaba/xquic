@@ -263,6 +263,12 @@ typedef void (*xqc_save_token_pt)(const unsigned char *token, uint32_t token_len
 QUIC new token callback, will be triggered on receiving NEW_TOKEN frame. Application shall save the data from this callback function to device, and use the token as the parameter of future connection.
 The token is used in future connections for address validation.
 
+Tokens, session tickets and their transport parameters belong to the QUIC
+version of their connection (RFC 9369 Section 5), which compatible version
+negotiation can change (RFC 9368 Section 2.3). A client that uses QUIC version
+2 shall save them per version, keyed by _**xqc_conn_get_version**_ in these
+callbacks, and give a new connection only those of its _**proto_version**_.
+
 This callback function is strongly advised for client.
 
 #### xqc_save_session_pt
@@ -522,6 +528,16 @@ with _**xqc_conn_get_errno**_ when the peer closed the connection.
 void *xqc_conn_get_ssl(xqc_connection_t *conn);
 ```
 Get ssl handler of specified connection.
+
+
+#### xqc_conn_get_version
+```
+xqc_proto_version_t xqc_conn_get_version(xqc_connection_t *conn);
+```
+Get the QUIC version of specified connection: the version that the client
+initiated it in, or the one that compatible version negotiation selected. In
+the token, session ticket and transport parameter callbacks, this is the
+version that the saved data belongs to.
 
 
 #### xqc_conn_set_transport_user_data

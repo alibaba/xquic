@@ -8,6 +8,7 @@
 #include "xqc_ssl_cbs.h"
 #include "xqc_crypto.h"
 #include "src/common/xqc_common.h"
+#include "src/transport/xqc_defs.h"
 #include <openssl/rand.h>
 #include <openssl/hmac.h>
 
@@ -70,6 +71,13 @@ typedef struct xqc_tls_s {
     /* crypto context */
     xqc_crypto_t               *crypto[XQC_ENC_LEV_MAX];
 
+    /*
+     * RFC 9369 Section 4.1: on a server that switched to a compatible
+     * version, the Initial keys of the original version, kept to read the
+     * client's Initial packets in it
+     */
+    xqc_crypto_t               *crypto_orig_init;
+
     /* log handler */
     xqc_log_t                  *log;
 
@@ -85,6 +93,8 @@ typedef struct xqc_tls_s {
 
     /* quic version. used to decide protection salt */
     xqc_proto_version_t         version;
+    /* RFC 9368 Section 2.3: the version of the client's first flight */
+    xqc_proto_version_t         original_version;
 
     xqc_bool_t                  key_update_confirmed;
 
@@ -551,6 +561,8 @@ xqc_tls_derive_and_install_initial_keys(xqc_tls_t *tls, const xqc_cid_t *odcid)
     xqc_int_t ret;
     xqc_crypto_t *init_crypto = tls->crypto[XQC_ENC_LEV_INIT];
 
+    init_crypto->quic_v2 = tls->version == XQC_VERSION_V2;
+
     /* initial secret for packet protection client/server */
     uint8_t cli_initial_secret[INITIAL_SECRET_MAX_LEN] = {0};
     uint8_t svr_initial_secret[INITIAL_SECRET_MAX_LEN] = {0};
@@ -624,13 +636,96 @@ xqc_tls_init_server(xqc_tls_t *tls, const xqc_cid_t *odcid)
     return xqc_tls_derive_and_install_initial_keys(tls, odcid);
 }
 
+/*
+ * RFC 9369 Section 5: session tickets are specific to the QUIC version of
+ * the connection that issued them. The sessions of QUIC version 2
+ * connections have a session ID context of their own, those of the other
+ * versions the empty one that all had before version 2. A TLS library
+ * resumes a session only in the context of the SSL instance: a server makes
+ * a full handshake, without 0-RTT, for a ticket of another version.
+ */
+static unsigned int
+xqc_tls_version_context(xqc_proto_version_t version, const uint8_t **ctx)
+{
+    static const uint8_t v2_ctx[] = {0x6b, 0x33, 0x43, 0xcf};
+
+    *ctx = v2_ctx;
+    return version == XQC_VERSION_V2 ? sizeof(v2_ctx) : 0;
+}
+
+/* whether session has the context of the sessions of version */
+static xqc_bool_t
+xqc_tls_session_in_version(const SSL_SESSION  *session,
+                           xqc_proto_version_t version)
+{
+    const uint8_t *ctx;
+    unsigned int   len = xqc_tls_version_context(version, &ctx);
+    unsigned int   session_len = 0;
+    const uint8_t *session_ctx
+        = SSL_SESSION_get0_id_context(session, &session_len);
+
+    return session_len == len
+           && (len == 0 || memcmp(session_ctx, ctx, len) == 0);
+}
+
+/*
+ * Give the SSL instance the context of the connection's version. A TLS
+ * library that creates the session of a full handshake before the version
+ * is selected (BabaSSL) gives it the context of the original version: a
+ * server gives that session the context of the new version too, for the
+ * tickets it issues, and a client marks its tickets with their version in
+ * xqc_ssl_new_session_cb. A client keeps the context of the session that it
+ * offers, which xqc_tls_init has checked.
+ */
+static xqc_int_t
+xqc_tls_set_version_context(xqc_tls_t *tls)
+{
+    const uint8_t *ctx;
+    unsigned int   len = xqc_tls_version_context(tls->version, &ctx);
+    SSL_SESSION   *session = SSL_get_session(tls->ssl);
+
+    if (SSL_set_session_id_context(tls->ssl, ctx, len) != XQC_SSL_SUCCESS
+        || (tls->type == XQC_TLS_TYPE_SERVER && session != NULL
+            && SSL_SESSION_set1_id_context(session, ctx, len)
+                   != XQC_SSL_SUCCESS))
+    {
+        xqc_log(tls->log, XQC_LOG_ERROR, "|set session id context error|");
+        return -XQC_TLS_INTERNAL;
+    }
+
+    return XQC_OK;
+}
+
 xqc_int_t
 xqc_tls_init(xqc_tls_t *tls, xqc_proto_version_t version, const xqc_cid_t *odcid)
 {
     tls->version = version;
+    tls->original_version = version;
 
     /* set the quic_transport_parameters extension codepoint */
-    SSL_set_quic_use_legacy_codepoint(tls->ssl, tls->version != XQC_VERSION_V1);
+    SSL_set_quic_use_legacy_codepoint(tls->ssl,
+                                      tls->version == XQC_IDRAFT_VER_29);
+
+    /*
+     * RFC 9369 Section 5: "Clients MUST NOT use a session ticket or token
+     * from a QUIC version 1 connection to initiate a QUIC version 2
+     * connection, or vice versa." A client offers a session only in a
+     * connection that it initiates in the version of the session.
+     */
+    if (tls->type == XQC_TLS_TYPE_CLIENT && tls->resumption
+        && !xqc_tls_session_in_version(SSL_get_session(tls->ssl), version))
+    {
+        xqc_log(tls->log, XQC_LOG_WARN,
+                "|session ticket of another version|version:%xL|",
+                (uint64_t)xqc_proto_version_value[version]);
+        SSL_set_session(tls->ssl, NULL);
+        tls->resumption = XQC_FALSE;
+    }
+
+    if (version == XQC_VERSION_V2 && xqc_tls_set_version_context(tls) != XQC_OK)
+    {
+        return -XQC_TLS_INTERNAL;
+    }
 
     /* create init level crypto */
     tls->crypto[XQC_ENC_LEV_INIT] = xqc_crypto_create(XQC_TLS13_AES_128_GCM_SHA256, tls->log);
@@ -664,6 +759,49 @@ xqc_tls_reset_initial(xqc_tls_t *tls, xqc_proto_version_t version, const xqc_cid
 }
 
 
+/*
+ * RFC 9368 Section 2.3 and RFC 9369 Section 4.1: the connection goes on in a
+ * compatible version. Its Initial keys are those of the new version; a
+ * server keeps those of the original version to read the client's Initial
+ * packets in it, and gives the session the context of the new version.
+ */
+xqc_int_t
+xqc_tls_switch_version(xqc_tls_t *tls, xqc_proto_version_t version,
+                       const xqc_cid_t *odcid)
+{
+    xqc_proto_version_t prev = tls->version;
+    xqc_int_t           ret;
+
+    if (version == prev) {
+        return XQC_OK;
+    }
+
+    if (tls->type == XQC_TLS_TYPE_SERVER && tls->crypto_orig_init == NULL) {
+        tls->crypto_orig_init = tls->crypto[XQC_ENC_LEV_INIT];
+        tls->crypto[XQC_ENC_LEV_INIT]
+            = xqc_crypto_create(XQC_TLS13_AES_128_GCM_SHA256, tls->log);
+        if (tls->crypto[XQC_ENC_LEV_INIT] == NULL) {
+            tls->crypto[XQC_ENC_LEV_INIT] = tls->crypto_orig_init;
+            tls->crypto_orig_init = NULL;
+            return -XQC_TLS_NOMEM;
+        }
+    }
+
+    ret = xqc_tls_reset_initial(tls, version, odcid);
+    if (ret != XQC_OK) {
+        return ret;
+    }
+
+    return xqc_tls_set_version_context(tls);
+}
+
+void
+xqc_tls_discard_original_initial(xqc_tls_t *tls)
+{
+    xqc_crypto_destroy(tls->crypto_orig_init);
+    tls->crypto_orig_init = NULL;
+}
+
 void
 xqc_tls_destroy(xqc_tls_t *tls)
 {
@@ -675,6 +813,7 @@ xqc_tls_destroy(xqc_tls_t *tls)
         for (xqc_encrypt_level_t lv = 0; lv < XQC_ENC_LEV_MAX; lv++) {
             xqc_crypto_destroy(tls->crypto[lv]);
         }
+        xqc_crypto_destroy(tls->crypto_orig_init);
 
         xqc_free(tls);
     }
@@ -759,11 +898,31 @@ xqc_tls_encrypt_payload(xqc_tls_t *tls, xqc_encrypt_level_t level,
                                       dst, dst_cap, dst_len);
 }
 
+/*
+ * RFC 9369 Section 4.1: "The server MUST NOT discard its original version
+ * Initial receive keys until it successfully processes a Handshake packet
+ * with the negotiated version." An Initial packet whose long header has
+ * the original version is read with them.
+ */
+static xqc_crypto_t *
+xqc_tls_rx_crypto(xqc_tls_t *tls, xqc_encrypt_level_t level,
+                  const uint8_t *header)
+{
+    if (level == XQC_ENC_LEV_INIT && tls->crypto_orig_init != NULL
+        && xqc_parse_uint32(header + 1)
+               == xqc_proto_version_value[tls->original_version])
+    {
+        return tls->crypto_orig_init;
+    }
+
+    return tls->crypto[level];
+}
+
 xqc_int_t
 xqc_tls_decrypt_header(xqc_tls_t *tls, xqc_encrypt_level_t level, 
     xqc_pkt_type_t pkt_type, uint8_t *header, uint8_t *pktno, uint8_t *end)
 {
-    xqc_crypto_t *crypto = tls->crypto[level];
+    xqc_crypto_t *crypto = xqc_tls_rx_crypto(tls, level, header);
     if (crypto == NULL) {
         xqc_log(tls->log, XQC_LOG_ERROR, "|crypto not initialized|level:%d|", level);
         return -XQC_TLS_INVALID_STATE;
@@ -779,7 +938,7 @@ xqc_tls_decrypt_payload(xqc_tls_t *tls, xqc_encrypt_level_t level,
     uint8_t *header, size_t header_len, uint8_t *payload, size_t payload_len,
     uint8_t *dst, size_t dst_cap, size_t *dst_len)
 {
-    xqc_crypto_t *crypto = tls->crypto[level];
+    xqc_crypto_t *crypto = xqc_tls_rx_crypto(tls, level, header);
     if (crypto == NULL) {
         xqc_log(tls->log, XQC_LOG_ERROR, "|crypto not initialized|level:%d|", level);
         return -XQC_TLS_INVALID_STATE;
@@ -844,6 +1003,12 @@ xqc_tls_is_early_data_accepted(xqc_tls_t *tls)
 
     return xqc_ssl_is_early_data_accepted(tls->ssl)
         ? XQC_TLS_EARLY_DATA_ACCEPT : XQC_TLS_EARLY_DATA_REJECT;
+}
+
+xqc_bool_t
+xqc_tls_is_session_resumed(xqc_tls_t *tls)
+{
+    return SSL_session_reused(tls->ssl) == 1;
 }
 
 xqc_bool_t
@@ -1191,7 +1356,9 @@ xqc_ssl_session_ticket_key_cb(SSL *ssl, uint8_t *key_name, uint8_t *iv,
 int
 xqc_ssl_new_session_cb(SSL *ssl, SSL_SESSION *session)
 {
-    xqc_tls_t *tls = (xqc_tls_t *)SSL_get_app_data(ssl);
+    xqc_tls_t     *tls = (xqc_tls_t *)SSL_get_app_data(ssl);
+    const uint8_t *ctx;
+    unsigned int   ctx_len;
 
     /*
      * RFC 8446 Section 4.6.1: a ticket without the early_data extension
@@ -1204,6 +1371,20 @@ xqc_ssl_new_session_cb(SSL *ssl, SSL_SESSION *session)
 
     if (tls->cbs->session_cb != NULL) {
         char *data = NULL;
+
+        /*
+         * RFC 9369 Section 5: "After compatible version negotiation, any
+         * resulting session ticket maps to the negotiated version rather
+         * than the original one." Give the session the context of the
+         * connection's version, which xqc_tls_init checks.
+         */
+        ctx_len = xqc_tls_version_context(tls->version, &ctx);
+        if (SSL_SESSION_set1_id_context(session, ctx, ctx_len)
+            != XQC_SSL_SUCCESS)
+        {
+            xqc_log(tls->log, XQC_LOG_ERROR, "|set session id context error|");
+            goto end;
+        }
 
         BIO *bio = BIO_new(BIO_s_mem());
         if (bio == NULL) {
@@ -1309,6 +1490,14 @@ xqc_ssl_cert_cb(SSL *ssl, void *arg)
     if (tls == NULL) {
         return XQC_SSL_FAIL;
     }
+
+    /*
+     * RFC 9368 Section 2.3: the server selects the version of the
+     * connection from the client's Version Information before it writes
+     * its first flight and, with BoringSSL, before it resumes a session:
+     * process the client's transport parameters now.
+     */
+    xqc_tls_process_trans_param(tls);
 
     hostname = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
     /* RFC 8446 Section 9.2 permits a missing server_name extension. */
@@ -1443,6 +1632,11 @@ xqc_tls_set_read_secret(SSL *ssl, enum ssl_encryption_level_t level,
 
     /* derive and install read key */
     xqc_crypto_t *crypto = tls->crypto[level];
+    /* RFC 9369 Section 4.1: 0-RTT in the original version */
+    crypto->quic_v2
+        = (level == ssl_encryption_early_data ? tls->original_version
+                                              : tls->version)
+          == XQC_VERSION_V2;
     ret = xqc_crypto_derive_keys(crypto, secret, secret_len, XQC_KEY_TYPE_RX_READ);
     if (ret != XQC_OK) {
         xqc_log(tls->log, XQC_LOG_ERROR, "|install read key error|level:%d|ret:%d", level, ret);
@@ -1486,6 +1680,11 @@ xqc_tls_set_write_secret(SSL *ssl, enum ssl_encryption_level_t level,
 
     /* derive and install write key */
     xqc_crypto_t *crypto = tls->crypto[level];
+    /* RFC 9369 Section 4.1: 0-RTT in the original version */
+    crypto->quic_v2
+        = (level == ssl_encryption_early_data ? tls->original_version
+                                              : tls->version)
+          == XQC_VERSION_V2;
     ret = xqc_crypto_derive_keys(crypto, secret, secret_len, XQC_KEY_TYPE_TX_WRITE);
     if (ret != XQC_OK) {
         xqc_log(tls->log, XQC_LOG_ERROR, "|install write key error|level:%d|ret:%d", level, ret);

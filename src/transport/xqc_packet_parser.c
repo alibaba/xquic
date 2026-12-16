@@ -1286,7 +1286,7 @@ xqc_packet_parse_version_negotiation(xqc_connection_t *c, xqc_packet_in_t *packe
      */
     supported_version_count = 0;
     while (XQC_BUFF_LEFT_SIZE(pos, end) >= XQC_PACKET_VERSION_LENGTH) {
-        uint32_t version = ntohl(*(uint32_t*)pos);
+        uint32_t version = xqc_parse_uint32(pos);
         if (version) {
             if (xqc_uint32_list_find(supported_version_list, supported_version_count, version) == -1) {
                 if (supported_version_count < sizeof(supported_version_list) / sizeof(*supported_version_list)) {
@@ -1577,7 +1577,9 @@ xqc_gen_reset_packet(xqc_cid_t *cid, unsigned char *dst_buf, char *key,
 #else
     /* write unpredictable bits */
     unpredictable_len = max_len - XQC_RESET_TOKEN_LEN;
-    xqc_get_random(rand_generator, dst_buf, unpredictable_len);
+    if (xqc_get_random(rand_generator, dst_buf, unpredictable_len) != XQC_OK) {
+        return XQC_ERROR;
+    }
 
     /* write fixed bits */
     dst_buf[0] = (dst_buf[0] & sr_first_byte_mask) | sr_fixed_bits;

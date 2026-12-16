@@ -173,6 +173,7 @@ struct xqc_path_ctx_s {
     /* path send buffer, used to store packets scheduled to this path */
     xqc_list_head_t     path_schedule_buf[XQC_SEND_TYPE_N];
     uint32_t            path_schedule_bytes;
+    uint32_t            path_schedule_copies;
     xqc_list_head_t     path_reinj_tmp_buf;
 
     /* related structs */

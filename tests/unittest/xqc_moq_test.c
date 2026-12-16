@@ -5,7 +5,60 @@
 #include <CUnit/CUnit.h>
 
 #include "xqc_moq_test.h"
+#include "moq/moq_media/xqc_moq_container_loc.h"
 #include "moq/moq_transport/xqc_moq_message.h"
+
+void
+xqc_test_moq_loc_video_timestamp(void)
+{
+    uint8_t               wire[] = {0x01, 0x01, 0x23, 0x45, 0x67, 0x89,
+                                    0xab, 0xcd, 0xef, 0x10, 0xe0, 0x5a};
+    uint8_t               buf[sizeof(wire)];
+    xqc_int_t             len;
+    xqc_moq_video_frame_t frame = {0};
+
+    CU_ASSERT_EQUAL_FATAL(
+        xqc_moq_loc_ops.decode_video(wire, sizeof(wire), &frame), XQC_OK);
+    CU_ASSERT_EQUAL(frame.seq_num, 1);
+    CU_ASSERT_EQUAL(frame.timestamp_us, 0x0123456789abcdefULL);
+    CU_ASSERT_EQUAL(frame.type, XQC_MOQ_VIDEO_KEY);
+    CU_ASSERT_EQUAL_FATAL(frame.video_len, 1);
+    CU_ASSERT_EQUAL(frame.video_data[0], 0x5a);
+    CU_ASSERT_EQUAL_FATAL(
+        xqc_moq_loc_ops.encode_video(&frame, buf, sizeof(buf), &len), XQC_OK);
+    CU_ASSERT_EQUAL(len, sizeof(wire));
+    CU_ASSERT(memcmp(buf, wire, sizeof(wire)) == 0);
+
+    wire[10] = 0;
+    CU_ASSERT_EQUAL(xqc_moq_loc_ops.decode_video(wire, sizeof(wire), &frame),
+                    -XQC_EILLEGAL_FRAME);
+}
+
+void
+xqc_test_moq_loc_audio_timestamp(void)
+{
+    /* A two-byte sequence number and a timestamp with bit 63 set. */
+    uint8_t               wire[] = {0x40, 0x40, 0xfe, 0xdc, 0xba, 0x98, 0x76,
+                                    0x54, 0x32, 0x10, 0x10, 0x00, 0xa5};
+    uint8_t               buf[sizeof(wire)];
+    xqc_int_t             len;
+    xqc_moq_audio_frame_t frame = {0};
+
+    CU_ASSERT_EQUAL_FATAL(
+        xqc_moq_loc_ops.decode_audio(wire, sizeof(wire), &frame), XQC_OK);
+    CU_ASSERT_EQUAL(frame.seq_num, 64);
+    CU_ASSERT_EQUAL(frame.timestamp_us, 0xfedcba9876543210ULL);
+    CU_ASSERT_EQUAL_FATAL(frame.audio_len, 1);
+    CU_ASSERT_EQUAL(frame.audio_data[0], 0xa5);
+    CU_ASSERT_EQUAL_FATAL(
+        xqc_moq_loc_ops.encode_audio(&frame, buf, sizeof(buf), &len), XQC_OK);
+    CU_ASSERT_EQUAL(len, sizeof(wire));
+    CU_ASSERT(memcmp(buf, wire, sizeof(wire)) == 0);
+
+    wire[11] = 1;
+    CU_ASSERT_EQUAL(xqc_moq_loc_ops.decode_audio(wire, sizeof(wire), &frame),
+                    -XQC_EILLEGAL_FRAME);
+}
 
 /*
  * Decode a whole message from buf the way a MoQ stream does, and free it:

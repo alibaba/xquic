@@ -459,11 +459,11 @@ typedef struct xqc_frame_bytes_s {
  */
 static xqc_int_t
 xqc_parse_frame_bytes(const unsigned char **pos, const unsigned char *end,
-    xqc_frame_bytes_t *bytes)
+                      xqc_frame_bytes_t *bytes)
 {
     const unsigned char *p = *pos;
-    uint64_t len;
-    int vlen;
+    uint64_t             len;
+    int                  vlen;
 
     vlen = xqc_vint_read(p, end, &len);
     if (vlen < 0) {
@@ -472,12 +472,12 @@ xqc_parse_frame_bytes(const unsigned char **pos, const unsigned char *end,
     p += vlen;
 
     /* xqc_vint_read() leaves p <= end */
-    if (len > (uint64_t) (end - p)) {
+    if (len > (uint64_t)(end - p)) {
         return -XQC_EILLEGAL_FRAME;
     }
 
     bytes->data = p;
-    bytes->len = (size_t) len;
+    bytes->len = (size_t)len;
     *pos = p + bytes->len;
     return XQC_OK;
 }
@@ -486,10 +486,10 @@ xqc_int_t
 xqc_parse_crypto_frame(xqc_packet_in_t *packet_in, xqc_connection_t *conn,
     xqc_stream_frame_t *frame)
 {
-    int      vlen;
-    uint64_t offset;
-    xqc_int_t ret;
-    xqc_frame_bytes_t data;
+    int                  vlen;
+    uint64_t             offset;
+    xqc_int_t            ret;
+    xqc_frame_bytes_t    data;
     const unsigned char *p = packet_in->pos;
     const unsigned char *end = packet_in->last;
 
@@ -521,7 +521,7 @@ xqc_parse_crypto_frame(xqc_packet_in_t *packet_in, xqc_connection_t *conn,
     packet_in->pi_frame_types |= XQC_FRAME_BIT_CRYPTO;
 
     xqc_log_event(conn->log, TRA_FRAMES_PROCESSED, XQC_FRAME_CRYPTO, offset,
-                  (uint64_t) data.len);
+                  (uint64_t)data.len);
     return XQC_OK;
 }
 
@@ -1794,10 +1794,10 @@ xqc_parse_conn_close_frame(xqc_packet_in_t *packet_in, uint64_t *err_code, xqc_c
     const unsigned char *end = packet_in->last;
     const unsigned char first_byte = *p++;
 
-    int vlen;
-    xqc_int_t ret;
+    int               vlen;
+    xqc_int_t         ret;
     xqc_frame_bytes_t reason;
-    uint64_t frame_type;
+    uint64_t          frame_type;
 
     vlen = xqc_vint_read(p, end, err_code);
     if (vlen < 0) {
@@ -1819,7 +1819,7 @@ xqc_parse_conn_close_frame(xqc_packet_in_t *packet_in, uint64_t *err_code, xqc_c
         return ret;
     }
 
-    packet_in->pos = (unsigned char *) p;
+    packet_in->pos = (unsigned char *)p;
 
     packet_in->pi_frame_types |= XQC_FRAME_BIT_CONNECTION_CLOSE;
 
@@ -1834,8 +1834,8 @@ xqc_parse_conn_close_frame(xqc_packet_in_t *packet_in, uint64_t *err_code, xqc_c
                               : XQC_CONN_ERR_TYPE_APPLICATION;
     }
 
-    xqc_log_event(conn->log, TRA_FRAMES_PROCESSED,
-                  XQC_FRAME_CONNECTION_CLOSE, *err_code, (uint64_t) reason.len);
+    xqc_log_event(conn->log, TRA_FRAMES_PROCESSED, XQC_FRAME_CONNECTION_CLOSE,
+                  *err_code, (uint64_t)reason.len);
     return XQC_OK;
 }
 
@@ -2406,7 +2406,7 @@ xqc_parse_new_token_frame(xqc_packet_in_t *packet_in, unsigned char *token, unsi
     const unsigned char *end = packet_in->last;
     const unsigned char first_byte = *p++;
 
-    xqc_int_t ret;
+    xqc_int_t         ret;
     xqc_frame_bytes_t recv_token;
 
     /* Token Length (i), Token (..) */
@@ -2424,12 +2424,12 @@ xqc_parse_new_token_frame(xqc_packet_in_t *packet_in, unsigned char *token, unsi
     xqc_memcpy(token, recv_token.data, recv_token.len);
     *token_len = recv_token.len;
 
-    packet_in->pos = (unsigned char *) p;
+    packet_in->pos = (unsigned char *)p;
 
     packet_in->pi_frame_types |= XQC_FRAME_BIT_NEW_TOKEN;
 
     xqc_log_event(conn->log, TRA_FRAMES_PROCESSED, XQC_FRAME_NEW_TOKEN,
-                  (uint64_t) recv_token.len, token);
+                  (uint64_t)recv_token.len, token);
     return XQC_OK;
 }
 
@@ -3116,8 +3116,8 @@ xqc_parse_path_abandon_frame(xqc_packet_in_t *packet_in,
     const unsigned char *p = packet_in->pos;
     const unsigned char *end = packet_in->last;
 
-    int vlen;
-    xqc_int_t ret;
+    int               vlen;
+    xqc_int_t         ret;
     xqc_frame_bytes_t reason;
 
     uint64_t frame_type = 0;
@@ -3147,7 +3147,7 @@ xqc_parse_path_abandon_frame(xqc_packet_in_t *packet_in,
         return ret;
     }
 
-    packet_in->pos = (unsigned char *) p;
+    packet_in->pos = (unsigned char *)p;
 
     packet_in->pi_frame_types |= XQC_FRAME_BIT_PATH_ABANDON;
 

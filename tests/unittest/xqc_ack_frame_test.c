@@ -901,6 +901,17 @@ xqc_test_ack_model_encode(uint64_t *state, const xqc_test_ack_model_t *m,
     return p - buf;
 }
 
+/*
+ * RFC 9000 Section 19.3: the ACK Delay times 2 to the power of the exponent,
+ * saturated where it does not fit in 64 bits
+ */
+static uint64_t
+xqc_test_ack_delay(uint64_t delay, uint64_t exponent)
+{
+    return delay > (XQC_MAX_UINT64_VALUE >> exponent) ? XQC_MAX_UINT64_VALUE
+                                                      : delay << exponent;
+}
+
 static xqc_bool_t
 xqc_test_ack_model_check(xqc_connection_t *conn, const xqc_test_ack_model_t *m,
                          const xqc_test_ack_expect_t *e,
@@ -925,7 +936,8 @@ xqc_test_ack_model_check(xqc_connection_t *conn, const xqc_test_ack_model_t *m,
         || path_id != (m->kind->mp ? m->path_id : 0)
         || ack_info->path_id != path_id || ack_info->largest_acked != m->largest
         || ack_info->ack_delay
-               != m->delay << conn->remote_settings.ack_delay_exponent
+               != xqc_test_ack_delay(m->delay,
+                                     conn->remote_settings.ack_delay_exponent)
         || ack_info->n_ranges != e->n_ranges || conn->conn_err != 0)
     {
         return XQC_FALSE;

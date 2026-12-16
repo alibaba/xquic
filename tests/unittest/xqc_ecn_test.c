@@ -3,6 +3,7 @@
  */
 
 #include <string.h>
+#include <arpa/inet.h>
 #include <CUnit/CUnit.h>
 
 #include "xqc_ecn_test.h"
@@ -13,6 +14,7 @@
 #include "src/common/utils/vint/xqc_variable_len_int.h"
 #include "src/transport/xqc_conn.h"
 #include "src/transport/xqc_engine.h"
+#include "src/transport/xqc_frame.h"
 #include "src/transport/xqc_frame_parser.h"
 #include "src/transport/xqc_multipath.h"
 #include "src/transport/xqc_packet_in.h"
@@ -621,6 +623,180 @@ xqc_test_ecn_ce_congestion_event(void)
     xqc_test_clock_stop();
 }
 
+/* packets first to last of the 1-RTT space, each in a datagram of its own */
+static void
+xqc_test_ecn_send_marked(xqc_connection_t *conn, xqc_packet_number_t first,
+                         xqc_packet_number_t last)
+{
+    xqc_send_ctl_t *send_ctl = conn->conn_initial_path->path_send_ctl;
+
+    for (xqc_packet_number_t pn = first; pn <= last; pn++) {
+        xqc_send_ctl_ecn_on_write(send_ctl);
+        CU_ASSERT_FATAL(xqc_test_ecn_send(conn, pn) != NULL);
+    }
+}
+
+/* an ACK frame of packets first to last, reporting the ECT(0) Count ect0 */
+static void
+xqc_test_ecn_ack_range(xqc_connection_t *conn, xqc_packet_number_t first,
+                       xqc_packet_number_t last, uint64_t ect0)
+{
+    xqc_send_ctl_t *send_ctl = conn->conn_initial_path->path_send_ctl;
+    xqc_pn_ctl_t   *pn_ctl = xqc_get_pn_ctl(conn, conn->conn_initial_path);
+    xqc_ack_info_t  ack_info;
+
+    memset(&ack_info, 0, sizeof(ack_info));
+    ack_info.pns = XQC_PNS_APP_DATA;
+    ack_info.n_ranges = 1;
+    ack_info.ranges[0].low = first;
+    ack_info.ranges[0].high = last;
+    ack_info.largest_acked = last;
+    ack_info.ecn_present = XQC_TRUE;
+    ack_info.ecn.ect0 = ect0;
+    CU_ASSERT_EQUAL(
+        xqc_send_ctl_on_ack_received(send_ctl, pn_ctl, conn->conn_send_queue,
+                                     &ack_info, xqc_test_clock_now(), XQC_TRUE),
+        XQC_OK);
+}
+
+/*
+ * The client of the server connection conn moves to ip and port: the
+ * PATH_RESPONSE to the PATH_CHALLENGE of the server validates the new
+ * address (RFC 9000 Section 9.3), which the path takes; the validation of
+ * its path MTU is left out.
+ */
+static void
+xqc_test_ecn_rebind(xqc_connection_t *conn, uint32_t ip, uint16_t port)
+{
+    xqc_path_ctx_t    *path = conn->conn_initial_path;
+    struct sockaddr_in addr;
+    unsigned char      frame[1 + XQC_PATH_CHALLENGE_DATA_LEN];
+    xqc_packet_in_t    packet_in;
+
+    xqc_memzero(&addr, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(ip);
+    CU_ASSERT_EQUAL(xqc_path_rebinding_on_authenticated_datagram(
+                        conn, path, (struct sockaddr *)&addr, sizeof(addr),
+                        XQC_PACKET_INITIAL_MIN_LENGTH, xqc_test_clock_now()),
+                    -XQC_EAGAIN);
+
+    frame[0] = 0x1b; /* PATH_RESPONSE */
+    memcpy(frame + 1, path->rebinding.challenge_data,
+           XQC_PATH_CHALLENGE_DATA_LEN);
+    memset(&packet_in, 0, sizeof(packet_in));
+    packet_in.pi_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+    packet_in.pi_path_id = XQC_INITIAL_PATH_ID;
+    packet_in.pos = frame;
+    packet_in.last = frame + sizeof(frame);
+    packet_in.pkt_recv_time = xqc_test_clock_now();
+    CU_ASSERT_EQUAL(xqc_process_path_response_frame(conn, &packet_in), XQC_OK);
+    CU_ASSERT(xqc_is_same_addr((struct sockaddr *)&addr,
+                               (struct sockaddr *)path->peer_addr));
+
+    xqc_path_rebinding_clear(path);
+    xqc_timer_unset(&path->path_send_ctl->path_timer_manager,
+                    XQC_TIMER_NAT_REBINDING);
+}
+
+/*
+ * A server connection on the virtual clock, its client at 192.0.2.1 port
+ * 4433, whose packets of the 1-RTT space were sent with ECT(0) and
+ * acknowledged with their marks: ECN is validated on the path.
+ */
+static xqc_connection_t *
+xqc_test_ecn_server_capable(void)
+{
+    xqc_connection_t   *conn = test_engine_connect();
+    xqc_path_ctx_t     *path;
+    struct sockaddr_in *peer;
+
+    CU_ASSERT_FATAL(conn != NULL);
+    path = conn->conn_initial_path;
+    conn->conn_type = XQC_CONN_TYPE_SERVER;
+    /* the PATH_CHALLENGE frames are drawn but not written */
+    conn->conn_flag &= ~XQC_CONN_FLAG_HANDSHAKE_CONFIRMED;
+    conn->conn_settings.disable_pn_skipping = 1;
+
+    peer = (struct sockaddr_in *)path->peer_addr;
+    xqc_memzero(path->peer_addr, sizeof(path->peer_addr));
+    peer->sin_family = AF_INET;
+    peer->sin_port = htons(4433);
+    peer->sin_addr.s_addr = htonl(0xc0000201);
+    path->peer_addrlen = sizeof(*peer);
+
+    xqc_test_ecn_send_marked(conn, 1, 3);
+    xqc_test_ecn_ack_range(conn, 1, 3, 3);
+    CU_ASSERT_EQUAL(path->path_send_ctl->ctl_ecn_state, XQC_ECN_STATE_CAPABLE);
+    return conn;
+}
+
+/*
+ * RFC 9000 Section 13.4.2: ECN is validated for each network path. A path
+ * that moves to a new peer IP address is validated again: its datagrams are
+ * marked ECT(0) as on a path not validated, and the ECN Counts already
+ * acknowledged, cumulative, stay the reference. Here the new path clears
+ * the marks: the next ACK frame reports no new one for the packets it
+ * acknowledges, the validation fails, and the marking stops.
+ */
+void
+xqc_test_ecn_rebinding_validation_fails(void)
+{
+    xqc_test_clock_start();
+    xqc_connection_t *conn = xqc_test_ecn_server_capable();
+    xqc_send_ctl_t   *send_ctl = conn->conn_initial_path->path_send_ctl;
+    xqc_packet_out_t *po;
+
+    /* 198.51.100.1, port 4433 */
+    xqc_test_ecn_rebind(conn, 0xc6336401, 4433);
+    CU_ASSERT_EQUAL(send_ctl->ctl_ecn_state, XQC_ECN_STATE_TESTING);
+    CU_ASSERT_EQUAL(send_ctl->ctl_ecn_testing_sent, 0);
+    CU_ASSERT_EQUAL(send_ctl->ctl_ecn_acked[XQC_PNS_APP_DATA].ect0, 3);
+
+    xqc_test_ecn_send_marked(conn, 4, 6);
+    xqc_test_ecn_ack_range(conn, 4, 6, 3);
+    CU_ASSERT_EQUAL(send_ctl->ctl_ecn_state, XQC_ECN_STATE_FAILED);
+
+    CU_ASSERT_EQUAL(xqc_send_ctl_ecn_on_write(send_ctl), XQC_ECN_NOT_ECT);
+    po = xqc_test_ecn_send(conn, 7);
+    CU_ASSERT_FATAL(po != NULL);
+    CU_ASSERT((po->po_flag & XQC_POF_ECN_ECT0) == 0);
+
+    xqc_engine_destroy(conn->engine);
+    xqc_test_clock_stop();
+}
+
+/*
+ * The same move with a new path that keeps the marks: the ECT(0) Count
+ * grows by the packets marked on it, and ECN is validated again. A new
+ * port alone, on the same network path, keeps the validation.
+ */
+void
+xqc_test_ecn_rebinding_revalidates(void)
+{
+    xqc_test_clock_start();
+    xqc_connection_t *conn = xqc_test_ecn_server_capable();
+    xqc_send_ctl_t   *send_ctl = conn->conn_initial_path->path_send_ctl;
+
+    /* 192.0.2.1, port 5555 */
+    xqc_test_ecn_rebind(conn, 0xc0000201, 5555);
+    CU_ASSERT_EQUAL(send_ctl->ctl_ecn_state, XQC_ECN_STATE_CAPABLE);
+
+    /* 198.51.100.1, port 4433 */
+    xqc_test_ecn_rebind(conn, 0xc6336401, 4433);
+    CU_ASSERT_EQUAL(send_ctl->ctl_ecn_state, XQC_ECN_STATE_TESTING);
+
+    xqc_test_ecn_send_marked(conn, 4, 6);
+    xqc_test_ecn_ack_range(conn, 4, 6, 6);
+    CU_ASSERT_EQUAL(send_ctl->ctl_ecn_state, XQC_ECN_STATE_CAPABLE);
+    CU_ASSERT_EQUAL(send_ctl->ctl_ecn_acked[XQC_PNS_APP_DATA].ect0, 6);
+    CU_ASSERT_EQUAL(xqc_send_ctl_ecn_on_write(send_ctl), XQC_ECN_ECT_0);
+
+    xqc_engine_destroy(conn->engine);
+    xqc_test_clock_stop();
+}
+
 static int                 g_ecn_mmsg_calls;
 static int                 g_ecn_mmsg_ex_calls;
 static unsigned int        g_ecn_mmsg_vlen[2];
@@ -847,9 +1023,14 @@ xqc_test_ecn_connect_ack_ext(xqc_engine_t *engine, uint8_t enable_ecn)
     return cid != NULL ? xqc_engine_conns_hash_find(engine, cid, 's') : NULL;
 }
 
-/* the server's transport parameters, with its extended_ack_features */
+/*
+ * the server's transport parameters: the extended_ack_features of
+ * draft-smith-quic-receive-ts-01 with its limit, and the limit of
+ * draft-ietf-quic-receive-ts-04 unless 0
+ */
 static void
-xqc_test_ecn_server_tp(xqc_connection_t *conn, uint64_t features)
+xqc_test_ecn_server_tp(xqc_connection_t *conn, uint64_t features,
+                       uint64_t draft04_limit)
 {
     xqc_transport_params_t params;
     uint8_t                buf[XQC_MAX_TRANSPORT_PARAM_BUF_LEN];
@@ -862,7 +1043,8 @@ xqc_test_ecn_server_tp(xqc_connection_t *conn, uint64_t features)
     xqc_cid_copy(&params.initial_source_connection_id,
                  &conn->dcid_set.current_dcid);
     params.extended_ack_features = features;
-    params.max_receive_timestamps_per_ack = 30;
+    params.legacy_max_timestamps = 30;
+    params.max_receive_timestamps_per_ack = draft04_limit;
     CU_ASSERT_EQUAL_FATAL(
         xqc_encode_transport_params(&params, XQC_TP_TYPE_ENCRYPTED_EXTENSIONS,
                                     buf, sizeof(buf), &len),
@@ -873,25 +1055,31 @@ xqc_test_ecn_server_tp(xqc_connection_t *conn, uint64_t features)
 /*
  * draft-smith-quic-receive-ts-01 Section 6: an endpoint with ECN enabled
  * accepts the ECN Counts in ACK_EXTENDED frames, and writes them only to a
- * peer that accepts them.
+ * peer that accepts them. A peer of draft-ietf-quic-receive-ts-04 gets its
+ * ACK frames instead, whose frame type tells whether they have ECN Counts.
  */
 void
 xqc_test_ecn_ack_ext_negotiation(void)
 {
     for (uint8_t ecn = 0; ecn <= 1; ecn++) {
         for (uint64_t peer = 2; peer <= 3; peer++) {
-            xqc_engine_t *engine = test_create_engine();
-            CU_ASSERT_FATAL(engine != NULL);
-            xqc_connection_t *conn = xqc_test_ecn_connect_ack_ext(engine, ecn);
-            CU_ASSERT_FATAL(conn != NULL);
+            for (int draft04 = 0; draft04 <= 1; draft04++) {
+                xqc_engine_t *engine = test_create_engine();
+                CU_ASSERT_FATAL(engine != NULL);
+                xqc_connection_t *conn
+                    = xqc_test_ecn_connect_ack_ext(engine, ecn);
+                CU_ASSERT_FATAL(conn != NULL);
 
-            CU_ASSERT_EQUAL(conn->local_settings.extended_ack_features,
-                            ecn ? 3 : 2);
-            xqc_test_ecn_server_tp(conn, peer);
-            CU_ASSERT_EQUAL(conn->conn_err, 0);
-            CU_ASSERT_EQUAL(conn->conn_settings.extended_ack_features, peer);
+                CU_ASSERT_EQUAL(conn->local_settings.extended_ack_features,
+                                ecn ? 3 : 2);
+                xqc_test_ecn_server_tp(conn, peer, draft04 ? 30 : 0);
+                CU_ASSERT_EQUAL(conn->conn_err, 0);
+                CU_ASSERT_EQUAL(conn->conn_settings.extended_ack_features,
+                                draft04 ? XQC_ACK_EXT_FEATURE_BIT_RECV_TS
+                                        : peer);
 
-            xqc_engine_destroy(engine);
+                xqc_engine_destroy(engine);
+            }
         }
     }
 }
@@ -928,9 +1116,10 @@ xqc_test_ecn_ack_ext_frame_counts(void)
             = XQC_ACK_EXT_FEATURE_BIT_RECV_TS
               | (accepts ? XQC_ACK_EXT_FEATURE_BIT_ENC_COUNT : 0);
         conn->conn_settings.max_receive_timestamps_per_ack = 30;
+        /* a peer of draft-smith-quic-receive-ts-01 only */
         conn->remote_settings.extended_ack_features
             = conn->conn_settings.extended_ack_features;
-        conn->remote_settings.max_receive_timestamps_per_ack = 30;
+        conn->remote_settings.max_receive_timestamps_per_ack = 0;
         conn->local_settings.max_receive_timestamps_per_ack = 30;
         conn->conn_create_time = 0;
         conn->conn_initial_path = path;

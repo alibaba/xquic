@@ -85,6 +85,7 @@ revision when a dependent protocol targets that exact version.
 | Protocol or capability | Governing draft | Primary implementation |
 |------------------------|-----------------|------------------------|
 | Reliable Stream Reset | [Implemented draft and applicable sections](transport/reliable-stream-reset.md#scope-and-authority) | `src/transport/xqc_stream.*`, frame and recovery paths |
+| QUIC receive timestamps | [Receive Timestamps `-04`, Sections 4–6.1](https://www.ietf.org/archive/id/draft-ietf-quic-receive-ts-04.html#section-4) | `src/transport/xqc_recv_timestamps_info.*`, ACK and PATH_ACK frame handling, transport parameters |
 | WebTransport over HTTP/3 | [Native and compatibility draft bindings](webtransport/protocol.md#scope-and-authority) | `src/webtransport/` |
 | Multipath QUIC | [Draft `-10` for the negotiated XQUIC version](https://datatracker.ietf.org/doc/html/draft-ietf-quic-multipath-10) | `src/transport/xqc_multipath.*`, `src/transport/scheduler/`, and `src/transport/reinjection_control/` |
 | MoQ Transport | [Draft-22 endpoint contract](moq/moqt-protocol.md) and [draft-05 media compatibility](moq/legacy-video.md#version-and-media-selection) | Optional `moq/` and `include/moq/`, enabled with `XQC_ENABLE_MOQ` |

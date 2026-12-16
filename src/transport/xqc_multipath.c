@@ -38,6 +38,7 @@ xqc_path_schedule_buf_destroy(xqc_path_ctx_t *path)
     }
 
     path->path_schedule_bytes = 0;
+    path->path_schedule_copies = 0;
 }
 
 void
@@ -48,6 +49,7 @@ xqc_path_schedule_buf_pre_destroy(xqc_send_queue_t *send_queue, xqc_path_ctx_t *
     }
 
     path->path_schedule_bytes = 0;
+    path->path_schedule_copies = 0;
 }
 
 void 
@@ -103,6 +105,19 @@ xqc_path_create(xqc_connection_t *conn, xqc_cid_t *scid, xqc_cid_t *dcid, uint64
     path->app_path_status_send_seq_num = 0;
     path->app_path_status_recv_seq_num = 0;
     path->path_id = path_id;
+
+    /*
+     * RFC 9000 Section 8.2.1 requires unpredictable challenge data.
+     * Generate it before claiming either CID so a failed read can be retried.
+     */
+    if (path_id != XQC_INITIAL_PATH_ID) {
+        xqc_int_t ret = xqc_generate_path_challenge_data(conn, path);
+        if (ret != XQC_OK) {
+            xqc_log(conn->log, XQC_LOG_ERROR,
+                    "|xqc_generate_path_challenge_data error|%d|", ret);
+            goto err;
+        }
+    }
 
     path->path_pn_ctl = xqc_pn_ctl_create(conn);
     if (path->path_pn_ctl == NULL) {
@@ -476,6 +491,16 @@ xqc_path_rebinding_commit_addr(xqc_connection_t *conn, xqc_path_ctx_t *path)
 {
     xqc_path_rebinding_t *rebinding = &path->rebinding;
 
+    /*
+     * RFC 9000 Section 13.4.2: ECN is validated for each network path, and
+     * the path to a new IP address is another one; a new port alone keeps it
+     */
+    if (!xqc_is_same_ip((struct sockaddr *)path->peer_addr,
+                        (struct sockaddr *)rebinding->addr))
+    {
+        xqc_send_ctl_ecn_restart(path->path_send_ctl);
+    }
+
     xqc_memcpy(path->peer_addr, rebinding->addr, rebinding->addrlen);
     path->peer_addrlen = rebinding->addrlen;
     path->addr_str_len = 0;
@@ -600,13 +625,6 @@ xqc_path_init(xqc_path_ctx_t *path, xqc_connection_t *conn)
         conn->validated_path_count++;
 
     } else {
-        /* generate random data for path challenge, store it to validate path_response */
-        ret = xqc_generate_path_challenge_data(conn, path);
-        if (ret != XQC_OK) {
-            xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_generate_path_challenge_data error|%d|", ret);
-            return ret;
-        }
-
         /* write path challenge frame & send immediately */
         ret = xqc_write_path_challenge_frame_to_packet(conn, path, path->app_path_status == XQC_APP_PATH_STATUS_STANDBY);
         if (ret != XQC_OK) {
@@ -1270,6 +1288,9 @@ xqc_path_send_buffer_append(xqc_path_ctx_t *path, xqc_packet_out_t *packet_out, 
 
     if (!(packet_out->po_flag & XQC_POF_IN_PATH_BUF_LIST)) {
         packet_out->po_flag |= XQC_POF_IN_PATH_BUF_LIST;
+        if (packet_out->po_origin) {
+            path->path_schedule_copies++;
+        }
 
         packet_out->po_cc_size = packet_out->po_used_size;
         if (XQC_IS_ACK_ELICITING(packet_out->po_frame_types)) {
@@ -1285,6 +1306,9 @@ xqc_path_send_buffer_remove(xqc_path_ctx_t *path, xqc_packet_out_t *packet_out)
 
     if (packet_out->po_flag & XQC_POF_IN_PATH_BUF_LIST) {
         packet_out->po_flag &= ~XQC_POF_IN_PATH_BUF_LIST;
+        if (packet_out->po_origin) {
+            path->path_schedule_copies--;
+        }
 
         if (XQC_IS_ACK_ELICITING(packet_out->po_frame_types)) {
             path->path_schedule_bytes -= packet_out->po_cc_size;
@@ -1326,6 +1350,25 @@ xqc_path_send_buffer_clear(xqc_connection_t *conn, xqc_path_ctx_t *path, xqc_lis
     path->path_schedule_bytes = 0;
 }
 
+
+/* whether the addresses have the same IP address, whatever their ports */
+xqc_bool_t
+xqc_is_same_ip(const struct sockaddr *sa1, const struct sockaddr *sa2)
+{
+    if (sa1->sa_family != sa2->sa_family) {
+        return XQC_FALSE;
+    }
+
+    if (sa1->sa_family == AF_INET6) {
+        return memcmp(&((const struct sockaddr_in6 *)sa1)->sin6_addr,
+                      &((const struct sockaddr_in6 *)sa2)->sin6_addr,
+                      sizeof(struct in6_addr))
+               == 0;
+    }
+
+    return ((const struct sockaddr_in *)sa1)->sin_addr.s_addr
+           == ((const struct sockaddr_in *)sa2)->sin_addr.s_addr;
+}
 
 xqc_bool_t
 xqc_is_same_addr(const struct sockaddr *sa1, const struct sockaddr *sa2)

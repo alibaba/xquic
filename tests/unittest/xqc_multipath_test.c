@@ -14,6 +14,7 @@
 #include "src/transport/xqc_packet_out.h"
 #include "src/transport/xqc_send_queue.h"
 #include "xqc_common_test.h"
+#include "xqc_random_test.h"
 
 /* the highest path ID of the test connection */
 #define XQC_TEST_MP_MAX_PATH_ID 1
@@ -414,6 +415,12 @@ xqc_test_multipath_pair_add_path(xqc_test_pair_t *pair)
                                          &conn->scid_set.user_scid, &path_id,
                                          XQC_APP_PATH_STATUS_AVAILABLE)
                     == XQC_OK);
+    path = xqc_conn_find_path_by_path_id(conn, path_id);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(path);
+    CU_ASSERT(path->path_state == XQC_PATH_STATE_VALIDATING);
+    CU_ASSERT(xqc_test_multipath_queued_frames(conn)
+              & XQC_FRAME_BIT_PATH_CHALLENGE);
+
     /* the event timer that the call sets goes off: PATH_CHALLENGE leaves */
     xqc_engine_main_logic(pair->client.engine);
     xqc_test_pair_exchange(pair);
@@ -426,6 +433,52 @@ xqc_test_multipath_pair_add_path(xqc_test_pair_t *pair)
     CU_ASSERT_PTR_NOT_NULL_FATAL(path);
     CU_ASSERT_FATAL(path->path_state == XQC_PATH_STATE_ACTIVE);
     return path_id;
+}
+
+static void
+xqc_test_multipath_unexpected_removal(const xqc_cid_t *scid, uint64_t path_id,
+                                      void *user_data)
+{
+    CU_FAIL("path removal during path creation");
+}
+
+/*
+ * A local failure before PATH_CHALLENGE leaves the only spare path ID
+ * unused. Once validation starts, draft-ietf-quic-multipath-10 Section 3.1
+ * consumes the ID even if validation fails.
+ */
+void
+xqc_test_multipath_challenge_retry(void)
+{
+    xqc_test_pair_t  *pair = xqc_test_multipath_pair();
+    xqc_connection_t *conn = pair->client.conn;
+    uint64_t          path_id = 99;
+    uint64_t          available;
+    int64_t           scids, dcids;
+    xqc_int_t         ret;
+
+    CU_ASSERT_FATAL(xqc_conn_get_available_path_id(conn, &available) == XQC_OK);
+    CU_ASSERT_FATAL(available == 1);
+    scids = xqc_cid_set_get_unused_cnt(&conn->scid_set, 1);
+    dcids = xqc_cid_set_get_unused_cnt(&conn->dcid_set, 1);
+    conn->transport_cbs.path_removed_notify
+        = xqc_test_multipath_unexpected_removal;
+
+    xqc_test_random_source_ends(pair->client.engine->rand_generator);
+    ret = xqc_conn_create_path(pair->client.engine, &conn->scid_set.user_scid,
+                               &path_id, XQC_APP_PATH_STATUS_AVAILABLE);
+    CU_ASSERT(ret == -XQC_EMP_CREATE_PATH);
+    CU_ASSERT(path_id == 99);
+    CU_ASSERT(conn->create_path_count == 1);
+    CU_ASSERT_PTR_NULL(xqc_conn_find_path_by_path_id(conn, 1));
+    CU_ASSERT(xqc_cid_set_get_unused_cnt(&conn->scid_set, 1) == scids);
+    CU_ASSERT(xqc_cid_set_get_unused_cnt(&conn->dcid_set, 1) == dcids);
+    CU_ASSERT(!(xqc_test_multipath_queued_frames(conn)
+                & (XQC_FRAME_BIT_PATH_CHALLENGE | XQC_FRAME_BIT_PATH_ABANDON)));
+    CU_ASSERT(pair->client.out_cnt == 0);
+
+    CU_ASSERT(xqc_test_multipath_pair_add_path(pair) == 1);
+    xqc_test_pair_destroy(pair);
 }
 
 /*

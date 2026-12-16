@@ -171,6 +171,7 @@ struct xqc_path_ctx_s {
     /* path send buffer, used to store packets scheduled to this path */
     xqc_list_head_t     path_schedule_buf[XQC_SEND_TYPE_N];
     uint32_t            path_schedule_bytes;
+    uint32_t            path_schedule_copies;
     xqc_list_head_t     path_reinj_tmp_buf;
 
     /* related structs */
@@ -225,6 +226,8 @@ typedef struct {
 } xqc_path_info_t;
 
 xqc_bool_t xqc_is_same_addr(const struct sockaddr *sa1, const struct sockaddr *sa2);
+xqc_bool_t xqc_is_same_ip(const struct sockaddr *sa1,
+                          const struct sockaddr *sa2);
 xqc_bool_t xqc_is_same_addr_as_any_path(xqc_connection_t *conn, const struct sockaddr *peer_addr);
 
 xqc_int_t xqc_generate_path_challenge_data(xqc_connection_t *conn, xqc_path_ctx_t *path);

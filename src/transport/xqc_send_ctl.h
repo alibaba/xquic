@@ -294,6 +294,8 @@ uint8_t  xqc_send_ctl_ecn_on_write(xqc_send_ctl_t *send_ctl);
 uint32_t xqc_send_ctl_ecn_burst_marks(xqc_send_ctl_t *send_ctl, uint32_t cnt);
 void     xqc_send_ctl_ecn_on_lost(xqc_send_ctl_t *send_ctl);
 
+void xqc_send_ctl_ecn_restart(xqc_send_ctl_t *send_ctl);
+
 void xqc_send_ctl_ecn_on_ack(xqc_send_ctl_t       *send_ctl,
                              const xqc_ack_info_t *ack_info,
                              uint64_t              acked_ect0,

@@ -287,8 +287,8 @@ case_test_case "negotiate_encoder_fec_scheme" \
 ```
 
 A case runs as it does alone with `--case`, whatever ran before it. Before
-its first `test_client` (`CLIENT_BIN`) or `demo_client` run, it starts the
-server that it needs with `case_test_start_server`, or calls
+its first `test_client` (`CLIENT_BIN`), `demo_client` or `mini_client` run,
+it starts the server that it needs with `case_test_start_server`, or calls
 `case_test_stop_server` when it needs none. `--case-isolation` of the
 architecture check rejects a case that runs a client first, and a case that
 reads `clog`, `slog`, `stdlog` or `svr_stdlog` without running a client or

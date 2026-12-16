@@ -1226,12 +1226,12 @@ end
 
 # A case runs as it does alone (--case): a client run must not reach the
 # server that an earlier case left running. Before its first client run,
-# test_client (CLIENT_BIN) or demo_client, a case starts the server it
-# needs, or stops the one left running when it needs none, directly or in a
-# function of its runner that it calls; and a case that runs neither does
-# not read the endpoint logs that an earlier case wrote.
+# test_client (CLIENT_BIN), demo_client or mini_client, a case starts the
+# server it needs, or stops the one left running when it needs none,
+# directly or in a function of its runner that it calls; and a case that
+# runs neither does not read the endpoint logs that an earlier case wrote.
 CASE_SERVER_STEP = /\b(?:case_test_start_server|case_test_stop_server|case_test_record_server)\b|\bCASE_TEST_SERVER_PID=/
-CASE_CLIENT_RUN = %r{\$\{?CLIENT_BIN\b|/demo_client\b}
+CASE_CLIENT_RUN = %r{\$\{?CLIENT_BIN\b|/(?:demo|mini)_client\b}
 CASE_ENDPOINT_LOG = /\b(?:clog|slog|stdlog|svr_stdlog)\b/
 
 def shell_functions(text)
@@ -1367,6 +1367,15 @@ def case_isolation_selftest(root)
     {
         "${build_dir}/demo/demo_client" -l d > stdlog
     }
+    mini_client_only()
+    {
+        "${build_dir}/mini/mini_client" > stdlog 2>&1
+    }
+    stop_then_mini_client()
+    {
+        case_test_stop_server
+        "${build_dir}/mini/mini_client" > stdlog 2>&1
+    }
     no_client()
     {
         python3 selftest.py
@@ -1385,13 +1394,17 @@ def case_isolation_selftest(root)
     case_test_case "helper_client_first" --id native \
         --run helper_client_first
     case_test_case "demo_client_only" --id native --run demo_client_only
+    case_test_case "mini_client_only" --id native --run mini_client_only
+    case_test_case "stop_then_mini_client" --id native \
+        --run stop_then_mini_client
     case_test_case "no_client" --id native --run no_client
     case_test_case "log_only" --id native --run log_only
   SH
 
   violations = case_isolation_violations("selftest", File.read(runner))
-  flagged = violations.map { |violation| violation[/case (\S+) (?:runs|reads)/, 1] }
-  expected = %w[client_only client_then_start helper_client_first demo_client_only log_only]
+  flagged = violations.map { |violation| violation[/case (\S+ (?:runs|reads))/, 1] }
+  expected = ["client_only runs", "client_then_start runs", "helper_client_first runs",
+              "demo_client_only runs", "mini_client_only runs", "log_only reads"]
   unless flagged == expected
     raise "case isolation flagged #{flagged.inspect}, expected #{expected.inspect}\n#{violations.join("\n")}"
   end

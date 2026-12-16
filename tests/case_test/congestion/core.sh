@@ -31,6 +31,9 @@ fi
 
 case_congestion_core_BBR_()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "BBR with cwnd compensation ...\c"
@@ -48,6 +51,9 @@ fi
 
 case_congestion_core_BBRv2()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "BBRv2 ...\c"
@@ -65,6 +71,9 @@ fi
 
 case_congestion_core_BBRv2_()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "BBRv2+ ...\c"
@@ -82,6 +91,9 @@ fi
 
 case_congestion_core_reno_with_pacing()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "Reno with pacing ...\c"
@@ -99,6 +111,9 @@ fi
 
 case_congestion_core_reno_without_pacing()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "Reno without pacing ...\c"
@@ -117,6 +132,9 @@ fi
 
 case_congestion_core_cubic_with_pacing()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 
 clear_log
@@ -135,6 +153,9 @@ fi
 
 case_congestion_core_cubic_without_pacing()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "Cubic without pacing ...\c"
@@ -152,6 +173,9 @@ fi
 
 case_congestion_core_unlimited_cc()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "unlimited_cc...\c"
@@ -169,6 +193,9 @@ fi
 
 case_congestion_core_copa_with_default_parameters()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "Copa with default parameters (delta=0.05, ai_unit=1.0) ...\c"
@@ -186,6 +213,9 @@ fi
 
 case_congestion_core_copa_with_customized_parameters()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "Copa with customized parameters (delta=0.5, ai_unit=5.0) ...\c"
@@ -204,6 +234,9 @@ fi
 
 case_congestion_core_low_delay_settings()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 
 clear_log
@@ -223,6 +256,9 @@ fi
 
 case_congestion_core_spurious_loss_detect_on()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 
 clear_log
@@ -261,6 +297,9 @@ fi
 
 case_congestion_core__3_percent_loss()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "3% loss ...\c"
@@ -278,6 +317,9 @@ fi
 
 case_congestion_core__10_percent_loss()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 result=`${CLIENT_BIN} -s 10240000 -t 5 -l e -E -d 100|grep ">>>>>>>> pass"`
@@ -342,10 +384,66 @@ fi
 # RFC 9000 Section 14.4: the loss of a PMTU probe SHOULD NOT trigger a
 # congestion control reaction. The client path drops every datagram above
 # 1300 bytes, which only PMTUD probes exceed.
+
+# Identify probes from the encrypted datagram length recorded at send time.
+# PMTUD uses short-header packets in the application packet number space (2).
+case_congestion_core_check_probe_loss()
+{
+LC_ALL=C awk -F'|' '
+function field(prefix,    i) {
+    for (i = 1; i <= NF; i++) {
+        if (index($i, prefix) == 1) {
+            return substr($i, length(prefix) + 1)
+        }
+    }
+    return ""
+}
+function loss_key() {
+    return field("pns:") ":" field("pkt_num:")
+}
+FNR == NR {
+    if (index($0, "|enc_size:") && index($0, "|pkt_type:SHORT_HEADER|") &&
+        field("enc_size:") + 0 > 1300) {
+        probe["2:" field("pkt_num:")] = 1
+    } else if (index($0, "|PMTUD probe lost|")) {
+        reported_probe[loss_key()] = 1
+    } else if (index($0, "|mark lost|")) {
+        marked_sent[field("po_sent_time:")] = 1
+    }
+    next
+}
+index($0, "|PMTUD probe lost|") && (loss_key() in probe) {
+    saw_probe_loss = 1
+}
+index($0, "|mark lost|") && (loss_key() in probe || loss_key() in reported_probe) {
+    print
+    failed = 1
+}
+index($0, "|OnLostDetection|largest_lost sent time: ") {
+    sent = field("largest_lost sent time: ")
+    sub(/[^0-9]+$/, "", sent)
+    if (!(sent in marked_sent)) {
+        print
+        failed = 1
+    }
+}
+END {
+    if (!saw_probe_loss) {
+        print "No lost PMTUD probe matched an oversized send"
+        failed = 1
+    }
+    if (failed) {
+        exit 1
+    }
+}' "$1" "$1"
+}
+
 case_congestion_core_lost_pmtud_probe_no_congestion_event()
 {
-# 804 happy path: the probes are lost, the transfer completes, and no packet
-# is marked lost, so no congestion event starts.
+# 804 happy path: the probes are lost, the transfer completes, and no probe
+# is marked lost or starts a congestion event. The loopback may also drop
+# ordinary packets when an endpoint falls behind: those are marked lost and
+# may start congestion events, which must then come from them.
 case_test_stop_server
 rm -rf tp_localhost test_session xqc_token
 case_test_start_server ${SERVER_BIN} -l d -e --pmtud 1 > /dev/null
@@ -354,17 +452,15 @@ clear_log
 echo -e "lost PMTUD probes start no congestion event ...\c"
 ${CLIENT_BIN} -s 1024000 -l d -t 1 -E --pmtud 1 -x 804 > stdlog
 result=`grep ">>>>>>>> pass:1" stdlog`
-probe_lost=`grep -a "|PMTUD probe lost|" clog`
-marked=`grep -a "|mark lost|" clog`
-cc_event=`grep -a "|OnLostDetection|" clog`
+local probe_status=0
+case_congestion_core_check_probe_loss clog || probe_status=$?
 errlog=`grep_err_log`
-if [ -z "$errlog" ] && [ -n "$result" ] && [ -n "$probe_lost" ] \
-    && [ -z "$marked" ] && [ -z "$cc_event" ]; then
+if [ -z "$errlog" ] && [ -n "$result" ] && [ "$probe_status" -eq 0 ]; then
     echo ">>>>>>>> pass:1"
     case_print_result "lost_pmtud_probe_no_congestion_event" "pass"
 else
-    echo ">>>>>>>> pass:0 (result:${result:+y} probe_lost:${probe_lost:+y}" \
-        "marked:${marked:+y} cc_event:${cc_event:+y} errlog:${errlog:+y})"
+    echo ">>>>>>>> pass:0 (result:${result:+y} probe_status:$probe_status" \
+        "errlog:${errlog:+y})"
     case_print_result "lost_pmtud_probe_no_congestion_event" "fail"
 fi
 grep_err_log
@@ -397,11 +493,6 @@ else
     case_print_result "lost_data_packet_congestion_event" "fail"
 fi
 grep_err_log
-}
-
-case_test_group_setup()
-{
-    case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
 }
 
 case_test_case "BBR" --id native --mode self-reporting --run case_congestion_core_BBR

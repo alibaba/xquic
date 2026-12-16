@@ -17,6 +17,7 @@
 #include "src/transport/xqc_timer.h"
 #include "src/congestion_control/xqc_new_reno.h"
 #include "src/transport/xqc_packet_parser.h"
+#include "src/transport/xqc_frame.h"
 #include "xqc_common_test.h"
 
 xqc_int_t xqc_need_padding(xqc_connection_t *conn, xqc_packet_out_t *packet_out);
@@ -31,6 +32,28 @@ xqc_test_engine_create()
     engine = NULL;
 }
 
+
+void
+xqc_test_engine_unregister_alpn(void)
+{
+    xqc_engine_t *engine = test_create_engine();
+    CU_ASSERT_FATAL(engine != NULL);
+
+    /*
+     * test_create_engine() registers "transport": a NULL name must not be
+     * compared
+     */
+    CU_ASSERT(xqc_engine_unregister_alpn(engine, NULL, 9) == -XQC_EPARAM);
+    CU_ASSERT(xqc_engine_unregister_alpn(engine, "transport", 0)
+              == -XQC_EPARAM);
+
+    /* the registration is still there */
+    CU_ASSERT(xqc_engine_unregister_alpn(engine, "transport", 9) == XQC_OK);
+    CU_ASSERT(xqc_engine_unregister_alpn(engine, "transport", 9)
+              == -XQC_EALPN_NOT_REGISTERED);
+
+    xqc_engine_destroy(engine);
+}
 
 #define XQC_TEST_SHORT_HEADER_PACKET_A "\x40\xAB\x3f\x12\x0a\xcd\xef\x00\x89"
 #define XQC_TEST_LONG_HEADER_PACKET_B "\xC0\xFF\x00\x00\x1D\x08\xAB\x3f\x12\x0a\xcd\xef\x00\x89\x08\xAB\x3f\x12\x0a\xcd\xef\x00\x89"
@@ -578,6 +601,247 @@ xqc_test_rebinding_sender_error_clears_candidate()
     xqc_engine_destroy(conn->engine);
 }
 
+
+/* the PATH_CHALLENGE frames of a candidate: its address and MTU probes */
+#define XQC_TEST_REBINDING_PROBES (2 + XQC_REBINDING_MAX_MTU_PROBE_RETRIES)
+
+/* count the PATH_RESPONSEs that xqc_process_path_response_frame() ignores */
+static void
+xqc_test_rebinding_log(xqc_log_level_t lvl, const void *buf, size_t size,
+                       void *user_data)
+{
+    int *unmatched = user_data;
+    char line[XQC_MAX_LOG_LEN + 1];
+
+    size = xqc_min(size, sizeof(line) - 1);
+    memcpy(line, buf, size);
+    line[size] = '\0';
+    if (strstr(line, "|no match path challenge data|") != NULL) {
+        (*unmatched)++;
+    }
+}
+
+static xqc_log_callbacks_t xqc_test_rebinding_log_cbs = {
+    .xqc_log_write_err = xqc_test_rebinding_log,
+};
+
+/* a PATH_RESPONSE frame echoing data, received at now on the initial path */
+static xqc_int_t
+xqc_test_rebinding_response_recv(xqc_connection_t    *conn,
+                                 const unsigned char *data, xqc_usec_t now)
+{
+    unsigned char   frame[1 + XQC_PATH_CHALLENGE_DATA_LEN];
+    xqc_packet_in_t packet_in;
+
+    frame[0] = 0x1b;
+    memcpy(frame + 1, data, XQC_PATH_CHALLENGE_DATA_LEN);
+
+    memset(&packet_in, 0, sizeof(packet_in));
+    packet_in.pi_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+    packet_in.pi_path_id = XQC_INITIAL_PATH_ID;
+    packet_in.pos = frame;
+    packet_in.last = frame + sizeof(frame);
+    packet_in.pkt_recv_time = now;
+
+    return xqc_process_path_response_frame(conn, &packet_in);
+}
+
+/* the NAT rebinding timer of path fires; returns the time it fires at */
+static xqc_usec_t
+xqc_test_rebinding_timeout(xqc_path_ctx_t *path)
+{
+    xqc_timer_manager_t *timers = &path->path_send_ctl->path_timer_manager;
+    xqc_timer_t         *timer = &timers->timer[XQC_TIMER_NAT_REBINDING];
+    xqc_usec_t           expire = timer->expire_time;
+
+    CU_ASSERT_FATAL(timer->timer_is_set);
+    xqc_timer_unset(timers, XQC_TIMER_NAT_REBINDING);
+    timer->timeout_cb(XQC_TIMER_NAT_REBINDING, expire, timer->user_data);
+    return expire;
+}
+
+/*
+ * A server connection, on the virtual clock from now, whose client moved to a
+ * new address after sending 399 bytes from it, too few for the address probe
+ * to be expanded. The PATH_RESPONSE to the address probe validated the
+ * address, and the first MTU probe followed. The PATH_CHALLENGE frames are
+ * not written, as the handshake is not confirmed, but their payloads are
+ * drawn as when they are. probes[0] receives the payload of the address
+ * probe, probes[1] that of the MTU probe. unmatched counts the PATH_RESPONSEs
+ * ignored.
+ */
+static xqc_connection_t *
+xqc_test_rebinding_mtu_validating(
+    xqc_usec_t now, int *unmatched,
+    unsigned char probes[][XQC_PATH_CHALLENGE_DATA_LEN])
+{
+    xqc_connection_t  *conn = test_engine_connect();
+    xqc_path_ctx_t    *path;
+    struct sockaddr_in addr;
+
+    if (conn == NULL) {
+        return NULL;
+    }
+
+    path = conn->conn_initial_path;
+    conn->conn_type = XQC_CONN_TYPE_SERVER;
+    conn->conn_flag &= ~XQC_CONN_FLAG_HANDSHAKE_CONFIRMED;
+    conn->log->log_callbacks = &xqc_test_rebinding_log_cbs;
+    conn->log->user_data = unmatched;
+
+    xqc_memzero(&addr, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(4433);
+    CU_ASSERT_EQUAL(
+        xqc_path_rebinding_on_authenticated_datagram(
+            conn, path, (struct sockaddr *)&addr, sizeof(addr), 399, now),
+        -XQC_EAGAIN);
+    CU_ASSERT_EQUAL(path->rebinding.state, XQC_REBINDING_ADDRESS_VALIDATING);
+    memcpy(probes[0], path->rebinding.challenge_data,
+           XQC_PATH_CHALLENGE_DATA_LEN);
+
+    CU_ASSERT_EQUAL(xqc_test_rebinding_response_recv(conn, probes[0], now),
+                    XQC_OK);
+    CU_ASSERT_EQUAL(path->rebinding.state, XQC_REBINDING_MTU_VALIDATING);
+    CU_ASSERT_EQUAL(path->rebinding.valid, 1);
+    CU_ASSERT_TRUE(xqc_timer_is_set(&path->path_send_ctl->path_timer_manager,
+                                    XQC_TIMER_NAT_REBINDING));
+    memcpy(probes[1], path->rebinding.challenge_data,
+           XQC_PATH_CHALLENGE_DATA_LEN);
+    CU_ASSERT(memcmp(probes[1], probes[0], XQC_PATH_CHALLENGE_DATA_LEN) != 0);
+
+    return conn;
+}
+
+/*
+ * RFC 9000 Section 8.2.3: the path MTU of a NAT rebinding candidate validated
+ * by an unexpanded PATH_CHALLENGE is validated by MTU probes, one more each
+ * time the last one stays unanswered for 3 PTOs, each with a new payload. A
+ * late PATH_RESPONSE to any of them validates the path MTU, and the
+ * PATH_RESPONSE frames that come after it to the other PATH_CHALLENGE frames
+ * of the candidate change nothing and are not ignored as echoing none.
+ */
+void
+xqc_test_rebinding_earlier_mtu_probe_response(void)
+{
+    unsigned char probes[XQC_TEST_REBINDING_PROBES]
+                        [XQC_PATH_CHALLENGE_DATA_LEN];
+    xqc_connection_t *conn;
+    xqc_path_ctx_t   *path;
+    xqc_usec_t        now;
+    int               unmatched, answered, i;
+
+    for (answered = 1; answered < XQC_TEST_REBINDING_PROBES; answered++) {
+        now = 1000000;
+        unmatched = 0;
+        conn = xqc_test_rebinding_mtu_validating(now, &unmatched, probes);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+        path = conn->conn_initial_path;
+
+        for (i = 2; i < XQC_TEST_REBINDING_PROBES; i++) {
+            now = xqc_test_rebinding_timeout(path);
+            CU_ASSERT_EQUAL(path->rebinding.state,
+                            XQC_REBINDING_MTU_VALIDATING);
+            memcpy(probes[i], path->rebinding.challenge_data,
+                   XQC_PATH_CHALLENGE_DATA_LEN);
+            CU_ASSERT(
+                memcmp(probes[i], probes[i - 1], XQC_PATH_CHALLENGE_DATA_LEN)
+                != 0);
+        }
+
+        CU_ASSERT_EQUAL(
+            xqc_test_rebinding_response_recv(conn, probes[answered], now + 1),
+            XQC_OK);
+        CU_ASSERT_EQUAL(path->rebinding.state, XQC_REBINDING_IDLE);
+        CU_ASSERT_FALSE(xqc_timer_is_set(
+            &path->path_send_ctl->path_timer_manager, XQC_TIMER_NAT_REBINDING));
+
+        for (i = 0; i < XQC_TEST_REBINDING_PROBES; i++) {
+            CU_ASSERT_EQUAL(
+                xqc_test_rebinding_response_recv(conn, probes[i], now + 2),
+                XQC_OK);
+        }
+        CU_ASSERT_EQUAL(path->rebinding.state, XQC_REBINDING_IDLE);
+        CU_ASSERT_EQUAL(path->rebinding.valid, 1);
+#ifndef XQC_DISABLE_LOG
+        CU_ASSERT_EQUAL(unmatched, 0);
+#endif
+
+        xqc_engine_destroy(conn->engine);
+    }
+}
+
+/*
+ * The PATH_RESPONSE to the address probe of a candidate, which was not
+ * expanded, does not validate the path MTU, and data that no PATH_CHALLENGE
+ * carried is ignored. Once the MTU probes run out, PATH_RESPONSE frames to
+ * the candidate's PATH_CHALLENGE frames validate nothing, and once another
+ * candidate starts, they echo none.
+ */
+void
+xqc_test_rebinding_mtu_probe_response_mismatch(void)
+{
+    unsigned char probes[XQC_TEST_REBINDING_PROBES]
+                        [XQC_PATH_CHALLENGE_DATA_LEN];
+    unsigned char        other[XQC_PATH_CHALLENGE_DATA_LEN];
+    xqc_timer_manager_t *timers;
+    xqc_connection_t    *conn;
+    xqc_path_ctx_t      *path;
+    struct sockaddr_in   addr;
+    xqc_usec_t           now = 1000000;
+    int                  unmatched = 0, i;
+
+    conn = xqc_test_rebinding_mtu_validating(now, &unmatched, probes);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    path = conn->conn_initial_path;
+    timers = &path->path_send_ctl->path_timer_manager;
+    now = xqc_test_rebinding_timeout(path);
+
+    CU_ASSERT_EQUAL(xqc_test_rebinding_response_recv(conn, probes[0], now),
+                    XQC_OK);
+    CU_ASSERT_EQUAL(path->rebinding.state, XQC_REBINDING_MTU_VALIDATING);
+    CU_ASSERT_TRUE(xqc_timer_is_set(timers, XQC_TIMER_NAT_REBINDING));
+
+    memcpy(other, probes[1], sizeof(other));
+    other[0] ^= 0xff;
+    CU_ASSERT_EQUAL(xqc_test_rebinding_response_recv(conn, other, now), XQC_OK);
+    CU_ASSERT_EQUAL(path->rebinding.state, XQC_REBINDING_MTU_VALIDATING);
+    CU_ASSERT_TRUE(xqc_timer_is_set(timers, XQC_TIMER_NAT_REBINDING));
+#ifndef XQC_DISABLE_LOG
+    CU_ASSERT_EQUAL(unmatched, 1);
+#endif
+
+    for (i = 2; i < XQC_TEST_REBINDING_PROBES; i++) {
+        now = xqc_test_rebinding_timeout(path);
+    }
+    CU_ASSERT_EQUAL(path->rebinding.state, XQC_REBINDING_IDLE);
+    CU_ASSERT_FALSE(xqc_timer_is_set(timers, XQC_TIMER_NAT_REBINDING));
+
+    CU_ASSERT_EQUAL(xqc_test_rebinding_response_recv(conn, probes[1], now),
+                    XQC_OK);
+    CU_ASSERT_EQUAL(path->rebinding.state, XQC_REBINDING_IDLE);
+    CU_ASSERT_EQUAL(path->rebinding.valid, 1);
+#ifndef XQC_DISABLE_LOG
+    CU_ASSERT_EQUAL(unmatched, 1);
+#endif
+
+    xqc_memzero(&addr, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(4434);
+    CU_ASSERT_EQUAL(
+        xqc_path_rebinding_on_authenticated_datagram(
+            conn, path, (struct sockaddr *)&addr, sizeof(addr), 399, now),
+        -XQC_EAGAIN);
+    CU_ASSERT_EQUAL(xqc_test_rebinding_response_recv(conn, probes[1], now),
+                    XQC_OK);
+    CU_ASSERT_EQUAL(path->rebinding.state, XQC_REBINDING_ADDRESS_VALIDATING);
+    CU_ASSERT_EQUAL(path->rebinding.valid, 1);
+#ifndef XQC_DISABLE_LOG
+    CU_ASSERT_EQUAL(unmatched, 2);
+#endif
+
+    xqc_engine_destroy(conn->engine);
+}
 
 void
 xqc_test_engine_packet_process()

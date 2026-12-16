@@ -425,6 +425,12 @@ xqc_write_ack_to_one_packet(xqc_connection_t *conn, xqc_packet_out_t *packet_out
         goto error;
     }
 
+    if (conn->conn_settings.extended_ack_features) {
+        ret += xqc_append_ack_timestamps(conn, packet_out, ret, path,
+                                         &pn_ctl->ctl_recv_record[pns],
+                                         largest_ack);
+    }
+
     xqc_log(conn->log, XQC_LOG_DEBUG, "|ack_size:%ui|path:%ui|path_largest_recv:%ui|frame_largest_recv:%ui|", 
                 ret, path->path_id, path->path_send_ctl->ctl_largest_received[pns], xqc_recv_record_largest(&pn_ctl->ctl_recv_record[pns]));
 
@@ -687,16 +693,14 @@ xqc_write_ack_or_mp_ack_or_ext_ack_to_packets(xqc_connection_t *conn)
             }
 
             /* Acknowledgements of Initial and Handshake packets MUST be carried using ACK frames */
-            if (pkt_type > XQC_PTYPE_HSK && conn->enable_multipath == XQC_CONN_MP_ENABLED) {
-                is_mp_ack = 1;
-            } else if ((conn->conn_settings.extended_ack_features & XQC_ACK_EXT_FEATURE_BIT_RECV_TS)
-                        && pns == XQC_PNS_APP_DATA
-                        && xqc_recv_timestamps_info_length(path->recv_ts_info) > 0)
-            {
-                /* ENC count is not supported */
-                is_ext_ack = 1;
-            }
-            
+            is_mp_ack = pns == XQC_PNS_APP_DATA
+                        && conn->enable_multipath == XQC_CONN_MP_ENABLED;
+            is_ext_ack
+                = pns == XQC_PNS_APP_DATA && !is_mp_ack
+                  && conn->conn_settings.extended_ack_features
+                  && !conn->remote_settings.max_receive_timestamps_per_ack
+                  && xqc_recv_timestamps_info_length(path->recv_ts_info);
+
 path_buffer:
             /* Try to attach ack or mp_ack to packet_out in path_buffer */
             xqc_list_for_each_safe(pos, next, &path->path_schedule_buf[XQC_SEND_TYPE_NORMAL]) {
@@ -1853,6 +1857,11 @@ xqc_write_ack_mp_to_one_packet(xqc_connection_t *conn, xqc_path_ctx_t *path,
                                &has_gap, &largest_ack);
     if (ret < 0) {
         goto error;
+    }
+    if (conn->conn_settings.extended_ack_features) {
+        ret += xqc_append_ack_timestamps(conn, packet_out, ret, path,
+                                         &pn_ctl->ctl_recv_record[pns],
+                                         largest_ack);
     }
     xqc_log(conn->log, XQC_LOG_DEBUG, "|path:%ui|ack_size:%ui|", path->path_id, ret);
 

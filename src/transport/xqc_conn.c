@@ -325,20 +325,12 @@ xqc_server_set_conn_settings(xqc_engine_t *engine, const xqc_conn_settings_t *se
     engine->default_conn_settings.reinj_ctl_callback = settings->reinj_ctl_callback;
     engine->default_conn_settings.mp_enable_reinjection = settings->mp_enable_reinjection;
 
-    if ((settings->extended_ack_features & XQC_ACK_EXT_FEATURE_BIT_RECV_TS) 
-        && !settings->enable_multipath)
-    {
-        /* 
-         * Bit 1 indicates whether Receive Timestamps are enabled.
-         * Currently, we only use receive_timestamps features, so set extended_ack_features = XQC_ACK_EXT_FEATURE_BIT_RECV_TS.
-         * 
-         * Besides, multipath-quic and ack_ext are incompatible right now, disable ack_ext when enable multipath.
-         * TODO: coordinate them in the future.
-         */
-        engine->default_conn_settings.extended_ack_features = XQC_ACK_EXT_FEATURE_BIT_RECV_TS;
-        engine->default_conn_settings.max_receive_timestamps_per_ack = settings->max_receive_timestamps_per_ack;
-        engine->default_conn_settings.receive_timestamps_exponent = settings->receive_timestamps_exponent;
-    }
+    engine->default_conn_settings.extended_ack_features
+        = settings->extended_ack_features & XQC_ACK_EXT_FEATURE_BIT_RECV_TS;
+    engine->default_conn_settings.max_receive_timestamps_per_ack
+        = settings->max_receive_timestamps_per_ack;
+    engine->default_conn_settings.receive_timestamps_exponent
+        = settings->receive_timestamps_exponent;
 
     if (settings->ack_frequency > 0) {
         engine->default_conn_settings.ack_frequency = settings->ack_frequency;
@@ -697,7 +689,7 @@ static void
 xqc_conn_set_ack_ext_local_settings(xqc_trans_settings_t *local_settings, const xqc_conn_settings_t *settings)
 {
     if (settings->extended_ack_features & XQC_ACK_EXT_FEATURE_BIT_RECV_TS) {
-        local_settings->extended_ack_features = 2;
+        local_settings->extended_ack_features = XQC_ACK_EXT_FEATURE_BIT_RECV_TS;
         /*
          * Clamp to the fixed report array capacity. The clamped value is
          * also what the local transport parameters advertise, so the
@@ -706,7 +698,9 @@ xqc_conn_set_ack_ext_local_settings(xqc_trans_settings_t *local_settings, const 
         local_settings->max_receive_timestamps_per_ack
             = xqc_min(settings->max_receive_timestamps_per_ack,
                       XQC_MAX_RECEIVE_TIMESTAMPS_PER_ACK);
-        local_settings->receive_timestamps_exponent = settings->receive_timestamps_exponent;
+        local_settings->receive_timestamps_exponent
+            = xqc_min(settings->receive_timestamps_exponent,
+                      XQC_MAX_RECEIVE_TIMESTAMPS_EXPONENT);
     }
 }
 
@@ -5013,15 +5007,21 @@ xqc_conn_record_single(xqc_connection_t *c, xqc_packet_in_t *packet_in)
     xqc_pkt_num_space_t pns = packet_in->pi_pkt.pkt_pns;
     xqc_packet_number_t pkt_num = packet_in->pi_pkt.pkt_num;
 
-    /* only recording the receive timestamp of pkt in app data space */
-    if ((c->conn_settings.extended_ack_features & XQC_ACK_EXT_FEATURE_BIT_RECV_TS)
-        && pns == XQC_PNS_APP_DATA)
-    {
-        xqc_recv_timestamps_info_add_pkt(path->recv_ts_info, pkt_num, packet_in->pkt_recv_time);
-    }
-
     range_status = xqc_recv_record_add(&pn_ctl->ctl_recv_record[pns], pkt_num);
     if (range_status == XQC_PKTRANGE_OK) {
+        if (c->conn_settings.extended_ack_features && path->recv_ts_info
+            && pns == XQC_PNS_APP_DATA)
+        {
+            if (c->remote_settings.max_receive_timestamps_per_ack) {
+                xqc_recv_timestamps_info_push(path->recv_ts_info, pkt_num,
+                                              packet_in->pkt_recv_time);
+
+            } else {
+                xqc_recv_timestamps_info_add_pkt(path->recv_ts_info, pkt_num,
+                                                 packet_in->pkt_recv_time);
+            }
+        }
+
         /*
          * RFC 9000 Section 13.2.5: the ACK Delay counts from the receipt of
          * the packet with the largest packet number, the Largest
@@ -6257,7 +6257,10 @@ xqc_conn_get_local_transport_params(xqc_connection_t *conn, xqc_transport_params
     xqc_memcpy(params->conn_options, settings->conn_options, 
                sizeof(uint32_t) * settings->conn_option_num);
 
+    /* Offering multipath does not rule out a legacy single-path peer. */
     params->extended_ack_features = settings->extended_ack_features;
+    params->legacy_max_timestamps = settings->max_receive_timestamps_per_ack;
+    params->legacy_ts_exponent = settings->receive_timestamps_exponent;
     params->max_receive_timestamps_per_ack = settings->max_receive_timestamps_per_ack;
     params->receive_timestamps_exponent = settings->receive_timestamps_exponent;
 
@@ -6570,17 +6573,6 @@ xqc_conn_tls_transport_params_cb(const uint8_t *tp, size_t len, void *user_data)
             "|1RTT_transport_params|max_datagram_frame_size:%ui|",
             conn->remote_settings.max_datagram_frame_size);
 
-    if ((conn->local_settings.extended_ack_features & XQC_ACK_EXT_FEATURE_BIT_RECV_TS)
-            && (conn->remote_settings.extended_ack_features & XQC_ACK_EXT_FEATURE_BIT_RECV_TS)
-            && conn->remote_settings.max_receive_timestamps_per_ack > 0)
-    {
-        conn->conn_settings.extended_ack_features = 2;
-        conn->conn_settings.max_receive_timestamps_per_ack =
-            conn->remote_settings.max_receive_timestamps_per_ack;
-        conn->conn_settings.receive_timestamps_exponent =
-            conn->remote_settings.receive_timestamps_exponent;
-    }
-
     /* save no crypto flag */
     if (params.no_crypto == 1) {
         conn->remote_settings.no_crypto = 1;
@@ -6640,6 +6632,28 @@ xqc_conn_tls_transport_params_cb(const uint8_t *tp, size_t len, void *user_data)
                 "|enable multipath error|ret:%d|", ret);
         XQC_CONN_ERR(conn, TRA_INTERNAL_ERROR);
         return;
+    }
+
+    /*
+     * draft-ietf-quic-receive-ts-04, Sections 5 and 6. The peer requests
+     * reports independently of our receive limit. Legacy ACK_EXTENDED has
+     * no path ID, so only fall back after negotiating a single path.
+     */
+    if (conn->local_settings.extended_ack_features) {
+        uint64_t limit = params.max_receive_timestamps_per_ack;
+        uint64_t exponent = params.receive_timestamps_exponent;
+        if (!limit && conn->enable_multipath == XQC_CONN_MP_DISABLED
+            && (params.extended_ack_features & XQC_ACK_EXT_FEATURE_BIT_RECV_TS))
+        {
+            limit = params.legacy_max_timestamps;
+            exponent = params.legacy_ts_exponent;
+        }
+
+        conn->conn_settings.extended_ack_features
+            = limit ? XQC_ACK_EXT_FEATURE_BIT_RECV_TS : 0;
+        conn->conn_settings.max_receive_timestamps_per_ack
+            = xqc_min(limit, XQC_MAX_RECEIVE_TIMESTAMPS_PER_ACK);
+        conn->conn_settings.receive_timestamps_exponent = exponent;
     }
 
     /* must be called after xqc_conn_try_to_enable_multipath */

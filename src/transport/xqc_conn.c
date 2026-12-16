@@ -2924,6 +2924,15 @@ xqc_conn_drop_obsolete_scheduled_packets(xqc_connection_t *conn)
     xqc_list_for_each_safe(pos, next, &conn->conn_paths_list)
     {
         path = xqc_list_entry(pos, xqc_path_ctx_t, path_list);
+
+        /*
+         * Only copies can become obsolete while waiting to be sent.
+         * Pacing can leave fresh packets here for many rounds.
+         */
+        if (path->path_schedule_copies == 0) {
+            continue;
+        }
+
         for (send_type = 0; send_type < XQC_SEND_TYPE_N; send_type++) {
             xqc_conn_drop_obsolete_packets_in(
                 conn, &path->path_schedule_buf[send_type]);

@@ -278,7 +278,7 @@ typedef struct {
     uint64_t                init_max_path_id;
 
     uint64_t                extended_ack_features;
-    /* Clamped to 63 (XQC_MAX_RECEIVE_TIMESTAMPS_PER_ACK) on creation. */
+    /* Local receive limit is clamped to 63. Peer limits are QUIC varints. */
     uint64_t                max_receive_timestamps_per_ack;
     uint64_t                receive_timestamps_exponent;
     uint64_t                enable_pmtud;
@@ -753,6 +753,8 @@ void xqc_conn_decrease_unacked_stream_ref(xqc_connection_t *conn, xqc_packet_out
 void xqc_conn_increase_unacked_stream_ref(xqc_connection_t *conn, xqc_packet_out_t *packet_out);
 void xqc_conn_update_stream_stats_on_sent(xqc_connection_t *conn, xqc_send_ctl_t *ctl, 
     xqc_packet_out_t *packet_out, xqc_usec_t now);
+/* an acknowledgment of new packets restarts the default linger close timeout */
+void xqc_conn_extend_linger_close(xqc_connection_t *conn, xqc_usec_t now);
 
 /* 选择所有path的PTO中最大的那个，作为conn的PTO，用于连接级别的定时器触发:
  * - XQC_TIMER_LINGER_CLOSE

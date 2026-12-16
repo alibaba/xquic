@@ -2,11 +2,14 @@ name: Coverage
 
 # Measures the line, function and branch coverage of the library sources
 # (src/ and include/) by the unit suite and the case suite together, with
-# gcov, and publishes the report as an artifact and a job summary. The case
-# suite runs its shards in parallel, each writing its gcov counters under a
-# GCOV_PREFIX of its own (case_test/lib/runner.sh); the job merges those
-# counters into the build tree before reporting. Test failures are reported
-# in the summary and fail the Build workflow, not this one.
+# gcov, and publishes the report as an artifact and a job summary. The
+# library has the options of the "Build on Ubuntu" job of the Build
+# workflow, WebTransport included, and the suites run in the environment of
+# its Test step, so that the case suite runs the same groups. The case suite
+# runs its shards in parallel, each writing its gcov counters under a
+# GCOV_PREFIX of its own (tests/case_test/lib/runner.sh); the job merges
+# those counters into the build tree before reporting. Test failures are
+# reported in the summary and fail the Build workflow, not this one.
 
 on:
   push:
@@ -77,6 +80,7 @@ jobs:
           -DGCOV=on \
           -DCMAKE_BUILD_TYPE=Debug \
           -DXQC_ENABLE_TESTING=1 \
+          -DXQC_ENABLE_WEBTRANSPORT=1 \
           -DXQC_PRINT_SECRET=1 \
           -DXQC_SUPPORT_SENDMMSG_BUILD=1 \
           -DXQC_ENABLE_EVENT_LOG=1 \
@@ -97,6 +101,11 @@ jobs:
 
     - name: Run the unit and case suites
       run: |
+        # The socket buffer limits of the Test steps of the Build workflow:
+        # the test endpoints ask for 1 MB, which the kernel caps at 208 KB
+        # by default, and the loopback then drops datagrams of the larger
+        # bursts.
+        sudo sysctl -w net.core.rmem_max=4194304 net.core.wmem_max=4194304
         cd build
         openssl req -newkey rsa:2048 -x509 -nodes -days 1 \
           -keyout server.key -out server.crt -subj /CN=test.xquic.com
@@ -113,7 +122,7 @@ jobs:
 
     - name: Merge the case-test counters
       run: |
-        # case_test/lib/runner.sh gives each shard the GCOV_PREFIX
+        # tests/case_test/lib/runner.sh gives each shard the GCOV_PREFIX
         # ${TMPDIR:-/tmp}/xquic-case-test-gcov/<run>/<shard> with
         # GCOV_PREFIX_STRIP=0: a shard's counters sit under that prefix at
         # the absolute path of the build tree.

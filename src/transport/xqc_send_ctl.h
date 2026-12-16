@@ -227,10 +227,13 @@ void xqc_pn_ctl_destroy(xqc_pn_ctl_t *pn_ctl);
 
 xqc_pn_ctl_t *xqc_get_pn_ctl(xqc_connection_t *conn, xqc_path_ctx_t *path);
 
-int xqc_send_ctl_can_send(xqc_send_ctl_t *send_ctl, xqc_packet_out_t *packet_out, uint32_t schedule_bytes);
+int xqc_send_ctl_can_send(xqc_send_ctl_t   *send_ctl,
+                          xqc_packet_out_t *packet_out,
+                          uint64_t          schedule_bytes);
 
-xqc_bool_t xqc_send_packet_cwnd_allows(xqc_send_ctl_t *send_ctl, 
-    xqc_packet_out_t *packet_out, uint32_t schedule_bytes, xqc_usec_t now);
+xqc_bool_t xqc_send_packet_cwnd_allows(xqc_send_ctl_t   *send_ctl,
+                                       xqc_packet_out_t *packet_out,
+                                       uint64_t schedule_bytes, xqc_usec_t now);
 
 xqc_bool_t xqc_send_packet_pacer_allows(xqc_send_ctl_t *send_ctl, 
     xqc_packet_out_t *packet_out, uint32_t schedule_bytes, xqc_usec_t now);

@@ -4816,7 +4816,11 @@ xqc_conn_next_wakeup_time(xqc_connection_t *conn)
     xqc_usec_t wakeup_time;
     xqc_timer_t *timer;
 
-    for (xqc_timer_type_t type = 0; type < XQC_TIMER_N; ++type) {
+    /*
+     * A connection sets the timers of the connection level and a path those
+     * of the path level: check those only, as this runs at every pass.
+     */
+    for (xqc_timer_type_t type = XQC_TIMER_PATH_N; type < XQC_TIMER_N; ++type) {
         timer = &conn->conn_timer_manager.timer[type];
         if (timer->timer_is_set) {
             min_time = xqc_min(min_time, timer->expire_time);
@@ -4848,7 +4852,7 @@ xqc_conn_next_wakeup_time(xqc_connection_t *conn)
             continue;
         }
 
-        for (xqc_timer_type_t type = 0; type < XQC_TIMER_N; ++type) {
+        for (xqc_timer_type_t type = 0; type < XQC_TIMER_PATH_N; ++type) {
             timer = &path->path_send_ctl->path_timer_manager.timer[type];
             if (timer->timer_is_set) {
                 min_time = xqc_min(min_time, timer->expire_time);

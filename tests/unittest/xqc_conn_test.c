@@ -512,6 +512,32 @@ xqc_test_conn_next_wakeup_path_timers(void)
     path->path_state = XQC_PATH_STATE_CLOSED;
     CU_ASSERT(xqc_conn_next_wakeup_time(conn) == 0);
 
+    /*
+     * The first and the last timer of each level wake the engine, and the
+     * path MTU validation deadline of an active path
+     */
+    const xqc_timer_type_t path_types[]
+        = {XQC_TIMER_ACK_INIT, XQC_TIMER_PATH_MTU_VALIDATION,
+           XQC_TIMER_PATH_DRAINING};
+    const xqc_timer_type_t conn_types[]
+        = {XQC_TIMER_CONN_IDLE, XQC_TIMER_QUEUE_FIN};
+
+    path->path_state = XQC_PATH_STATE_ACTIVE;
+    path_tm->timer[XQC_TIMER_PATH_IDLE].timer_is_set = 0;
+    CU_ASSERT(xqc_conn_next_wakeup_time(conn) == 0);
+    for (size_t i = 0; i < sizeof(path_types) / sizeof(path_types[0]); i++) {
+        path_tm->timer[path_types[i]].timer_is_set = 1;
+        path_tm->timer[path_types[i]].expire_time = 23456;
+        CU_ASSERT(xqc_conn_next_wakeup_time(conn) == 23456);
+        path_tm->timer[path_types[i]].timer_is_set = 0;
+    }
+    for (size_t i = 0; i < sizeof(conn_types) / sizeof(conn_types[0]); i++) {
+        conn->conn_timer_manager.timer[conn_types[i]].timer_is_set = 1;
+        conn->conn_timer_manager.timer[conn_types[i]].expire_time = 34567;
+        CU_ASSERT(xqc_conn_next_wakeup_time(conn) == 34567);
+        conn->conn_timer_manager.timer[conn_types[i]].timer_is_set = 0;
+    }
+
     path->path_state = saved_state;
     xqc_engine_destroy(conn->engine);
 }

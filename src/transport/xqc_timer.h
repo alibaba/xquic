@@ -53,6 +53,9 @@ typedef enum xqc_timer_type {
 
 } xqc_timer_type_t;
 
+/* a path sets the timers before XQC_TIMER_CONN_IDLE, a connection the others */
+#define XQC_TIMER_PATH_N XQC_TIMER_CONN_IDLE
+
 typedef int32_t xqc_gp_timer_id_t;
 
 #define XQC_GP_TIMER_ID_MAX (0x7fffffff)

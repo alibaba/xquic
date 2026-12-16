@@ -7,7 +7,7 @@ require "open3"
 require "rbconfig"
 require "yaml"
 
-root = ARGV.shift || abort("usage: architecture_check.rb <repo-root> [--ownership|--runner-syntax|--parallel-selftest|--run-dir-selftest|--case-filter-run-dir-selftest|--case-filter-missing-selftest|--case-filter-id-selftest|--event-dedupe-selftest|--coverage-mismatch-selftest|--build-gate-selftest|--parallel-budget-selftest|--parallel-failure-selftest|--case-timeout-selftest|--server-stop-selftest|--server-owner-selftest|--server-stop-exit-selftest|--server-setup-exit-selftest|--shard-kill-selftest|--shard-orphan-selftest|--timeout-missing-selftest|--background-fd-selftest|--watchdog-selftest|--wait-for-log-selftest|--binary-log-selftest|--all]")
+root = ARGV.shift || abort("usage: architecture_check.rb <repo-root> [--ownership|--runner-syntax|--parallel-selftest|--run-dir-selftest|--case-filter-run-dir-selftest|--case-filter-missing-selftest|--case-filter-id-selftest|--event-dedupe-selftest|--coverage-mismatch-selftest|--build-gate-selftest|--parallel-budget-selftest|--parallel-failure-selftest|--case-timeout-selftest|--server-stop-selftest|--server-owner-selftest|--server-stop-exit-selftest|--server-setup-exit-selftest|--port-cleanup-selftest|--shard-kill-selftest|--shard-orphan-selftest|--timeout-missing-selftest|--background-fd-selftest|--watchdog-selftest|--wait-for-log-selftest|--binary-log-selftest|--all]")
 modes = ARGV.empty? ? ["--all"] : ARGV
 
 def run!(env, *cmd)
@@ -158,6 +158,23 @@ def runner_syntax(root)
   puts "registered_cases=#{owners.length}"
 end
 
+# The case runner and the EXIT trap of a group runner clean up the UDP port
+# of the group: case_test_cleanup_udp_port signals every process that lsof
+# finds on it. The self-tests run their groups on fixed ports, which another
+# program can hold, and their servers bind none: their case runs find first
+# an lsof that lists no process, so that neither cleanup signals one.
+def runner_env(root, env)
+  stub_dir = File.join(root, "build/case_test_arch_check_lsof")
+  stub = File.join(stub_dir, "lsof")
+  unless File.executable?(stub)
+    FileUtils.mkdir_p(stub_dir)
+    File.write(stub, "#!/bin/sh\nexit 1\n")
+    FileUtils.chmod("+x", stub)
+  end
+  path = env.fetch("PATH") { ENV.fetch("PATH", "") }
+  env.merge("PATH" => [stub_dir, path].join(File::PATH_SEPARATOR))
+end
+
 def write_selftest_runner(path, root, group_id, trace_path = nil, result: "pass")
   body = if trace_path
     <<~SH
@@ -227,10 +244,7 @@ def parallel_selftest(root)
 
   started_at = Time.now
   output = run!(
-    {
-      "CASE_TEST_MANIFEST" => manifest_path,
-      "CASE_TEST_PORT_BASE" => "19000"
-    },
+    runner_env(root, "CASE_TEST_MANIFEST" => manifest_path, "CASE_TEST_PORT_BASE" => "19000"),
     "bash", File.join(root, "scripts/case_test.sh"),
     "--execute", "--parallel", "--jobs", "3", "--module", "common"
   )
@@ -288,20 +302,14 @@ def run_dir_selftest(root)
   outputs = [File.join(work_dir, "run1.out"), File.join(work_dir, "run2.out")]
   pids = [
     Process.spawn(
-      {
-        "CASE_TEST_MANIFEST" => manifest_path,
-        "CASE_TEST_PORT_BASE" => "19500"
-      },
+      runner_env(root, "CASE_TEST_MANIFEST" => manifest_path, "CASE_TEST_PORT_BASE" => "19500"),
       "bash", File.join(root, "scripts/case_test.sh"),
       "--execute", "--module", "common",
       out: outputs[0],
       err: [:child, :out]
     ),
     Process.spawn(
-      {
-        "CASE_TEST_MANIFEST" => manifest_path,
-        "CASE_TEST_PORT_BASE" => "19600"
-      },
+      runner_env(root, "CASE_TEST_MANIFEST" => manifest_path, "CASE_TEST_PORT_BASE" => "19600"),
       "bash", File.join(root, "scripts/case_test.sh"),
       "--execute", "--module", "common",
       out: outputs[1],
@@ -375,10 +383,7 @@ def case_filter_run_dir_selftest(root)
   File.write(manifest_path, manifest.to_yaml)
 
   output = run!(
-    {
-      "CASE_TEST_MANIFEST" => manifest_path,
-      "CASE_TEST_PORT_BASE" => "19700"
-    },
+    runner_env(root, "CASE_TEST_MANIFEST" => manifest_path, "CASE_TEST_PORT_BASE" => "19700"),
     "bash", File.join(root, "scripts/case_test.sh"),
     "--execute", "--group", "selftest.case_run_dir",
     "--case", "selftest.one", "--case", "selftest.two"
@@ -440,10 +445,7 @@ def case_filter_missing_selftest(root)
   File.write(manifest_path, manifest.to_yaml)
 
   output, status = Open3.capture2e(
-    {
-      "CASE_TEST_MANIFEST" => manifest_path,
-      "CASE_TEST_PORT_BASE" => "19900"
-    },
+    runner_env(root, "CASE_TEST_MANIFEST" => manifest_path, "CASE_TEST_PORT_BASE" => "19900"),
     "bash", File.join(root, "scripts/case_test.sh"),
     "--execute", "--group", "selftest.case_missing",
     "--case", "selftest.present", "--case", "selftest.absent"
@@ -504,10 +506,7 @@ def case_filter_id_selftest(root)
     ]
   }
   File.write(manifest_path, manifest.to_yaml)
-  env = {
-    "CASE_TEST_MANIFEST" => manifest_path,
-    "CASE_TEST_PORT_BASE" => "19960"
-  }
+  env = runner_env(root, "CASE_TEST_MANIFEST" => manifest_path, "CASE_TEST_PORT_BASE" => "19960")
   case_test = File.join(root, "scripts/case_test.sh")
 
   plan = parse_key_values(run!(env, "bash", case_test, "--execution-plan",
@@ -574,10 +573,7 @@ def event_dedupe_selftest(root)
   File.write(manifest_path, manifest.to_yaml)
 
   output, status = Open3.capture2e(
-    {
-      "CASE_TEST_MANIFEST" => manifest_path,
-      "CASE_TEST_PORT_BASE" => "19800"
-    },
+    runner_env(root, "CASE_TEST_MANIFEST" => manifest_path, "CASE_TEST_PORT_BASE" => "19800"),
     "bash", File.join(root, "scripts/case_test.sh"),
     "--execute", "--module", "common"
   )
@@ -638,10 +634,7 @@ def coverage_mismatch_selftest(root)
   File.write(manifest_path, manifest.to_yaml)
 
   output, status = Open3.capture2e(
-    {
-      "CASE_TEST_MANIFEST" => manifest_path,
-      "CASE_TEST_PORT_BASE" => "19920"
-    },
+    runner_env(root, "CASE_TEST_MANIFEST" => manifest_path, "CASE_TEST_PORT_BASE" => "19920"),
     "bash", File.join(root, "scripts/case_test.sh"),
     "--execute", "--module", "common"
   )
@@ -785,10 +778,7 @@ def parallel_failure_selftest(root)
   File.write(manifest_path, manifest.to_yaml)
 
   output, status = Open3.capture2e(
-    {
-      "CASE_TEST_MANIFEST" => manifest_path,
-      "CASE_TEST_PORT_BASE" => "19100"
-    },
+    runner_env(root, "CASE_TEST_MANIFEST" => manifest_path, "CASE_TEST_PORT_BASE" => "19100"),
     "bash", File.join(root, "scripts/case_test.sh"),
     "--execute", "--parallel", "--jobs", "2", "--module", "common"
   )
@@ -860,12 +850,8 @@ def case_timeout_selftest(root)
 
   started_at = Time.now
   output, status = Open3.capture2e(
-    {
-      "CASE_TEST_MANIFEST" => manifest_path,
-      "CASE_TEST_CASE_TIMEOUT" => "1",
-      "CASE_TEST_SHARD_TIMEOUT" => "20",
-      "CASE_TEST_PORT_BASE" => "19300"
-    },
+    runner_env(root, "CASE_TEST_MANIFEST" => manifest_path, "CASE_TEST_CASE_TIMEOUT" => "1",
+               "CASE_TEST_SHARD_TIMEOUT" => "20", "CASE_TEST_PORT_BASE" => "19300"),
     "bash", File.join(root, "scripts/case_test.sh"),
     "--execute", "--module", "common"
   )
@@ -945,7 +931,7 @@ def sigterm_ignoring_child_selftest(root, name, case_body, env)
   File.open(alive_path, File::RDONLY | File::NONBLOCK) do |alive|
     started_at = Time.now
     output, status = Open3.capture2e(
-      env.merge("CASE_TEST_MANIFEST" => manifest_path),
+      runner_env(root, env.merge("CASE_TEST_MANIFEST" => manifest_path)),
       "bash", File.join(root, "scripts/case_test.sh"),
       "--execute", "--module", "common"
     )
@@ -1073,8 +1059,8 @@ def server_group_selftest(root, name, body, env, options: "set -u", trap: "")
 
   File.open(alive_path, File::RDONLY | File::NONBLOCK) do |alive|
     output, status = Open3.capture2e(
-      env.merge("CASE_TEST_MANIFEST" => manifest_path, "CASE_TEST_SERVER_WAIT" => "0",
-                "CASE_TEST_SERVER_STOP_TIMEOUT" => "1", "CASE_TEST_SHARD_TIMEOUT" => "60"),
+      runner_env(root, env.merge("CASE_TEST_MANIFEST" => manifest_path, "CASE_TEST_SERVER_WAIT" => "0",
+                                 "CASE_TEST_SERVER_STOP_TIMEOUT" => "1", "CASE_TEST_SHARD_TIMEOUT" => "60")),
       "bash", File.join(root, "scripts/case_test.sh"),
       "--execute", "--module", "common"
     )
@@ -1215,6 +1201,88 @@ def server_setup_exit_selftest(root)
   raise "server that ignored SIGTERM still runs\n#{output}" if server_running
 
   puts "server_setup_exit_selftest=pass"
+end
+
+# A process that binds a free UDP port, which no other process can hold
+# then, reports it, and reports each SIGTERM, which it survives, and each
+# SIGWINCH on stdout.
+PORT_BYSTANDER = <<~'RUBY'
+  socket = UDPSocket.new
+  socket.bind("127.0.0.1", 0)
+  trap("TERM") { $stdout.syswrite("TERM\n") }
+  trap("WINCH") { $stdout.syswrite("WINCH\n") }
+  $stdout.syswrite("#{socket.addr[1]}\n")
+  sleep
+RUBY
+
+# A program that holds the UDP port of a self-test group gets no signal from
+# the self-test. A bystander holds the port. The port cleanup of the case
+# runner with the lsof of PATH must signal it: without lsof, nothing does,
+# and the self-test is skipped. A self-test group, whose runner stops its
+# server and cleans up the port in its EXIT trap, and whose shard the case
+# runner cleans up as well, must not.
+def port_cleanup_selftest(root)
+  reader, writer = IO.pipe
+  bystander = Process.spawn(RbConfig.ruby, "-rsocket", "-e", PORT_BYSTANDER, out: writer)
+  writer.close
+  begin
+    port = bystander_line(reader)
+    raise "the bystander did not bind a port: #{port.inspect}" unless port.to_s.match?(/\A[1-9][0-9]*\z/)
+
+    run!({}, "bash", "-c", 'source "$1"; case_test_cleanup_udp_port "$2"', "bash",
+         File.join(root, "tests/case_test/lib/common.sh"), port)
+    if bystander_signals(reader, bystander).empty?
+      puts "port_cleanup_selftest=skip (lsof is not installed: the case runner signals no process on its ports)"
+      return
+    end
+
+    output, status, server_running, = server_group_selftest(
+      root, "port_cleanup",
+      <<~'SH',
+        server_command[2]='exec 3> "$1"; echo ready > "$0"; exec sleep 30'
+        selftest_leaves_server()
+        {
+            case_test_start_server "${server_command[@]}"
+            read -r _ < "${server_command[3]}"
+        }
+        case_test_case "selftest.leaves_server" --id native --run selftest_leaves_server
+      SH
+      { "CASE_TEST_PORT_BASE" => port }
+    )
+    raise "port cleanup selftest group failed\n#{output}" unless status.success?
+    raise "the server left to the EXIT trap still runs\n#{output}" if server_running
+
+    signals = bystander_signals(reader, bystander)
+    raise "the self-test signaled the program on its port: #{signals.inspect}\n#{output}" unless signals.empty?
+  ensure
+    Process.kill("KILL", bystander)
+    Process.wait(bystander)
+    reader.close
+  end
+
+  puts "port_cleanup_selftest=pass"
+end
+
+# Returns the signals that the bystander reported since the last call. The
+# kernel delivers pending signals in increasing order, and Ruby runs the
+# traps of pending signals in that order: the SIGWINCH sent last comes after
+# each SIGTERM sent before it.
+def bystander_signals(reader, pid)
+  Process.kill("WINCH", pid)
+  signals = []
+  while (line = bystander_line(reader)) != "WINCH"
+    raise "the bystander did not report the SIGWINCH" if line.nil?
+
+    signals << line
+  end
+  signals
+end
+
+def bystander_line(reader)
+  return nil unless reader.wait_readable(10)
+
+  line = reader.gets
+  line && line.chomp
 end
 
 # runner.sh bounds a shard with timeout where the platform has it. Without it,
@@ -1389,10 +1457,7 @@ def background_fd_selftest(root)
 
   started_at = Time.now
   output = run!(
-    {
-      "CASE_TEST_MANIFEST" => manifest_path,
-      "CASE_TEST_PORT_BASE" => "19400"
-    },
+    runner_env(root, "CASE_TEST_MANIFEST" => manifest_path, "CASE_TEST_PORT_BASE" => "19400"),
     "bash", File.join(root, "scripts/case_test.sh"),
     "--execute", "--module", "common"
   )
@@ -1672,10 +1737,7 @@ def parallel_budget_selftest(root)
   File.write(manifest_path, manifest.to_yaml)
 
   output = run!(
-    {
-      "CASE_TEST_MANIFEST" => manifest_path,
-      "CASE_TEST_PORT_BASE" => "19200"
-    },
+    runner_env(root, "CASE_TEST_MANIFEST" => manifest_path, "CASE_TEST_PORT_BASE" => "19200"),
     "bash", File.join(root, "scripts/case_test.sh"),
     "--execute", "--parallel", "--jobs", "auto", "--module", "common"
   )
@@ -1769,6 +1831,10 @@ end
 
 if modes.include?("--all") || modes.include?("--server-setup-exit-selftest")
   server_setup_exit_selftest(root)
+end
+
+if modes.include?("--all") || modes.include?("--port-cleanup-selftest")
+  port_cleanup_selftest(root)
 end
 
 if modes.include?("--all") || modes.include?("--shard-kill-selftest")

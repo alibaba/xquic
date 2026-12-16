@@ -491,8 +491,14 @@ xqc_engine_create(xqc_engine_type_t engine_type,
     if (engine->rand_generator == NULL) {
         goto fail;
     }
-    xqc_get_random(engine->rand_generator, sipkey, sizeof(sipkey));
-    
+
+    /* the key of the connection hash tables must be unpredictable */
+    if (xqc_get_random(engine->rand_generator, sipkey, sizeof(sipkey))
+        != XQC_OK)
+    {
+        xqc_log(engine->log, XQC_LOG_ERROR, "|generate hash table key error|");
+        goto fail;
+    }
 
     engine->conns_hash = xqc_engine_conns_hash_create(engine->config, sipkey, sizeof(sipkey), engine->log);
     if (engine->conns_hash == NULL) {
@@ -1315,8 +1321,17 @@ process:
 
     xqc_conn_process_packet_recved_path(conn, &scid, packet_in_size, recv_time);
 
-    xqc_timer_set(&conn->conn_timer_manager, XQC_TIMER_CONN_IDLE,
-                  recv_time, xqc_conn_get_idle_timeout(conn) * 1000);
+    /*
+     * RFC 9000 Section 10.1: a received packet restarts the idle timer of an
+     * open connection. A closing or draining connection ends with its
+     * closing or draining timer, or with its idle timeout when the closing
+     * timer expired before its CONNECTION_CLOSE was sent: the packets that
+     * anyone who knows its connection ID can send must not keep it.
+     */
+    if (conn->conn_state < XQC_CONN_STATE_CLOSING) {
+        xqc_timer_set(&conn->conn_timer_manager, XQC_TIMER_CONN_IDLE, recv_time,
+                      xqc_conn_get_idle_timeout(conn) * 1000);
+    }
 
 after_process:
     xqc_engine_remove_wakeup_queue(engine, conn);

@@ -2828,6 +2828,25 @@ void usage(int argc, char *argv[]) {
 }
 
 
+/* Watch the bound socket for datagrams; return 0 once its event is added. */
+static int
+xqc_server_add_socket_event(xqc_server_ctx_t *ctx)
+{
+    ctx->ev_socket = event_new(eb, ctx->fd, EV_READ | EV_PERSIST,
+                               xqc_server_socket_event_callback, ctx);
+    if (ctx->ev_socket == NULL) {
+        return -1;
+    }
+
+    if (event_add(ctx->ev_socket, NULL) != 0) {
+        event_free(ctx->ev_socket);
+        ctx->ev_socket = NULL;
+        return -1;
+    }
+
+    return 0;
+}
+
 /*
  * The case_test scripts start the server in the background and must not
  * send before its socket is bound. case_test_start_server passes the
@@ -3590,18 +3609,25 @@ int main(int argc, char *argv[]) {
     ctx.quic_lb_ctx.conf_id = 0;
     ctx.quic_lb_ctx.cid_len = XQC_MAX_CID_LEN;
 
+    /*
+     * The server is ready, and says so, once it watches its bound socket. A
+     * server that has no socket, or cannot watch it, exits with a failure
+     * status without the report.
+     */
+    int status = 1;
     ctx.fd = xqc_server_create_socket(server_addr, server_port);
     if (ctx.fd < 0) {
         printf("xqc_create_socket error\n");
-        return 0;
+
+    } else if (xqc_server_add_socket_event(&ctx) != 0) {
+        printf("add socket event error\n");
+
+    } else {
+        status = 0;
+        last_snd_ts = 0;
+        xqc_server_report_ready();
+        event_base_dispatch(eb);
     }
-
-    ctx.ev_socket = event_new(eb, ctx.fd, EV_READ | EV_PERSIST, xqc_server_socket_event_callback, &ctx);
-
-    event_add(ctx.ev_socket, NULL);
-    last_snd_ts = 0;
-    xqc_server_report_ready();
-    event_base_dispatch(eb);
 
     xqc_h3_ctx_destroy(ctx.engine);
     xqc_engine_destroy(ctx.engine);
@@ -3609,5 +3635,5 @@ int main(int argc, char *argv[]) {
     xqc_server_close_log_file(&ctx);
     destroy_cdf();
 
-    return 0;
+    return status;
 }

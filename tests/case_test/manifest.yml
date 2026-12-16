@@ -29,6 +29,7 @@ groups:
   - src/transport/xqc_engine*
   - src/transport/xqc_cid*
   - src/transport/xqc_transport_params*
+  - tests/case_test/transport/test_server_ready.py
   runner: tests/case_test/transport/core.sh
   execution: implemented
   port_offset: 0

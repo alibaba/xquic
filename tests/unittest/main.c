@@ -1149,6 +1149,16 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_conn_close_app_error_in_handshake_rejected",
                         xqc_test_conn_close_app_error_in_handshake_rejected)
+        || !CU_add_test(
+            pSuite, "xqc_test_0rtt_1rtt_frames_rejected_in_initial_handshake",
+            xqc_test_0rtt_1rtt_frames_rejected_in_initial_handshake)
+        || !CU_add_test(pSuite, "xqc_test_ih1_and_1rtt_only_frames_rejected",
+                        xqc_test_ih1_and_1rtt_only_frames_rejected)
+        || !CU_add_test(pSuite, "xqc_test_frame_type_valid_packet_types",
+                        xqc_test_frame_type_valid_packet_types)
+        || !CU_add_test(pSuite,
+                        "xqc_test_extension_frame_in_initial_not_rejected",
+                        xqc_test_extension_frame_in_initial_not_rejected)
         || !CU_add_test(pSuite, "xqc_test_peer_key_update_error_not_0rtt",
                         xqc_test_peer_key_update_error_not_0rtt)
         /* RFC 9000 stream directionality checks */

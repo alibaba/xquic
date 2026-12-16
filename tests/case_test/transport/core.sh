@@ -1296,7 +1296,57 @@ case_test_case "request_closing_notify" --id native --mode self-reporting --run 
 case_test_case "transport_MP_ping" --id native --mode self-reporting --run case_transport_core_transport_MP_ping
 case_test_case "0RTT_param_reduction" --id native --mode self-reporting --run case_transport_core__0RTT_param_reduction
 case_test_case "0RTT_rejected_param_reduction" --id native --mode self-reporting --run case_transport_core__0RTT_rejected_param_reduction
+# Issue #1358: RFC 9000 Section 12.4 Table 3 permits MAX_STREAM_DATA in 0-RTT
+# and 1-RTT packets only.
+case_transport_core_max_stream_data_in_initial_rejected()
+{
+case_test_stop_server
+rm -f test_session tp_localhost xqc_token
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 > /dev/null
+sleep 1
+clear_log
+echo -e "MAX_STREAM_DATA frames in Initial rejected...\c"
+${CLIENT_BIN} -l d -T 1 -s 1 -Q 65535 -1 -x 767 > stdlog
+write_res=`grep "\[frame-type-test\]|initial_write_ret:0|" stdlog`
+reject_res=`grep -a "illegal frame in packet type|frame_type:11|pkt_type:INIT" slog`
+protocol_res=`grep -a "err:0xa" slog`
+if [ -n "$write_res" ] && [ -n "$reject_res" ] \
+    && [ -n "$protocol_res" ]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "max_stream_data_in_initial_rejected" "pass"
+else
+    echo ">>>>>>>> pass:0"
+    case_print_result "max_stream_data_in_initial_rejected" "fail"
+fi
+}
+
+case_transport_core_max_stream_data_in_1rtt_allowed()
+{
+case_test_stop_server
+rm -f test_session tp_localhost xqc_token
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 > /dev/null
+sleep 1
+clear_log
+echo -e "MAX_STREAM_DATA frame in 1-RTT allowed...\c"
+${CLIENT_BIN} -l d -T 1 -s 1000 -Q 65535 -1 -x 768 > stdlog
+write_res=`grep "\[frame-type-test\]|1rtt_write_ret:0|" stdlog`
+request_res=`grep -a "\[rr_benchmark\]|.*request_size:1000|" stdlog`
+conn_err_zero=`grep -E "conn_err:0[^0-9]" stdlog`
+reject_res=`grep -a "illegal frame in packet type" slog`
+errlog=`grep_err_log`
+if [ -n "$write_res" ] && [ -n "$request_res" ] && [ -n "$conn_err_zero" ] \
+    && [ -z "$reject_res" ] && [ -z "$errlog" ]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "max_stream_data_in_1rtt_allowed" "pass"
+else
+    echo ">>>>>>>> pass:0"
+    case_print_result "max_stream_data_in_1rtt_allowed" "fail"
+fi
+}
+
 case_test_case "server_sigterm_in_engine_call" --id 1719 --mode self-reporting --run case_transport_core_server_sigterm_in_engine_call
+case_test_case "max_stream_data_in_initial_rejected" --id 767 --mode self-reporting --run case_transport_core_max_stream_data_in_initial_rejected
+case_test_case "max_stream_data_in_1rtt_allowed" --id 768 --mode self-reporting --run case_transport_core_max_stream_data_in_1rtt_allowed
 
 if case_test_is_discovery; then
     case_test_run

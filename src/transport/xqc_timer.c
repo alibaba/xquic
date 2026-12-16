@@ -376,13 +376,22 @@ xqc_timer_pmtud_probing_timeout(xqc_timer_type_t type, xqc_usec_t now, void *use
 }
 
 
+/*
+ * A client validates the preferred address of the server, and a server the
+ * path from its own: no connection does both.
+ */
 void
 xqc_timer_preferred_addr_timeout(xqc_timer_type_t type, xqc_usec_t now,
                                  void *user_data)
 {
     xqc_connection_t *conn = (xqc_connection_t *)user_data;
 
-    xqc_conn_preferred_addr_on_timeout(conn, now);
+    if (conn->conn_type == XQC_CONN_TYPE_SERVER) {
+        xqc_conn_server_preferred_addr_on_timeout(conn, now);
+
+    } else {
+        xqc_conn_preferred_addr_on_timeout(conn, now);
+    }
 }
 
 /* timer callbacks end */

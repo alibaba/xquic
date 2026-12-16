@@ -350,7 +350,10 @@ typedef struct {
                                 [XQC_PATH_CHALLENGE_DATA_LEN];
     uint32_t                    challenge_cnt;
     xqc_usec_t                  challenge_time;
-    /* once challenged, when the validation is abandoned (RFC 9000 8.2.4) */
+    /*
+     * once challenged, when the validation is abandoned (RFC 9000 8.2.4):
+     * XQC_TIMER_PREFERRED_ADDR goes off then, until the path is validated
+     */
     xqc_usec_t                  deadline;
     /* toward an unvalidated client address, the anti-amplification limit */
     uint64_t                    recv_bytes;
@@ -902,6 +905,10 @@ void xqc_conn_server_preferred_addr_on_packet(xqc_connection_t *conn,
 /* server: the packets of a datagram were processed without error */
 void xqc_conn_server_preferred_addr_on_processed(xqc_connection_t *conn,
                                                  xqc_usec_t        now);
+
+/* server: XQC_TIMER_PREFERRED_ADDR, the deadline of the validation */
+void xqc_conn_server_preferred_addr_on_timeout(xqc_connection_t *conn,
+                                               xqc_usec_t        now);
 
 int xqc_conn_buff_0rtt_datagram(xqc_connection_t *conn, void *data, size_t data_len, uint64_t dgram_id, xqc_data_qos_level_t qos_level);
 

@@ -532,12 +532,20 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_server_preferred_addr_new_client_addr",
                         xqc_test_server_preferred_addr_new_client_addr)
+        || !CU_add_test(pSuite, "xqc_test_server_preferred_addr_restart",
+                        xqc_test_server_preferred_addr_restart)
         || !CU_add_test(pSuite, "xqc_test_server_preferred_addr_spoofed",
                         xqc_test_server_preferred_addr_spoofed)
         || !CU_add_test(pSuite, "xqc_test_server_preferred_addr_padding",
                         xqc_test_server_preferred_addr_padding)
         || !CU_add_test(pSuite, "xqc_test_server_preferred_addr_multipath",
                         xqc_test_server_preferred_addr_multipath)
+        || !CU_add_test(pSuite, "xqc_test_server_preferred_addr_give_up_idle",
+                        xqc_test_server_preferred_addr_give_up_idle)
+        || !CU_add_test(pSuite, "xqc_test_server_preferred_addr_validated_idle",
+                        xqc_test_server_preferred_addr_validated_idle)
+        || !CU_add_test(pSuite, "xqc_test_server_preferred_addr_closing_idle",
+                        xqc_test_server_preferred_addr_closing_idle)
         || !CU_add_test(pSuite, "xqc_test_conn_create", xqc_test_conn_create)
         || !CU_add_test(pSuite, "xqc_test_conn_client_peer_addr",
                         xqc_test_conn_client_peer_addr)

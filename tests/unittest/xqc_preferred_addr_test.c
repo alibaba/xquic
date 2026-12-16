@@ -973,9 +973,11 @@ xqc_test_server_preferred_addr_order(void)
     xqc_test_clock_start();
     xqc_connection_t                *conn = xqc_test_spa_conn(4433, 0);
     xqc_server_preferred_addr_ctx_t *spa = &conn->server_preferred_addr;
+    xqc_timer_t                     *timer;
     unsigned char                    data[XQC_PATH_CHALLENGE_DATA_LEN];
     xqc_usec_t                       now = xqc_test_clock_now();
 
+    timer = &conn->conn_timer_manager.timer[XQC_TIMER_PREFERRED_ADDR];
     xqc_test_spa_ready(conn);
     memset(data, 0x3c, sizeof(data));
 
@@ -988,8 +990,12 @@ xqc_test_server_preferred_addr_order(void)
     CU_ASSERT(spa->non_probing_recvd);
     CU_ASSERT(!spa->validated);
     CU_ASSERT(spa->state == XQC_PREFERRED_ADDR_VALIDATING);
+    CU_ASSERT(timer->timer_is_set);
 
-    /* validated, but the non-probing packet came before: still needed */
+    /*
+     * validated, but the non-probing packet came before: still needed, and
+     * the deadline of the validation no longer applies
+     */
     xqc_test_spa_datagram(conn, XQC_TEST_PA_SERVER_PORT, 1);
     spa->non_probing_recvd = XQC_FALSE;
     CU_ASSERT(xqc_test_pa_recv_frame(conn, 0x1b, spa->challenge_data[0])
@@ -999,6 +1005,7 @@ xqc_test_server_preferred_addr_order(void)
     xqc_test_spa_processed(conn, now);
     CU_ASSERT(spa->validated);
     CU_ASSERT(spa->state == XQC_PREFERRED_ADDR_VALIDATING);
+    CU_ASSERT(!timer->timer_is_set);
 
     /* a probing packet, then an older one, reach the preferred address */
     xqc_test_spa_datagram(conn, 4433, 1);
@@ -1063,9 +1070,11 @@ xqc_test_server_preferred_addr_give_up(void)
     xqc_test_clock_start();
     xqc_connection_t                *conn = xqc_test_spa_conn(4433, 0);
     xqc_server_preferred_addr_ctx_t *spa = &conn->server_preferred_addr;
+    xqc_timer_t                     *timer;
     unsigned char                    data[XQC_PATH_CHALLENGE_DATA_LEN];
     xqc_usec_t                       now, pto;
 
+    timer = &conn->conn_timer_manager.timer[XQC_TIMER_PREFERRED_ADDR];
     xqc_test_spa_ready(conn);
     memset(data, 0x3c, sizeof(data));
     xqc_test_spa_datagram(conn, 4433, 1);
@@ -1076,6 +1085,8 @@ xqc_test_server_preferred_addr_give_up(void)
     CU_ASSERT_FATAL(spa->challenge_cnt == 1);
     pto = xqc_conn_get_max_pto(conn);
     CU_ASSERT(spa->deadline >= now + 3 * pto);
+    /* the first PATH_CHALLENGE sets the timer of the deadline */
+    CU_ASSERT(timer->timer_is_set && timer->expire_time == spa->deadline);
 
     /* the client moved there, but did not answer */
     xqc_test_spa_datagram(conn, 4433, 1);
@@ -1092,6 +1103,7 @@ xqc_test_server_preferred_addr_give_up(void)
     xqc_test_spa_packet(conn, 43, XQC_FRAME_BIT_ACK);
     xqc_test_spa_processed(conn, spa->deadline);
     CU_ASSERT(spa->state == XQC_PREFERRED_ADDR_FAILED);
+    CU_ASSERT(!timer->timer_is_set);
     CU_ASSERT(xqc_test_pa_inner_cid(conn, 1)->state == XQC_CID_RETIRED);
     CU_ASSERT(xqc_test_pa_queued(conn, XQC_FRAME_BIT_RETIRE_CONNECTION_ID)
               == 1);
@@ -1158,6 +1170,59 @@ xqc_test_server_preferred_addr_new_client_addr(void)
     CU_ASSERT(peer->sin_addr.s_addr == htonl(0x7f000002));
     CU_ASSERT(xqc_test_spa_peer_changes == 1);
     CU_ASSERT(send_ctl->ctl_srtt == conn->conn_settings.initial_rtt);
+
+    xqc_test_spa_destroy(conn);
+    xqc_test_clock_stop();
+}
+
+/*
+ * RFC 9000 Section 9.6.3: a new client address at the preferred address
+ * restarts the validation there, and the deadline of the old one goes. The
+ * first PATH_CHALLENGE to the new address, once the anti-amplification
+ * limit permits it (Section 8.2.1), sets a deadline of its own.
+ */
+void
+xqc_test_server_preferred_addr_restart(void)
+{
+    xqc_test_clock_start();
+    xqc_connection_t                *conn = xqc_test_spa_conn(4433, 0);
+    xqc_server_preferred_addr_ctx_t *spa = &conn->server_preferred_addr;
+    xqc_timer_t                     *timer;
+    unsigned char                    data[XQC_PATH_CHALLENGE_DATA_LEN];
+    xqc_usec_t                       start = xqc_test_clock_now();
+    xqc_usec_t                       now, timeout;
+
+    timer = &conn->conn_timer_manager.timer[XQC_TIMER_PREFERRED_ADDR];
+    xqc_test_spa_ready(conn);
+    memset(data, 0x3c, sizeof(data));
+    xqc_test_spa_datagram(conn, 4433, 1);
+    CU_ASSERT(xqc_test_pa_recv_frame(conn, 0x1a, data) == XQC_OK);
+    xqc_test_spa_packet(conn, 80, XQC_FRAME_BIT_PATH_CHALLENGE);
+    xqc_test_spa_processed(conn, start);
+    CU_ASSERT_FATAL(spa->state == XQC_PREFERRED_ADDR_VALIDATING);
+    timeout = spa->deadline - start;
+    CU_ASSERT(timer->timer_is_set && timer->expire_time == spa->deadline);
+
+    /* 100 bytes from 127.0.0.2: no PATH_CHALLENGE may go there yet */
+    xqc_test_clock_advance(1000);
+    now = xqc_test_clock_now();
+    xqc_test_spa_datagram_size(conn, 4433, 2, 100);
+    xqc_test_spa_packet(conn, 81, XQC_FRAME_BIT_ACK);
+    xqc_test_spa_processed(conn, now);
+    CU_ASSERT(spa->state == XQC_PREFERRED_ADDR_OFFERED);
+    CU_ASSERT(spa->challenge_cnt == 0);
+    CU_ASSERT(!timer->timer_is_set);
+
+    /* 300 more: 1200 bytes may go there, with the first PATH_CHALLENGE */
+    xqc_test_clock_advance(1000);
+    now = xqc_test_clock_now();
+    xqc_test_spa_datagram_size(conn, 4433, 2, 300);
+    xqc_test_spa_packet(conn, 82, XQC_FRAME_BIT_ACK);
+    xqc_test_spa_processed(conn, now);
+    CU_ASSERT(spa->state == XQC_PREFERRED_ADDR_VALIDATING);
+    CU_ASSERT(spa->challenge_cnt == 1);
+    CU_ASSERT(spa->deadline == now + timeout);
+    CU_ASSERT(timer->timer_is_set && timer->expire_time == spa->deadline);
 
     xqc_test_spa_destroy(conn);
     xqc_test_clock_stop();
@@ -1266,5 +1331,250 @@ xqc_test_server_preferred_addr_multipath(void)
     conn->enable_multipath = XQC_CONN_MP_DISABLED;
 
     xqc_test_spa_destroy(conn);
+    xqc_test_clock_stop();
+}
+
+/*
+ * Through the engines of a test pair, on the virtual clock: a client
+ * connected in memory to a server that offers 127.0.0.1:4434, next to the
+ * address of the server in the pair. The client does not move there by
+ * itself: what it sends reaches the preferred address when a test says so.
+ */
+#define XQC_TEST_SPA_PAIR_PORT 4434
+
+static xqc_test_pair_t *
+xqc_test_spa_pair(void)
+{
+    xqc_conn_settings_t settings;
+    xqc_test_pair_t    *pair;
+
+    memset(&settings, 0, sizeof(settings));
+    settings.proto_version = XQC_VERSION_V1;
+    xqc_test_spa_set_sin(&settings.preferred_address.ipv4, 1,
+                         XQC_TEST_SPA_PAIR_PORT);
+    pair = xqc_test_pair_connect(&settings);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(pair);
+    CU_ASSERT_FATAL(pair->server.addr.sin_port
+                    != htons(XQC_TEST_SPA_PAIR_PORT));
+    CU_ASSERT_FATAL(pair->server.conn->server_preferred_addr.state
+                    == XQC_PREFERRED_ADDR_OFFERED);
+    return pair;
+}
+
+/*
+ * The client sends a PING, which reaches the server at its preferred
+ * address: the application gives it with that local address
+ */
+static void
+xqc_test_spa_pair_ping_preferred(xqc_test_pair_t *pair)
+{
+    xqc_test_endpoint_t *client = &pair->client;
+    xqc_test_endpoint_t *server = &pair->server;
+    struct sockaddr_in   local;
+    size_t               i;
+
+    CU_ASSERT_FATAL(xqc_conn_send_ping(client->engine,
+                                       &client->conn->scid_set.user_scid, NULL)
+                    == XQC_OK);
+    CU_ASSERT_FATAL(client->out_cnt > 0);
+    xqc_test_spa_set_sin(&local, 1, XQC_TEST_SPA_PAIR_PORT);
+    for (i = 0; i < client->out_cnt; i++) {
+        xqc_engine_packet_process(
+            server->engine, client->out[i].buf, client->out[i].len,
+            (struct sockaddr *)&local, sizeof(local),
+            (struct sockaddr *)&client->addr, sizeof(client->addr),
+            xqc_monotonic_timestamp(), server);
+    }
+    client->out_cnt = 0;
+    xqc_engine_finish_recv(server->engine);
+}
+
+/*
+ * The event loop of the server, which nothing reaches any more: its engine
+ * runs each time that the event timer it set goes off on the virtual
+ * clock, and when the clock reaches end. What the server sends stays in
+ * its out queue.
+ */
+static void
+xqc_test_spa_pair_run_server(xqc_test_pair_t *pair, xqc_usec_t end)
+{
+    xqc_test_endpoint_t *server = &pair->server;
+    xqc_usec_t           now;
+
+    while ((now = xqc_test_clock_now()) < end) {
+        CU_ASSERT_FATAL(server->wake_after > 0);
+        xqc_test_clock_advance(xqc_min(server->wake_after, end - now));
+        xqc_engine_main_logic(server->engine);
+    }
+}
+
+/*
+ * RFC 9000 Section 8.2.4: the server abandons the validation of the path
+ * from its preferred address at the deadline, even when nothing reaches it
+ * any more. The client sends there once, the server challenges it there,
+ * and then nothing goes through. Past the deadline, the server stays at
+ * its original address and retires the connection ID of the client's that
+ * its probes carried (Section 9.5), which the client then learns.
+ */
+void
+xqc_test_server_preferred_addr_give_up_idle(void)
+{
+    xqc_test_pair_t                 *pair;
+    xqc_connection_t                *server;
+    xqc_server_preferred_addr_ctx_t *spa;
+    xqc_timer_t                     *timer;
+    xqc_cid_inner_t                 *inner;
+    xqc_cid_t                        dcid;
+    struct sockaddr_in               local;
+    socklen_t                        local_len = 0;
+
+    xqc_test_clock_start();
+    pair = xqc_test_spa_pair();
+    server = pair->server.conn;
+    spa = &server->server_preferred_addr;
+    timer = &server->conn_timer_manager.timer[XQC_TIMER_PREFERRED_ADDR];
+
+    xqc_test_spa_pair_ping_preferred(pair);
+    CU_ASSERT_FATAL(spa->state == XQC_PREFERRED_ADDR_VALIDATING);
+    CU_ASSERT_FATAL(spa->challenge_cnt == 1 && spa->dcid.cid_len > 0);
+    xqc_cid_copy(&dcid, &spa->dcid);
+    CU_ASSERT(timer->timer_is_set && timer->expire_time == spa->deadline);
+
+    /* nothing goes through until the clock is past the deadline */
+    xqc_test_spa_pair_run_server(pair, spa->deadline + 1);
+    CU_ASSERT(spa->state == XQC_PREFERRED_ADDR_FAILED);
+    CU_ASSERT(!timer->timer_is_set);
+    inner = xqc_cid_in_cid_set(&server->dcid_set, &dcid, XQC_INITIAL_PATH_ID);
+    CU_ASSERT(inner != NULL && inner->state == XQC_CID_RETIRED);
+    CU_ASSERT(xqc_conn_get_local_addr(server, (struct sockaddr *)&local,
+                                      sizeof(local), &local_len)
+              == XQC_OK);
+    CU_ASSERT(local_len == sizeof(local)
+              && memcmp(&local, &pair->server.addr, sizeof(local)) == 0);
+
+    /* the RETIRE_CONNECTION_ID frame reaches the client */
+    xqc_test_pair_deliver(&pair->server, &pair->client);
+    inner = xqc_get_inner_cid_by_seq(&pair->client.conn->scid_set,
+                                     dcid.cid_seq_num, XQC_INITIAL_PATH_ID);
+    CU_ASSERT(inner != NULL && inner->state == XQC_CID_RETIRED);
+    CU_ASSERT(server->conn_err == 0 && pair->client.conn->conn_err == 0);
+
+    xqc_test_pair_destroy(pair);
+    xqc_test_clock_stop();
+}
+
+/*
+ * A validation that succeeds stops the timer of its deadline: the client
+ * answers the challenge on its path (RFC 9000 Section 8.2.3), the server
+ * moves to its preferred address, and the deadline then passes without
+ * effect on the connection ID that the server uses from there
+ */
+void
+xqc_test_server_preferred_addr_validated_idle(void)
+{
+    xqc_test_pair_t                 *pair;
+    xqc_connection_t                *server;
+    xqc_server_preferred_addr_ctx_t *spa;
+    xqc_timer_t                     *timer;
+    xqc_cid_inner_t                 *inner;
+    xqc_cid_t                        dcid;
+    xqc_usec_t                       deadline;
+    struct sockaddr_in               preferred, local;
+    socklen_t                        local_len = 0;
+
+    xqc_test_clock_start();
+    pair = xqc_test_spa_pair();
+    server = pair->server.conn;
+    spa = &server->server_preferred_addr;
+    timer = &server->conn_timer_manager.timer[XQC_TIMER_PREFERRED_ADDR];
+    xqc_test_spa_set_sin(&preferred, 1, XQC_TEST_SPA_PAIR_PORT);
+
+    xqc_test_spa_pair_ping_preferred(pair);
+    CU_ASSERT_FATAL(spa->state == XQC_PREFERRED_ADDR_VALIDATING);
+    CU_ASSERT_FATAL(spa->dcid.cid_len > 0);
+    xqc_cid_copy(&dcid, &spa->dcid);
+    deadline = spa->deadline;
+    CU_ASSERT(timer->timer_is_set && timer->expire_time == deadline);
+
+    /* the challenge reaches the client, and its response the server */
+    xqc_test_pair_deliver(&pair->server, &pair->client);
+    xqc_test_pair_deliver(&pair->client, &pair->server);
+    CU_ASSERT_FATAL(spa->state == XQC_PREFERRED_ADDR_MIGRATED);
+    CU_ASSERT(!timer->timer_is_set);
+
+    /* then nothing goes through until the clock is past the deadline */
+    xqc_test_spa_pair_run_server(pair, deadline + 1);
+    CU_ASSERT(spa->state == XQC_PREFERRED_ADDR_MIGRATED);
+    CU_ASSERT(xqc_cid_is_equal(&server->conn_initial_path->path_dcid, &dcid)
+              == XQC_OK);
+    inner = xqc_cid_in_cid_set(&server->dcid_set, &dcid, XQC_INITIAL_PATH_ID);
+    CU_ASSERT(inner != NULL && inner->state == XQC_CID_USED);
+    CU_ASSERT(xqc_conn_get_local_addr(server, (struct sockaddr *)&local,
+                                      sizeof(local), &local_len)
+              == XQC_OK);
+    CU_ASSERT(local_len == sizeof(local)
+              && memcmp(&local, &preferred, sizeof(local)) == 0);
+    CU_ASSERT(server->conn_err == 0);
+
+    xqc_test_pair_destroy(pair);
+    xqc_test_clock_stop();
+}
+
+/*
+ * RFC 9000 Section 10.2: a connection that closes or drains during the
+ * validation sends nothing at its deadline, and keeps the connection ID of
+ * the probes. The server closes a millisecond before the deadline, or the
+ * client does and the server drains.
+ */
+void
+xqc_test_server_preferred_addr_closing_idle(void)
+{
+    xqc_test_pair_t                 *pair;
+    xqc_connection_t                *server;
+    xqc_server_preferred_addr_ctx_t *spa;
+    xqc_cid_inner_t                 *inner;
+    xqc_cid_t                        dcid;
+    xqc_usec_t                       deadline;
+    size_t                           sent;
+    int                              draining;
+
+    xqc_test_clock_start();
+    for (draining = 0; draining <= 1; draining++) {
+        pair = xqc_test_spa_pair();
+        server = pair->server.conn;
+        spa = &server->server_preferred_addr;
+        xqc_test_spa_pair_ping_preferred(pair);
+        CU_ASSERT_FATAL(spa->state == XQC_PREFERRED_ADDR_VALIDATING);
+        CU_ASSERT_FATAL(spa->dcid.cid_len > 0);
+        xqc_cid_copy(&dcid, &spa->dcid);
+        deadline = spa->deadline;
+
+        xqc_test_spa_pair_run_server(pair, deadline - 1000);
+        if (draining) {
+            CU_ASSERT(xqc_conn_close(pair->client.engine,
+                                     &pair->client.conn->scid_set.user_scid)
+                      == XQC_OK);
+            xqc_engine_main_logic(pair->client.engine);
+            xqc_test_pair_deliver(&pair->client, &pair->server);
+            CU_ASSERT_FATAL(server->conn_state == XQC_CONN_STATE_DRAINING);
+
+        } else {
+            CU_ASSERT(
+                xqc_conn_close(pair->server.engine, &server->scid_set.user_scid)
+                == XQC_OK);
+            xqc_engine_main_logic(pair->server.engine);
+            CU_ASSERT_FATAL(server->conn_state == XQC_CONN_STATE_CLOSING);
+        }
+
+        sent = pair->server.out_cnt;
+        xqc_test_spa_pair_run_server(pair, deadline + 1);
+        CU_ASSERT_FATAL(pair->server.conn == server);
+        CU_ASSERT(pair->server.out_cnt == sent);
+        inner
+            = xqc_cid_in_cid_set(&server->dcid_set, &dcid, XQC_INITIAL_PATH_ID);
+        CU_ASSERT(inner != NULL && inner->state == XQC_CID_USED);
+
+        xqc_test_pair_destroy(pair);
+    }
     xqc_test_clock_stop();
 }

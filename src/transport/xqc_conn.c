@@ -8257,7 +8257,10 @@ xqc_conn_server_preferred_addr_count_datagram(xqc_connection_t *conn)
         if (spa->state == XQC_PREFERRED_ADDR_VALIDATING
             || spa->state == XQC_PREFERRED_ADDR_FAILED)
         {
+            /* the deadline of a validation toward the former address goes */
             spa->state = XQC_PREFERRED_ADDR_OFFERED;
+            xqc_timer_unset(&conn->conn_timer_manager,
+                            XQC_TIMER_PREFERRED_ADDR);
         }
     }
 
@@ -8381,8 +8384,14 @@ xqc_conn_server_preferred_addr_probe(xqc_connection_t *conn,
 
     spa->sent_bytes += sent;
     if (challenge != NULL && (ret == XQC_OK || ret == -XQC_EAGAIN)) {
+        /*
+         * RFC 9000 Section 8.2.4: the validation is abandoned at the
+         * deadline, also when nothing more reaches the preferred address
+         */
         if (spa->challenge_cnt == 0) {
             spa->deadline = now + xqc_conn_path_validation_timeout(conn);
+            xqc_timer_set(&conn->conn_timer_manager, XQC_TIMER_PREFERRED_ADDR,
+                          now, spa->deadline - now);
         }
         spa->challenge_cnt++;
         spa->challenge_time = now;
@@ -8443,6 +8452,8 @@ xqc_conn_server_preferred_addr_on_response(xqc_connection_t    *conn,
             if (spa->state == XQC_PREFERRED_ADDR_VALIDATING && !spa->validated)
             {
                 spa->validated = XQC_TRUE;
+                xqc_timer_unset(&conn->conn_timer_manager,
+                                XQC_TIMER_PREFERRED_ADDR);
                 xqc_log(conn->log, XQC_LOG_INFO,
                         "|server preferred address validated|challenges:%ud|",
                         spa->challenge_cnt);
@@ -8501,6 +8512,7 @@ xqc_conn_server_preferred_addr_fail(xqc_connection_t *conn)
     xqc_int_t                        ret;
 
     spa->state = XQC_PREFERRED_ADDR_FAILED;
+    xqc_timer_unset(&conn->conn_timer_manager, XQC_TIMER_PREFERRED_ADDR);
     if (spa->dcid.cid_len > 0) {
         inner_cid = xqc_cid_in_cid_set(&conn->dcid_set, &spa->dcid,
                                        XQC_INITIAL_PATH_ID);
@@ -8666,6 +8678,31 @@ xqc_conn_server_preferred_addr_on_processed(xqc_connection_t *conn,
     {
         xqc_conn_server_preferred_addr_migrate(conn);
     }
+}
+
+/*
+ * RFC 9000 Section 8.2.4: the validation of the path from the preferred
+ * address is abandoned at its deadline, even when nothing has reached the
+ * server there since. A closing or draining connection sends no more
+ * frames (Section 10.2), and lets the timer go.
+ */
+void
+xqc_conn_server_preferred_addr_on_timeout(xqc_connection_t *conn,
+                                          xqc_usec_t        now)
+{
+    xqc_server_preferred_addr_ctx_t *spa = &conn->server_preferred_addr;
+
+    if (spa->state != XQC_PREFERRED_ADDR_VALIDATING || spa->validated
+        || conn->conn_err != 0 || conn->conn_state >= XQC_CONN_STATE_CLOSING)
+    {
+        return;
+    }
+
+    xqc_log(conn->log, XQC_LOG_INFO,
+            "|server preferred address validation timeout|deadline:%ui|"
+            "now:%ui|",
+            spa->deadline, now);
+    xqc_conn_server_preferred_addr_fail(conn);
 }
 
 uint64_t 

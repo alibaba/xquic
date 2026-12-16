@@ -13,4 +13,6 @@ void xqc_test_reset_stream_frame_duplicate();
 void xqc_test_reset_stream_frame_peer_stream(void);
 void xqc_test_reset_stream_frame_refused_stream(void);
 
+void xqc_test_reset_stream_frame_final_size_checks(void);
+
 #endif /* _XQC_RESET_STREAM_FRAME_TEST_H_INCLUDED_ */

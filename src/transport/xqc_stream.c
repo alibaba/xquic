@@ -699,7 +699,12 @@ xqc_create_stream_with_conn(xqc_connection_t *conn, xqc_stream_id_t stream_id,
 
 error:
 
-    xqc_destroy_stream(stream);
+    if (stream_id == XQC_UNDEFINE_STREAM_ID) {
+        xqc_destroy_unannounced_stream(stream);
+
+    } else {
+        xqc_destroy_stream(stream);
+    }
     return NULL;
 }
 
@@ -821,6 +826,7 @@ xqc_destroy_stream(xqc_stream_t *stream)
     xqc_list_del_init(&stream->all_stream_list);
 
     xqc_destroy_frame_list(&stream->stream_data_in.frames_tailq);
+    xqc_release_buffered_frames_budget(stream->stream_conn, stream);
 
     xqc_destroy_write_buff_list(&stream->stream_write_buff_list.write_buff_list);
 
@@ -933,6 +939,37 @@ xqc_destroy_stream(xqc_stream_t *stream)
 #undef __calc_delay
 
     xqc_free(stream);
+}
+
+void
+xqc_destroy_unannounced_stream(xqc_stream_t *stream)
+{
+    xqc_connection_t *conn = stream->stream_conn;
+    uint64_t          index = stream->stream_id >> 2;
+    uint64_t         *next_index;
+
+    if (stream->stream_type == XQC_CLI_BID
+        || stream->stream_type == XQC_SVR_BID)
+    {
+        next_index = &conn->cur_stream_id_bidi_local;
+
+    } else {
+        next_index = &conn->cur_stream_id_uni_local;
+    }
+
+    xqc_destroy_stream(stream);
+
+    /*
+     * RFC 9000 Section 3.1 lets an endpoint defer allocating a stream ID
+     * until it sends the first STREAM frame of the stream, and nothing was
+     * sent on this one: unless xqc_gen_stream_id() numbered a stream after
+     * it, its ID goes to the next stream of its type, so the peer's stream
+     * limit is not used up, and no unused lower stream ID is left behind a
+     * later stream.
+     */
+    if (*next_index == index + 1) {
+        *next_index = index;
+    }
 }
 
 void 
@@ -1533,7 +1570,7 @@ xqc_stream_complete_recv_reset(xqc_stream_t *stream, uint64_t error_code,
         stream->stream_conn->conn_flow_ctl.fc_data_read +=
             final_size - stream->stream_data_in.next_read_offset;
         xqc_destroy_frame_list(&stream->stream_data_in.frames_tailq);
-        stream->stream_data_in.buffered_frame_count = 0;
+        xqc_release_buffered_frames_budget(stream->stream_conn, stream);
         stream->stream_data_in.buffered_data_bytes = 0;
         xqc_stream_recv_state_update(stream, XQC_RECV_STREAM_ST_RESET_RECVD);
         if (stream->stream_stats.peer_reset_time == 0) {
@@ -1605,9 +1642,7 @@ xqc_stream_recv(xqc_stream_t *stream, unsigned char *recv_buf, size_t recv_buf_s
         if (stream_frame->data_offset + stream_frame->data_length < stream->stream_data_in.next_read_offset) {
             /* free frame */
             xqc_list_del_init(&stream_frame->sf_list);
-            if (stream->stream_data_in.buffered_frame_count > 0) {
-                stream->stream_data_in.buffered_frame_count--;
-            }
+            xqc_release_buffered_frame(stream->stream_conn, stream);
             xqc_free(stream_frame->data);
             xqc_free(stream_frame);
             continue;
@@ -1635,9 +1670,7 @@ xqc_stream_recv(xqc_stream_t *stream, unsigned char *recv_buf, size_t recv_buf_s
             read += frame_left;
             /* free frame */
             xqc_list_del_init(&stream_frame->sf_list);
-            if (stream->stream_data_in.buffered_frame_count > 0) {
-                stream->stream_data_in.buffered_frame_count--;
-            }
+            xqc_release_buffered_frame(stream->stream_conn, stream);
             xqc_free(stream_frame->data);
             xqc_free(stream_frame);
 
@@ -1732,7 +1765,11 @@ xqc_stream_send(xqc_stream_t *stream, unsigned char *send_data, size_t send_data
     }
     while (offset < send_data_size || fin_only) {
 
-        if (pkt_type == XQC_PTYPE_SHORT_HEADER) {
+        /*
+         * RFC 9000 Section 4.5: the final size of a FIN without data is the
+         * current offset, within the limits already, so it uses no credit.
+         */
+        if (pkt_type == XQC_PTYPE_SHORT_HEADER && !fin_only) {
             ret = xqc_stream_do_send_flow_ctl(stream);
             if (ret) {
                 ret = -XQC_EAGAIN;
@@ -2043,6 +2080,63 @@ xqc_destroy_write_buff(xqc_stream_write_buff_t *write_buff)
 {
     xqc_free(write_buff->sw_data);
     xqc_free(write_buff);
+}
+
+/*
+ * Release the connection-level budget held by an application stream's buffered
+ * frames before its frames_tailq is destroyed. The per-stream counter is
+ * cleared so the release is idempotent, and a broken counter invariant is
+ * logged instead of being silently ignored.
+ *
+ * Application streams only: the CRYPTO pseudo-stream shares the
+ * buffered_frame_count field but is never mirrored into the connection-level
+ * count, so this function and xqc_release_buffered_frame() MUST NOT be called
+ * for a crypto stream.
+ */
+void
+xqc_release_buffered_frames_budget(xqc_connection_t *conn, xqc_stream_t *stream)
+{
+    if (conn->buffered_stream_frame_count
+        >= stream->stream_data_in.buffered_frame_count)
+    {
+        conn->buffered_stream_frame_count
+            -= stream->stream_data_in.buffered_frame_count;
+    } else {
+        xqc_log(conn->log, XQC_LOG_ERROR,
+                "|conn buffered frame count less than "
+                "stream|conn_count:%ui|stream_count:%ui|stream_id:%ui|",
+                conn->buffered_stream_frame_count,
+                stream->stream_data_in.buffered_frame_count, stream->stream_id);
+        /*
+         * keep the aggregate count: zeroing it would drop the budget still
+         * held by other streams and silently disable the aggregate cap
+         */
+    }
+    stream->stream_data_in.buffered_frame_count = 0;
+}
+
+/*
+ * Release the connection-level budget held by a single buffered frame after
+ * its node is unlinked (e.g. consumed by xqc_stream_recv). The per-stream
+ * count is the source of truth, mirroring the paired increment in
+ * xqc_insert_stream_frame(). Application streams only (see
+ * xqc_release_buffered_frames_budget).
+ */
+void
+xqc_release_buffered_frame(xqc_connection_t *conn, xqc_stream_t *stream)
+{
+    if (stream->stream_data_in.buffered_frame_count > 0) {
+        stream->stream_data_in.buffered_frame_count--;
+        if (conn->buffered_stream_frame_count > 0) {
+            conn->buffered_stream_frame_count--;
+        } else {
+            xqc_log(conn->log, XQC_LOG_ERROR,
+                    "|conn buffered frame count "
+                    "underflow|stream_count:%ui|stream_id:%ui|",
+                    stream->stream_data_in.buffered_frame_count,
+                    stream->stream_id);
+        }
+    }
 }
 
 void

@@ -115,17 +115,22 @@ xqc_test_invalid_encoder_params()
     ret = xqc_fec_encoder(conn, XQC_TEST_STREAM, 5, 0);
     CU_ASSERT(ret == -XQC_EFEC_SCHEME_ERROR);
 
+#ifdef XQC_ENABLE_XOR
     /** test null repair symbols buffer */
     conn->conn_settings.fec_callback = xqc_xor_code_cb;
     xqc_free(conn->fec_ctl->fec_send_repair_symbols_buff[0][0].payload);
     conn->fec_ctl->fec_send_repair_symbols_buff[0][0].payload = NULL;
     ret = xqc_fec_encoder(conn, XQC_TEST_STREAM, 5, 0);
     CU_ASSERT(ret == -XQC_EMALLOC);
+#endif
 
+#ifdef XQC_ENABLE_PKM
     /** test fec encoder processing error */
 
     conn->conn_settings.fec_callback = xqc_packet_mask_code_cb;
     conn->fec_ctl->fec_send_symbol_num[0] = 16;
+    /* NULL when the XOR test above freed it */
+    xqc_free(conn->fec_ctl->fec_send_repair_symbols_buff[0][0].payload);
     conn->fec_ctl->fec_send_repair_symbols_buff[0][0].payload = xqc_malloc(5);
     conn->fec_ctl->fec_send_repair_symbols_buff[0][0].payload_size = 5;
     conn->fec_ctl->fec_send_repair_symbols_buff[0][0].is_valid = 1;
@@ -134,6 +139,7 @@ xqc_test_invalid_encoder_params()
     xqc_free(conn->fec_ctl->fec_send_repair_symbols_buff[0][0].payload);
     xqc_set_object_value(&conn->fec_ctl->fec_send_repair_symbols_buff[0][0], 0, NULL,
         5);
+#endif
 
     xqc_engine_destroy(conn->engine);
 }
@@ -187,11 +193,13 @@ xqc_test_invalid_decoder_params()
     CU_ASSERT(ret == -XQC_EFEC_SCHEME_ERROR);
 
 
+#ifdef XQC_ENABLE_XOR
     // when recovered_failed_cnt overflow, it should process it properly;
     conn->conn_settings.fec_callback.xqc_fec_decode = xqc_xor_decode;
     conn->fec_ctl->fec_recover_failed_cnt = XQC_MAX_UINT32_VALUE;
     ret = xqc_fec_bc_decoder(conn, 0, 0, now);
     CU_ASSERT(ret == XQC_OK);
+#endif
 
     xqc_engine_destroy(conn->engine);
 }
@@ -240,10 +248,12 @@ xqc_test_fec_decode()
     ret = xqc_fec_cc_decoder(conn, &symbol, 0);
     CU_ASSERT(ret == -XQC_EFEC_SYMBOL_ERROR);
 
+#ifdef XQC_ENABLE_PKM
     /** test invalid fec_decode_one process */
     conn->conn_settings.fec_callback.xqc_fec_decode_one = xqc_packet_mask_decode_one;
     ret = xqc_fec_cc_decoder(conn, &symbol, 0);
     CU_ASSERT(ret == -XQC_EPARAM);
+#endif
 
 
     /** Following tests focus on fec_bc_decoder */
@@ -266,9 +276,11 @@ xqc_test_fec_decode()
 
     /** test invlid  decode process */
     conn->fec_ctl->fec_gen_repair_symbols_buff[0].payload = test_buffer;
+#ifdef XQC_ENABLE_XOR
     conn->conn_settings.fec_callback.xqc_fec_decode = xqc_xor_decode;
     ret = xqc_fec_bc_decoder(conn, 0, loss_cnt, 0);
     CU_ASSERT(ret == -XQC_EFEC_SCHEME_ERROR);
+#endif
 
     /** test cleanup path safety: loss_src_num >> XQC_REPAIR_LEN must not corrupt memory.
      *  The bc_decoder_end cleanup loop iterates loss_src_num times; without clamping,
@@ -304,6 +316,7 @@ xqc_test_fec_decode()
     xqc_engine_destroy(conn->engine);
 }
 
+#ifdef XQC_ENABLE_XOR
 void
 xqc_test_fec_xor_decode()
 {
@@ -353,7 +366,9 @@ xqc_test_fec_xor_decode()
     xqc_free(output[0]);
     xqc_engine_destroy(conn->engine);
 }
+#endif
 
+#ifdef XQC_ENABLE_PKM
 void
 xqc_test_fec_pm_decode()
 {
@@ -407,6 +422,7 @@ xqc_test_fec_pm_decode()
     xqc_free(pm);
     xqc_engine_destroy(conn->engine);
 }
+#endif
 
 void xqc_test_fec_scheme()
 {
@@ -414,6 +430,70 @@ void xqc_test_fec_scheme()
     xqc_test_invalid_encoder_params();
     xqc_test_invalid_decoder_params();
     xqc_test_fec_decode();
+#ifdef XQC_ENABLE_XOR
     xqc_test_fec_xor_decode();
+#endif
+#ifdef XQC_ENABLE_PKM
     xqc_test_fec_pm_decode();
+#endif
+}
+
+static int xqc_test_fec_decode_one_calls;
+
+/* a scheme decoder that only counts its calls */
+static xqc_int_t
+xqc_test_fec_decode_one(xqc_connection_t *conn,
+                        unsigned char *recovered_symbols_buff,
+                        xqc_int_t block_id, xqc_int_t symbol_idx)
+{
+    xqc_test_fec_decode_one_calls++;
+    return -XQC_EPARAM;
+}
+
+/* a repair symbol with no payload, or more than a symbol holds */
+void
+xqc_test_fec_cc_decoder_symbol_size(void)
+{
+    xqc_connection_t *conn = test_engine_connect_fec();
+    xqc_fec_rpr_syb_t symbol;
+    size_t sizes[] = {0, XQC_MAX_SYMBOL_SIZE + 1};
+    size_t i;
+
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    conn->conn_settings.fec_callback.xqc_fec_decode_one
+        = xqc_test_fec_decode_one;
+    xqc_test_fec_decode_one_calls = 0;
+
+    for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        xqc_test_init_repair_syb(&symbol);
+        symbol.payload = XQC_TEST_RPR_FRAME;
+        symbol.payload_size = sizes[i];
+        CU_ASSERT_EQUAL(xqc_fec_cc_decoder(conn, &symbol, 0),
+                        -XQC_EFEC_SYMBOL_ERROR);
+    }
+    CU_ASSERT_EQUAL(xqc_test_fec_decode_one_calls, 0);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+/* a repair symbol of the largest size gets past the size check */
+void
+xqc_test_fec_cc_decoder_max_symbol_size(void)
+{
+    xqc_connection_t *conn = test_engine_connect_fec();
+    xqc_fec_rpr_syb_t symbol;
+
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    conn->conn_settings.fec_callback.xqc_fec_decode_one
+        = xqc_test_fec_decode_one;
+    xqc_test_fec_decode_one_calls = 0;
+
+    xqc_test_init_repair_syb(&symbol);
+    symbol.payload = XQC_TEST_RPR_FRAME;
+    symbol.payload_size = XQC_MAX_SYMBOL_SIZE;
+    /* the symbol reaches the scheme's decoder, whose error comes back */
+    CU_ASSERT_EQUAL(xqc_fec_cc_decoder(conn, &symbol, 0), -XQC_EPARAM);
+    CU_ASSERT_EQUAL(xqc_test_fec_decode_one_calls, 1);
+
+    xqc_engine_destroy(conn->engine);
 }

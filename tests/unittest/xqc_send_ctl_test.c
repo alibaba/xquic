@@ -1271,13 +1271,9 @@ xqc_test_send_ctl_sized_packet(xqc_connection_t *conn, xqc_packet_out_t *po,
     po->po_used_size = XQC_TEST_SEND_CTL_PKT_SIZE;
 }
 
-/*
- * A packet sent long ago and acknowledged since, through another copy of
- * it, and the copy of it that loss detection queued for retransmission:
- * the copy holds nothing left to deliver. Returns the copy.
- */
+/* Return a queued retransmission while its original is still unacked. */
 static xqc_packet_out_t *
-xqc_test_send_ctl_obsolete_copy(xqc_connection_t *conn)
+xqc_test_send_ctl_lost_copy(xqc_connection_t *conn)
 {
     xqc_send_queue_t *sq = conn->conn_send_queue;
     xqc_packet_out_t *origin, *copy;
@@ -1296,7 +1292,6 @@ xqc_test_send_ctl_obsolete_copy(xqc_connection_t *conn)
     CU_ASSERT_FATAL(copy->po_origin == origin);
     CU_ASSERT_FATAL(origin->po_origin_ref_cnt == 1);
 
-    origin->po_acked = 1;
     return copy;
 }
 
@@ -1356,7 +1351,7 @@ xqc_test_send_ctl_obsolete_lost_copy_not_scheduled(void)
     xqc_packet_out_t *fresh;
 
     CU_ASSERT_FATAL(conn != NULL);
-    xqc_test_send_ctl_obsolete_copy(conn);
+    xqc_test_send_ctl_lost_copy(conn)->po_origin->po_acked = 1;
     fresh = xqc_test_send_ctl_one_packet_room(conn);
 
     xqc_conn_schedule_packets_to_paths(conn);
@@ -1379,14 +1374,25 @@ xqc_test_send_ctl_obsolete_scheduled_copy_dropped(void)
 
     CU_ASSERT_FATAL(conn != NULL);
     path = conn->conn_initial_path;
-    copy = xqc_test_send_ctl_obsolete_copy(conn);
-    xqc_path_send_buffer_append(
-        path, copy, &path->path_schedule_buf[XQC_SEND_TYPE_RETRANS]);
-    CU_ASSERT(path->path_schedule_bytes == XQC_TEST_SEND_CTL_PKT_SIZE);
+    copy = xqc_test_send_ctl_lost_copy(conn);
     fresh = xqc_test_send_ctl_one_packet_room(conn);
 
+    /* The live copy occupies the last slot until its original is ACKed. */
+    xqc_conn_schedule_packets_to_paths(conn);
+    CU_ASSERT_FATAL(path->path_schedule_copies == 1);
+    CU_ASSERT_FATAL(path->path_schedule_buf[XQC_SEND_TYPE_RETRANS].next
+                    == &copy->po_list);
+    CU_ASSERT(path->path_schedule_bytes == XQC_TEST_SEND_CTL_PKT_SIZE);
+    CU_ASSERT(!xqc_list_empty(&conn->conn_send_queue->sndq_send_packets));
+
+    copy->po_origin->po_acked = 1;
     xqc_conn_schedule_packets_to_paths(conn);
 
+    CU_ASSERT(path->path_schedule_copies == 0);
+    xqc_test_send_ctl_check_fresh_scheduled(conn, fresh);
+
+    /* A further round with only the unsent fresh packet keeps its slot. */
+    xqc_conn_schedule_packets_to_paths(conn);
     xqc_test_send_ctl_check_fresh_scheduled(conn, fresh);
     xqc_engine_destroy(conn->engine);
 }
@@ -1507,6 +1513,7 @@ xqc_test_send_ctl_frozen_path_obsolete_copies_dropped(void)
     CU_ASSERT_FATAL(frozen->path_schedule_bytes
                     == XQC_TEST_SEND_CTL_STALE_COPIES
                            * XQC_TEST_SEND_CTL_PKT_SIZE);
+    CU_ASSERT(frozen->path_schedule_copies == XQC_TEST_SEND_CTL_STALE_COPIES);
 
     /* the freeze, then the acknowledgment of the originals */
     CU_ASSERT_FATAL(xqc_set_application_path_status(
@@ -1514,6 +1521,7 @@ xqc_test_send_ctl_frozen_path_obsolete_copies_dropped(void)
                     == XQC_OK);
     CU_ASSERT_FATAL(
         xqc_list_empty(&frozen->path_schedule_buf[XQC_SEND_TYPE_NORMAL]));
+    CU_ASSERT(frozen->path_schedule_copies == 0);
     for (i = 0; i < XQC_TEST_SEND_CTL_STALE_COPIES; i++) {
         origin[i]->po_acked = 1;
     }

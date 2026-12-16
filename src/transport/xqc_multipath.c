@@ -38,6 +38,7 @@ xqc_path_schedule_buf_destroy(xqc_path_ctx_t *path)
     }
 
     path->path_schedule_bytes = 0;
+    path->path_schedule_copies = 0;
 }
 
 void
@@ -48,6 +49,7 @@ xqc_path_schedule_buf_pre_destroy(xqc_send_queue_t *send_queue, xqc_path_ctx_t *
     }
 
     path->path_schedule_bytes = 0;
+    path->path_schedule_copies = 0;
 }
 
 void 
@@ -1276,6 +1278,9 @@ xqc_path_send_buffer_append(xqc_path_ctx_t *path, xqc_packet_out_t *packet_out, 
 
     if (!(packet_out->po_flag & XQC_POF_IN_PATH_BUF_LIST)) {
         packet_out->po_flag |= XQC_POF_IN_PATH_BUF_LIST;
+        if (packet_out->po_origin) {
+            path->path_schedule_copies++;
+        }
 
         packet_out->po_cc_size = packet_out->po_used_size;
         if (XQC_IS_ACK_ELICITING(packet_out->po_frame_types)) {
@@ -1291,6 +1296,9 @@ xqc_path_send_buffer_remove(xqc_path_ctx_t *path, xqc_packet_out_t *packet_out)
 
     if (packet_out->po_flag & XQC_POF_IN_PATH_BUF_LIST) {
         packet_out->po_flag &= ~XQC_POF_IN_PATH_BUF_LIST;
+        if (packet_out->po_origin) {
+            path->path_schedule_copies--;
+        }
 
         if (XQC_IS_ACK_ELICITING(packet_out->po_frame_types)) {
             path->path_schedule_bytes -= packet_out->po_cc_size;

@@ -629,7 +629,10 @@ xqc_test_quic_v2_token_version(void)
 /*
  * A client and a server connected in memory, both supporting QUIC version
  * 2, the client in version, done with the handshake (the test fails if
- * they are not).
+ * they are not). The client lists version 2 alone, so that it offers only
+ * the version that it starts in: a client offers the other compatible
+ * versions of its list too (RFC 9368 Section 2.3), and the server, which
+ * prefers version 1, would select version 1 in a version 2 connection.
  */
 static xqc_test_pair_t *
 xqc_test_quic_v2_pair(xqc_proto_version_t version)
@@ -637,17 +640,16 @@ xqc_test_quic_v2_pair(xqc_proto_version_t version)
     xqc_conn_settings_t settings;
     xqc_test_pair_t    *pair;
     xqc_config_t       *config;
-    int                 i;
 
     pair = xqc_test_pair_create();
     CU_ASSERT_PTR_NOT_NULL_FATAL(pair);
-    for (i = 0; i < 2; i++) {
-        config = (i == 0 ? pair->client.engine : pair->server.engine)->config;
-        CU_ASSERT_FATAL(config->support_version_count
-                        < XQC_SUPPORT_VERSION_MAX);
-        config->support_version_list[config->support_version_count++]
-            = XQC_VERSION_V2_VALUE;
-    }
+    config = pair->client.engine->config;
+    config->support_version_list[0] = XQC_VERSION_V2_VALUE;
+    config->support_version_count = 1;
+    config = pair->server.engine->config;
+    CU_ASSERT_FATAL(config->support_version_count < XQC_SUPPORT_VERSION_MAX);
+    config->support_version_list[config->support_version_count++]
+        = XQC_VERSION_V2_VALUE;
 
     memset(&settings, 0, sizeof(settings));
     settings.proto_version = version;
@@ -1157,6 +1159,15 @@ xqc_test_quic_v2_save(xqc_test_endpoint_t *ep, xqc_test_saved_t kind,
     saved->owners |= store->owner;
 }
 
+/* gives the engine of a test pair the versions of v */
+static void
+xqc_test_v2_set_versions(xqc_engine_t *engine, const xqc_test_v2_versions_t *v)
+{
+    memcpy(engine->config->support_version_list, v->list,
+           v->cnt * sizeof(v->list[0]));
+    engine->config->support_version_count = v->cnt;
+}
+
 /*
  * A client that starts in version and offers the versions of client,
  * connected to a server with the versions of server, or NULL. Unless from is
@@ -1171,33 +1182,39 @@ xqc_test_v2_store_pair(xqc_test_v2_store_t *store, unsigned int owner,
 {
     xqc_conn_settings_t   settings;
     xqc_conn_ssl_config_t ssl;
-    xqc_test_pair_opts_t  opts;
     xqc_test_v2_saved_t  *saved = store->saved[from];
+    const unsigned char  *token = NULL;
+    unsigned              token_len = 0;
+    xqc_test_pair_t      *pair = xqc_test_pair_create();
+
+    if (pair == NULL) {
+        return NULL;
+    }
+
+    xqc_test_v2_set_versions(pair->client.engine, client);
+    xqc_test_v2_set_versions(pair->server.engine, server);
+    pair->client.on_save = xqc_test_quic_v2_save;
+    pair->client.app = store;
+    store->owner = owner;
 
     memset(&settings, 0, sizeof(settings));
     settings.proto_version = version;
 
-    memset(&opts, 0, sizeof(opts));
-    opts.client_versions = client->list;
-    opts.client_version_cnt = client->cnt;
-    opts.server_versions = server->list;
-    opts.server_version_cnt = server->cnt;
-    opts.on_save = xqc_test_quic_v2_save;
-    opts.app = store;
-
+    memset(&ssl, 0, sizeof(ssl));
     if (from != XQC_IDRAFT_INIT_VER) {
-        memset(&ssl, 0, sizeof(ssl));
         ssl.session_ticket_data = saved[XQC_TEST_SAVED_SESSION].data;
         ssl.session_ticket_len = saved[XQC_TEST_SAVED_SESSION].len;
         ssl.transport_parameter_data = saved[XQC_TEST_SAVED_TP].data;
         ssl.transport_parameter_data_len = saved[XQC_TEST_SAVED_TP].len;
-        opts.conn_ssl_config = &ssl;
-        opts.token = (const unsigned char *)saved[XQC_TEST_SAVED_TOKEN].data;
-        opts.token_len = saved[XQC_TEST_SAVED_TOKEN].len;
+        token = (const unsigned char *)saved[XQC_TEST_SAVED_TOKEN].data;
+        token_len = saved[XQC_TEST_SAVED_TOKEN].len;
     }
 
-    store->owner = owner;
-    return xqc_test_pair_connect_opts(&settings, &opts);
+    if (!xqc_test_pair_resume(pair, &settings, &ssl, token, token_len)) {
+        xqc_test_pair_destroy(pair);
+        return NULL;
+    }
+    return pair;
 }
 
 /* whether the client of pair resumed a session */

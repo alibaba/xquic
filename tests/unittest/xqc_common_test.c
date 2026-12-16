@@ -1043,10 +1043,8 @@ xqc_test_pair_ping_acked(xqc_connection_t *conn, const xqc_cid_t *cid,
  */
 static char xqc_test_pair_ticket_key[48];
 
-/* an engine of a test pair, with versions in order of preference, if any */
 static xqc_engine_t *
-xqc_test_pair_engine(xqc_engine_type_t type, xqc_test_endpoint_t *ep,
-                     const uint32_t *versions, uint32_t version_cnt)
+xqc_test_pair_engine(xqc_engine_type_t type, xqc_test_endpoint_t *ep)
 {
     def_engine_ssl_config;
     xqc_engine_callback_t callback = {
@@ -1068,7 +1066,6 @@ xqc_test_pair_engine(xqc_engine_type_t type, xqc_test_endpoint_t *ep,
             .conn_ping_acked = xqc_test_pair_ping_acked,
         },
     };
-    xqc_config_t  config;
     xqc_engine_t *engine;
 
     if (type == XQC_ENGINE_SERVER) {
@@ -1077,19 +1074,8 @@ xqc_test_pair_engine(xqc_engine_type_t type, xqc_test_endpoint_t *ep,
             = sizeof(xqc_test_pair_ticket_key);
     }
 
-    if (version_cnt > 0) {
-        if (version_cnt > XQC_SUPPORT_VERSION_MAX
-            || xqc_engine_get_default_config(&config, type) != XQC_OK)
-        {
-            return NULL;
-        }
-        memcpy(config.support_version_list, versions,
-               version_cnt * sizeof(*versions));
-        config.support_version_count = version_cnt;
-    }
-
-    engine = xqc_engine_create(type, version_cnt > 0 ? &config : NULL,
-                               &engine_ssl_config, &callback, &tcbs, ep);
+    engine = xqc_engine_create(type, NULL, &engine_ssl_config, &callback, &tcbs,
+                               ep);
     if (engine != NULL
         && xqc_engine_register_alpn(engine, "transport", 9, &transport_cbs,
                                     NULL)
@@ -1127,9 +1113,9 @@ xqc_test_pair_create(void)
     xqc_test_pair_addr(&pair->client.addr, XQC_TEST_PAIR_CLIENT_PORT);
     xqc_test_pair_addr(&pair->server.addr, XQC_TEST_PAIR_SERVER_PORT);
     pair->client.engine
-        = xqc_test_pair_engine(XQC_ENGINE_CLIENT, &pair->client, NULL, 0);
+        = xqc_test_pair_engine(XQC_ENGINE_CLIENT, &pair->client);
     pair->server.engine
-        = xqc_test_pair_engine(XQC_ENGINE_SERVER, &pair->server, NULL, 0);
+        = xqc_test_pair_engine(XQC_ENGINE_SERVER, &pair->server);
     if (pair->client.engine == NULL || pair->server.engine == NULL) {
         xqc_test_pair_destroy(pair);
         return NULL;
@@ -1147,14 +1133,30 @@ xqc_bool_t
 xqc_test_pair_handshake(xqc_test_pair_t           *pair,
                         const xqc_conn_settings_t *settings)
 {
-    xqc_conn_ssl_config_t conn_ssl_config;
+    return xqc_test_pair_resume(pair, settings, NULL, NULL, 0);
+}
+
+/*
+ * xqc_test_pair_handshake(), the client connecting with the session ticket
+ * and the transport parameters of conn_ssl_config and with token, if not
+ * NULL: those that an earlier connection saved
+ */
+xqc_bool_t
+xqc_test_pair_resume(xqc_test_pair_t *pair, const xqc_conn_settings_t *settings,
+                     const xqc_conn_ssl_config_t *conn_ssl_config,
+                     const unsigned char *token, unsigned token_len)
+{
+    xqc_conn_ssl_config_t ssl;
     const xqc_cid_t      *cid;
 
     xqc_server_set_conn_settings(pair->server.engine, settings);
 
-    memset(&conn_ssl_config, 0, sizeof(conn_ssl_config));
-    cid = xqc_connect(pair->client.engine, settings, NULL, 0, "", 0,
-                      &conn_ssl_config, (struct sockaddr *)&pair->server.addr,
+    memset(&ssl, 0, sizeof(ssl));
+    if (conn_ssl_config != NULL) {
+        ssl = *conn_ssl_config;
+    }
+    cid = xqc_connect(pair->client.engine, settings, token, token_len, "", 0,
+                      &ssl, (struct sockaddr *)&pair->server.addr,
                       sizeof(pair->server.addr), "transport", &pair->client);
     if (cid == NULL) {
         return XQC_FALSE;
@@ -1181,67 +1183,6 @@ xqc_test_pair_connect(const xqc_conn_settings_t *settings)
     }
 
     return pair;
-}
-
-/* xqc_test_pair_connect, with the options opts if not NULL */
-xqc_test_pair_t *
-xqc_test_pair_connect_opts(const xqc_conn_settings_t  *settings,
-                           const xqc_test_pair_opts_t *opts)
-{
-    xqc_test_pair_opts_t  none;
-    xqc_test_pair_t      *pair;
-    xqc_conn_ssl_config_t conn_ssl_config;
-    const xqc_cid_t      *cid;
-
-    if (opts == NULL) {
-        memset(&none, 0, sizeof(none));
-        opts = &none;
-    }
-
-    pair = xqc_calloc(1, sizeof(xqc_test_pair_t));
-    if (pair == NULL) {
-        return NULL;
-    }
-
-    xqc_test_pair_addr(&pair->client.addr, XQC_TEST_PAIR_CLIENT_PORT);
-    xqc_test_pair_addr(&pair->server.addr, XQC_TEST_PAIR_SERVER_PORT);
-    pair->client.on_save = opts->on_save;
-    pair->client.app = opts->app;
-    pair->client.engine
-        = xqc_test_pair_engine(XQC_ENGINE_CLIENT, &pair->client,
-                               opts->client_versions, opts->client_version_cnt);
-    pair->server.engine
-        = xqc_test_pair_engine(XQC_ENGINE_SERVER, &pair->server,
-                               opts->server_versions, opts->server_version_cnt);
-    if (pair->client.engine == NULL || pair->server.engine == NULL) {
-        goto fail;
-    }
-    xqc_server_set_conn_settings(pair->server.engine, settings);
-
-    memset(&conn_ssl_config, 0, sizeof(conn_ssl_config));
-    if (opts->conn_ssl_config != NULL) {
-        conn_ssl_config = *opts->conn_ssl_config;
-    }
-    cid = xqc_connect(pair->client.engine, settings, opts->token,
-                      opts->token_len, "", 0, &conn_ssl_config,
-                      (struct sockaddr *)&pair->server.addr,
-                      sizeof(pair->server.addr), "transport", &pair->client);
-    if (cid == NULL) {
-        goto fail;
-    }
-
-    xqc_test_pair_exchange(pair);
-    if (pair->client.conn == NULL || pair->server.conn == NULL
-        || !(pair->client.conn->conn_flag & XQC_CONN_FLAG_HANDSHAKE_CONFIRMED)
-        || !(pair->server.conn->conn_flag & XQC_CONN_FLAG_HANDSHAKE_CONFIRMED))
-    {
-        goto fail;
-    }
-    return pair;
-
-fail:
-    xqc_test_pair_destroy(pair);
-    return NULL;
 }
 
 /* to receives the datagrams that from has written since its last delivery */

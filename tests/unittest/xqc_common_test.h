@@ -96,32 +96,17 @@ typedef struct xqc_test_pair_s {
     xqc_test_endpoint_t server;
 } xqc_test_pair_t;
 
-/*
- * The options of a test pair: the QUIC versions of the engines of its client
- * and server, in order of preference, or none for the default ones; the
- * session ticket, transport parameters and token of an earlier connection
- * that the client connects with; the on_save and app of the client.
- */
-typedef struct xqc_test_pair_opts_s {
-    const uint32_t              *client_versions;
-    uint32_t                     client_version_cnt;
-    const uint32_t              *server_versions;
-    uint32_t                     server_version_cnt;
-    const xqc_conn_ssl_config_t *conn_ssl_config;
-    const unsigned char         *token;
-    unsigned                     token_len;
-    xqc_test_endpoint_save_pt    on_save;
-    void                        *app;
-} xqc_test_pair_opts_t;
-
 /* a client and a server connected in memory */
 xqc_test_pair_t *xqc_test_pair_connect(const xqc_conn_settings_t *settings);
 /* the same in two steps, to configure the engines before connecting */
 xqc_test_pair_t *xqc_test_pair_create(void);
 xqc_bool_t       xqc_test_pair_handshake(xqc_test_pair_t           *pair,
                                          const xqc_conn_settings_t *settings);
-xqc_test_pair_t *xqc_test_pair_connect_opts(const xqc_conn_settings_t *settings,
-                                            const xqc_test_pair_opts_t *opts);
+/* the second step, with what an earlier connection of the client saved */
+xqc_bool_t xqc_test_pair_resume(xqc_test_pair_t             *pair,
+                                const xqc_conn_settings_t   *settings,
+                                const xqc_conn_ssl_config_t *conn_ssl_config,
+                                const unsigned char *token, unsigned token_len);
 void xqc_test_pair_deliver(xqc_test_endpoint_t *from, xqc_test_endpoint_t *to);
 void xqc_test_pair_exchange(xqc_test_pair_t *pair);
 void xqc_test_pair_destroy(xqc_test_pair_t *pair);

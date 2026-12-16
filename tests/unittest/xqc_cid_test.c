@@ -1549,17 +1549,16 @@ xqc_test_mp_cid_sets_unused(xqc_connection_t *conn, uint64_t first)
     CU_ASSERT_PTR_NULL(xqc_get_path_cid_set(&conn->dcid_set, last + 1));
 }
 
-
 /*
  * With both limits at 2^32-1, the connection ID sets of the lowest unused
  * path IDs are added, and those of the next path IDs once these are used or
  * abandoned.
  */
 void
-xqc_test_mp_cid_sets_largest_path_id_limit()
+xqc_test_mp_cid_sets_largest_path_id_limit(void)
 {
-    uint64_t            path_id;
-    xqc_connection_t   *conn;
+    uint64_t          path_id;
+    xqc_connection_t *conn;
 
     conn = xqc_test_mp_cid_conn(UINT32_MAX, UINT32_MAX);
     CU_ASSERT(conn->curr_max_path_id == UINT32_MAX);
@@ -1589,7 +1588,6 @@ xqc_test_mp_cid_sets_largest_path_id_limit()
 
     xqc_engine_destroy(conn->engine);
 }
-
 
 /*
  * A connection ID for a path ID above our limit is still a connection error

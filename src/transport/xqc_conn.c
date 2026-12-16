@@ -4527,10 +4527,9 @@ xqc_conn_update_flow_ctl_settings(xqc_connection_t *conn)
  * others get theirs from later calls, as unused ones are used or abandoned.
  */
 xqc_int_t
-xqc_conn_add_path_cid_sets(xqc_connection_t *conn, uint64_t start,
-    uint64_t end)
+xqc_conn_add_path_cid_sets(xqc_connection_t *conn, uint64_t start, uint64_t end)
 {
-    uint64_t path_id;
+    uint64_t  path_id;
     xqc_int_t ret;
 
     if (!conn->enable_multipath) {
@@ -4540,7 +4539,7 @@ xqc_conn_add_path_cid_sets(xqc_connection_t *conn, uint64_t start,
     for (path_id = xqc_min(start, conn->cid_sets_max_path_id + 1);
          path_id <= end
          && conn->scid_set.set_cnt[XQC_CID_SET_UNUSED]
-            < XQC_UNUSED_PATH_CID_SETS;
+                < XQC_UNUSED_PATH_CID_SETS;
          path_id++)
     {
         ret = xqc_cid_set_add_path(&conn->scid_set, path_id);
@@ -4553,8 +4552,8 @@ xqc_conn_add_path_cid_sets(xqc_connection_t *conn, uint64_t start,
             return ret;
         }
 
-        conn->cid_sets_max_path_id = xqc_max(conn->cid_sets_max_path_id,
-                                             path_id);
+        conn->cid_sets_max_path_id
+            = xqc_max(conn->cid_sets_max_path_id, path_id);
     }
 
     return XQC_OK;

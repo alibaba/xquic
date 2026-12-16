@@ -824,10 +824,10 @@ xqc_int_t xqc_conn_try_to_enable_multipath(xqc_connection_t *conn);
  * than XQC_MAX_PATHS_COUNT, while the path IDs that both limits allow can
  * reach 2^32 (draft-ietf-quic-multipath-10 Section 2).
  */
-#define XQC_UNUSED_PATH_CID_SETS    XQC_MAX_PATHS_COUNT
+#define XQC_UNUSED_PATH_CID_SETS XQC_MAX_PATHS_COUNT
 
-xqc_int_t xqc_conn_add_path_cid_sets(xqc_connection_t *conn, uint64_t start,
-    uint64_t end);
+xqc_int_t  xqc_conn_add_path_cid_sets(xqc_connection_t *conn, uint64_t start,
+                                      uint64_t end);
 xqc_msec_t xqc_conn_get_queue_fin_timeout(xqc_connection_t *conn);
 void xqc_conn_set_init_idle_timeout(xqc_connection_t *conn, xqc_msec_t init_idle_time_out);
 void xqc_conn_try_to_enable_pmtud(xqc_connection_t *conn);

@@ -154,10 +154,12 @@ xqc_h3_frm_parse_push_promise(const unsigned char *p, size_t sz, xqc_h3_frame_t 
 
         /*
          * RFC 9000 Section 16 lets the Push ID take more bytes than its
-         * value needs: count the bytes that it takes in the frame.
+         * value needs: count the bytes that it takes in the frame. Its
+         * first byte gives its length, so a payload that ends inside it is
+         * malformed (RFC 9114 Section 7.1) once that byte is read.
          */
         frame->consumed_len += nread;
-        if (frame->consumed_len > frame->len) {
+        if (frame->consumed_len + push_promise->push_id.left > frame->len) {
             return -XQC_H3_DECODE_ERROR;
         }
 

@@ -3745,6 +3745,60 @@ xqc_test_h3_server_push_promise_rejected()
     xqc_h3_msgerr_teardown(h3s, h3c, conn);
 }
 
+/*
+ * RFC 9114 Section 7.1: a PUSH_PROMISE whose payload ends inside its Push ID
+ * is malformed. The first byte of a variable-length integer gives its
+ * length (RFC 9000 Section 16), so the frame is refused at that byte, with
+ * no byte after the frame. The frame announces a payload of one byte and a
+ * Push ID of two, and comes in one read or as its header, then the byte of
+ * the payload: to the frame parser, then to a client request stream that
+ * ends with it.
+ */
+void
+xqc_test_h3_push_promise_push_id_truncated(void)
+{
+    unsigned char       frame[] = {XQC_H3_FRM_PUSH_PROMISE, 0x01, 0x40};
+    static const size_t first_read[] = {2, 3};
+    xqc_h3_frame_pctx_t pctx;
+    xqc_connection_t   *conn;
+    xqc_h3_conn_t      *h3c;
+    xqc_h3_stream_t    *h3s;
+    ssize_t             ret;
+    size_t              i, len;
+
+    for (i = 0; i < sizeof(first_read) / sizeof(first_read[0]); i++) {
+        len = first_read[i];
+
+        memset(&pctx, 0, sizeof(pctx));
+        ret = xqc_h3_frm_parse(frame, len, &pctx, NULL);
+        if (len < sizeof(frame)) {
+            CU_ASSERT(ret == (ssize_t)len);
+            ret = xqc_h3_frm_parse(frame + len, sizeof(frame) - len, &pctx,
+                                   NULL);
+        }
+        CU_ASSERT(ret == -XQC_H3_DECODE_ERROR);
+        xqc_h3_frm_reset_pctx(&pctx);
+
+        h3s = xqc_h3_msgerr_setup(&conn, &h3c);
+        CU_ASSERT_FATAL(h3s != NULL);
+        CU_ASSERT(conn->conn_type == XQC_CONN_TYPE_CLIENT);
+        if (len < sizeof(frame)) {
+            CU_ASSERT(xqc_h3_stream_process_in(h3s, frame, len, XQC_FALSE)
+                      == XQC_OK);
+            CU_ASSERT(conn->conn_err == 0);
+            ret = xqc_h3_stream_process_in(h3s, frame + len,
+                                           sizeof(frame) - len, XQC_TRUE);
+
+        } else {
+            ret = xqc_h3_stream_process_in(h3s, frame, len, XQC_TRUE);
+        }
+        CU_ASSERT(ret < 0);
+        CU_ASSERT(XQC_CONN_ERR_CODE(conn->conn_err) == H3_FRAME_ERROR);
+        CU_ASSERT((conn->conn_flag & XQC_CONN_FLAG_ERROR) != 0);
+
+        xqc_h3_msgerr_teardown(h3s, h3c, conn);
+    }
+}
 
 void
 xqc_test_h3_allowed_headers_pass()

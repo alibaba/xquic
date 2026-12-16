@@ -1753,6 +1753,12 @@ main(int argc, char *argv[])
                         xqc_test_quic_v2_version_info_conn)
         || !CU_add_test(pSuite, "xqc_test_quic_v2_token_version",
                         xqc_test_quic_v2_token_version)
+        || !CU_add_test(pSuite, "xqc_test_quic_v2_handshake_version_info",
+                        xqc_test_quic_v2_handshake_version_info)
+        || !CU_add_test(pSuite, "xqc_test_quic_v2_handshake_version_info_v1",
+                        xqc_test_quic_v2_handshake_version_info_v1)
+        || !CU_add_test(pSuite, "xqc_test_quic_v2_version_info_mismatch",
+                        xqc_test_quic_v2_version_info_mismatch)
         || !CU_add_test(pSuite, "xqc_test_quic_v2_cvn_select",
                         xqc_test_quic_v2_cvn_select)
         || !CU_add_test(pSuite, "xqc_test_quic_v2_cvn_client",

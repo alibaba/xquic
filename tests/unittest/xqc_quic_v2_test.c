@@ -4,6 +4,7 @@
 
 #include <string.h>
 #include <CUnit/CUnit.h>
+#include <openssl/ssl.h>
 
 #include "xqc_common_test.h"
 #include "xqc_test_clock.h"
@@ -19,6 +20,7 @@
 #include "src/tls/xqc_tls_common.h"
 #include "src/tls/xqc_crypto.h"
 #include "src/tls/xqc_hkdf.h"
+#include "src/common/utils/vint/xqc_variable_len_int.h"
 
 /* RFC 9369 Appendix A: the client-chosen Destination Connection ID */
 static const uint8_t v2_dcid[]
@@ -625,6 +627,222 @@ xqc_test_quic_v2_token_version(void)
 }
 
 /*
+ * A client and a server connected in memory, both supporting QUIC version
+ * 2, the client in version, done with the handshake (the test fails if
+ * they are not).
+ */
+static xqc_test_pair_t *
+xqc_test_quic_v2_pair(xqc_proto_version_t version)
+{
+    xqc_conn_settings_t settings;
+    xqc_test_pair_t    *pair;
+    xqc_config_t       *config;
+    int                 i;
+
+    pair = xqc_test_pair_create();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(pair);
+    for (i = 0; i < 2; i++) {
+        config = (i == 0 ? pair->client.engine : pair->server.engine)->config;
+        CU_ASSERT_FATAL(config->support_version_count
+                        < XQC_SUPPORT_VERSION_MAX);
+        config->support_version_list[config->support_version_count++]
+            = XQC_VERSION_V2_VALUE;
+    }
+
+    memset(&settings, 0, sizeof(settings));
+    settings.proto_version = version;
+    if (!xqc_test_pair_handshake(pair, &settings)) {
+        xqc_test_pair_destroy(pair);
+        CU_FAIL_FATAL("the handshake did not complete");
+    }
+
+    CU_ASSERT_EQUAL(pair->client.conn->version, version);
+    CU_ASSERT_EQUAL(pair->server.conn->version, version);
+    return pair;
+}
+
+/*
+ * The transport parameters that conn received from its peer in the
+ * handshake, as the peer encoded them, and in len their length
+ */
+static const uint8_t *
+xqc_test_quic_v2_peer_tp(xqc_connection_t *conn, size_t *len)
+{
+    const uint8_t *tp = NULL;
+
+    *len = 0;
+    SSL_get_peer_quic_transport_params(xqc_tls_get_ssl(conn->tls), &tp, len);
+    CU_ASSERT_FATAL(tp != NULL && *len > 0);
+    return tp;
+}
+
+/*
+ * The value of the version_information transport parameter (RFC 9368
+ * Section 3) in the transport parameters tp of len bytes, and in vi_len its
+ * length, or NULL when tp holds none.
+ */
+static const uint8_t *
+xqc_test_quic_v2_find_version_info(const uint8_t *tp, size_t len,
+                                   size_t *vi_len)
+{
+    const uint8_t *p = tp, *end = tp + len;
+    uint64_t       id, param_len;
+    int            vlen;
+
+    while (p < end) {
+        vlen = xqc_vint_read(p, end, &id);
+        if (vlen < 0) {
+            break;
+        }
+        p += vlen;
+
+        vlen = xqc_vint_read(p, end, &param_len);
+        if (vlen < 0) {
+            break;
+        }
+        p += vlen;
+        if (param_len > (uint64_t)(end - p)) {
+            break;
+        }
+
+        if (id == XQC_TRANSPORT_PARAM_VERSION_INFORMATION) {
+            *vi_len = (size_t)param_len;
+            return p;
+        }
+        p += param_len;
+    }
+
+    return NULL;
+}
+
+/* the 32-bit version at p, in network byte order */
+static uint32_t
+xqc_test_quic_v2_get_version(const uint8_t *p)
+{
+    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8
+           | (uint32_t)p[3];
+}
+
+/*
+ * conn received the Version Information of its peer in the handshake, with
+ * chosen as the Chosen Version, among its available Available Versions
+ */
+static void
+xqc_test_quic_v2_check_peer_version_info(xqc_connection_t *conn,
+                                         uint32_t chosen, size_t available)
+{
+    const uint8_t *tp, *vi;
+    size_t         len, vi_len = 0, i;
+    xqc_bool_t     offered = XQC_FALSE;
+
+    tp = xqc_test_quic_v2_peer_tp(conn, &len);
+    vi = xqc_test_quic_v2_find_version_info(tp, len, &vi_len);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(vi);
+    CU_ASSERT_EQUAL_FATAL(vi_len, 4 * (1 + available));
+    CU_ASSERT_EQUAL(xqc_test_quic_v2_get_version(vi), chosen);
+    for (i = 1; i <= available; i++) {
+        if (xqc_test_quic_v2_get_version(vi + 4 * i) == chosen) {
+            offered = XQC_TRUE;
+        }
+    }
+    CU_ASSERT(offered);
+}
+
+/*
+ * RFC 9369 Section 4: in a QUIC version 2 handshake, each endpoint sends
+ * its Version Information (RFC 9368 Section 3), with version 2 as the
+ * Chosen Version: the server receives the client's, which offers version 2
+ * alone, and the client receives the server's, which lists versions 1, 2
+ * and draft-29. Both validate them, and the connection stays open.
+ */
+void
+xqc_test_quic_v2_handshake_version_info(void)
+{
+    xqc_test_pair_t *pair = xqc_test_quic_v2_pair(XQC_VERSION_V2);
+
+    xqc_test_quic_v2_check_peer_version_info(pair->server.conn,
+                                             XQC_VERSION_V2_VALUE, 1);
+    xqc_test_quic_v2_check_peer_version_info(pair->client.conn,
+                                             XQC_VERSION_V2_VALUE, 3);
+    CU_ASSERT_EQUAL(pair->client.conn->conn_err, 0);
+    CU_ASSERT_EQUAL(pair->server.conn->conn_err, 0);
+
+    xqc_test_pair_destroy(pair);
+}
+
+/*
+ * RFC 9369 Section 4: endpoints that support QUIC version 2 send their
+ * Version Information in a version 1 handshake too, with version 1 as the
+ * Chosen Version, both ways.
+ */
+void
+xqc_test_quic_v2_handshake_version_info_v1(void)
+{
+    xqc_test_pair_t *pair = xqc_test_quic_v2_pair(XQC_VERSION_V1);
+
+    xqc_test_quic_v2_check_peer_version_info(pair->server.conn,
+                                             XQC_VERSION_V1_VALUE, 1);
+    xqc_test_quic_v2_check_peer_version_info(pair->client.conn,
+                                             XQC_VERSION_V1_VALUE, 3);
+    CU_ASSERT_EQUAL(pair->client.conn->conn_err, 0);
+    CU_ASSERT_EQUAL(pair->server.conn->conn_err, 0);
+
+    xqc_test_pair_destroy(pair);
+}
+
+/*
+ * conn processes the transport parameters that it received in the
+ * handshake again, with the Chosen Version and the Available Versions of
+ * the Version Information set to version 1
+ */
+static void
+xqc_test_quic_v2_recv_version_info_v1(xqc_connection_t *conn)
+{
+    uint8_t        tp[XQC_MAX_TRANSPORT_PARAM_BUF_LEN];
+    const uint8_t *peer_tp, *vi;
+    size_t         len, vi_len = 0, off, i;
+
+    peer_tp = xqc_test_quic_v2_peer_tp(conn, &len);
+    CU_ASSERT_FATAL(len <= sizeof(tp));
+    memcpy(tp, peer_tp, len);
+    vi = xqc_test_quic_v2_find_version_info(tp, len, &vi_len);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(vi);
+    off = (size_t)(vi - tp);
+    for (i = 0; i + 4 <= vi_len; i += 4) {
+        tp[off + i] = 0;
+        tp[off + i + 1] = 0;
+        tp[off + i + 2] = 0;
+        tp[off + i + 3] = 1;
+    }
+
+    CU_ASSERT_EQUAL(conn->conn_err, 0);
+    xqc_conn_tls_cbs.tp_cb(tp, len, conn);
+}
+
+/*
+ * RFC 9368 Section 4: a Chosen Version other than the version in use is a
+ * VERSION_NEGOTIATION_ERROR (Section 10.2). Each endpoint of a QUIC version
+ * 2 connection given the transport parameters of its peer, as received in
+ * the handshake, with version 1 as the Chosen Version and the only
+ * Available Version, closes the connection with that error.
+ */
+void
+xqc_test_quic_v2_version_info_mismatch(void)
+{
+    xqc_test_pair_t *pair = xqc_test_quic_v2_pair(XQC_VERSION_V2);
+
+    xqc_test_quic_v2_recv_version_info_v1(pair->server.conn);
+    CU_ASSERT_EQUAL(pair->server.conn->conn_err, TRA_VERSION_INFORMATION_ERROR);
+    CU_ASSERT(pair->server.conn->conn_flag & XQC_CONN_FLAG_ERROR);
+
+    xqc_test_quic_v2_recv_version_info_v1(pair->client.conn);
+    CU_ASSERT_EQUAL(pair->client.conn->conn_err, TRA_VERSION_INFORMATION_ERROR);
+    CU_ASSERT(pair->client.conn->conn_flag & XQC_CONN_FLAG_ERROR);
+
+    xqc_test_pair_destroy(pair);
+}
+
+/*
  * RFC 9368 Section 2.3: a server selects a compatible version that the
  * client offers, in its own order of preference.
  */
@@ -946,10 +1164,10 @@ xqc_test_quic_v2_save(xqc_test_endpoint_t *ep, xqc_test_saved_t kind,
  * store. It saves its own in store, as owner.
  */
 static xqc_test_pair_t *
-xqc_test_quic_v2_pair(xqc_test_v2_store_t *store, unsigned int owner,
-                      xqc_proto_version_t version, xqc_proto_version_t from,
-                      const xqc_test_v2_versions_t *client,
-                      const xqc_test_v2_versions_t *server)
+xqc_test_v2_store_pair(xqc_test_v2_store_t *store, unsigned int owner,
+                       xqc_proto_version_t version, xqc_proto_version_t from,
+                       const xqc_test_v2_versions_t *client,
+                       const xqc_test_v2_versions_t *server)
 {
     xqc_conn_settings_t   settings;
     xqc_conn_ssl_config_t ssl;
@@ -1000,15 +1218,15 @@ xqc_test_quic_v2_cvn_fill(xqc_test_v2_store_t *store)
 {
     xqc_test_pair_t *pair;
 
-    pair = xqc_test_quic_v2_pair(store, 1, XQC_VERSION_V1, XQC_IDRAFT_INIT_VER,
-                                 &xqc_test_v1_v2, &xqc_test_v1_v2);
+    pair = xqc_test_v2_store_pair(store, 1, XQC_VERSION_V1, XQC_IDRAFT_INIT_VER,
+                                  &xqc_test_v1_v2, &xqc_test_v1_v2);
     CU_ASSERT_FATAL(pair != NULL);
     CU_ASSERT_EQUAL(xqc_conn_get_version(pair->client.conn), XQC_VERSION_V1);
     CU_ASSERT_EQUAL(xqc_conn_get_version(pair->server.conn), XQC_VERSION_V1);
     xqc_test_pair_destroy(pair);
 
-    pair = xqc_test_quic_v2_pair(store, 2, XQC_VERSION_V1, XQC_IDRAFT_INIT_VER,
-                                 &xqc_test_v1_v2, &xqc_test_v2_v1);
+    pair = xqc_test_v2_store_pair(store, 2, XQC_VERSION_V1, XQC_IDRAFT_INIT_VER,
+                                  &xqc_test_v1_v2, &xqc_test_v2_v1);
     CU_ASSERT_FATAL(pair != NULL);
     CU_ASSERT_EQUAL(xqc_conn_get_version(pair->client.conn), XQC_VERSION_V2);
     CU_ASSERT_EQUAL(xqc_conn_get_version(pair->server.conn), XQC_VERSION_V2);
@@ -1068,8 +1286,8 @@ xqc_test_quic_v2_cvn_saved_other_version(void)
     v2_token = &store->saved[XQC_VERSION_V2][XQC_TEST_SAVED_TOKEN];
 
     /* the entries of version 1 resume a connection in version 1 */
-    pair = xqc_test_quic_v2_pair(store, 4, XQC_VERSION_V1, XQC_VERSION_V1,
-                                 &xqc_test_v1_v2, &xqc_test_v1_v2);
+    pair = xqc_test_v2_store_pair(store, 4, XQC_VERSION_V1, XQC_VERSION_V1,
+                                  &xqc_test_v1_v2, &xqc_test_v1_v2);
     CU_ASSERT_FATAL(pair != NULL);
     CU_ASSERT(pair->client.early_data);
     CU_ASSERT(xqc_test_quic_v2_resumed(pair));
@@ -1077,8 +1295,8 @@ xqc_test_quic_v2_cvn_saved_other_version(void)
     xqc_test_pair_destroy(pair);
 
     /* those of version 2 a connection in version 2 */
-    pair = xqc_test_quic_v2_pair(store, 8, XQC_VERSION_V2, XQC_VERSION_V2,
-                                 &xqc_test_v2_only, &xqc_test_v2_v1);
+    pair = xqc_test_v2_store_pair(store, 8, XQC_VERSION_V2, XQC_VERSION_V2,
+                                  &xqc_test_v2_only, &xqc_test_v2_v1);
     CU_ASSERT_FATAL(pair != NULL);
     CU_ASSERT(pair->client.early_data);
     CU_ASSERT(xqc_test_quic_v2_resumed(pair));
@@ -1086,8 +1304,8 @@ xqc_test_quic_v2_cvn_saved_other_version(void)
     xqc_test_pair_destroy(pair);
 
     /* version 1, taken to version 2, with the entries of version 2 */
-    pair = xqc_test_quic_v2_pair(store, 16, XQC_VERSION_V1, XQC_VERSION_V2,
-                                 &xqc_test_v1_v2, &xqc_test_v2_v1);
+    pair = xqc_test_v2_store_pair(store, 16, XQC_VERSION_V1, XQC_VERSION_V2,
+                                  &xqc_test_v1_v2, &xqc_test_v2_v1);
     CU_ASSERT_FATAL(pair != NULL);
     CU_ASSERT_EQUAL(xqc_conn_get_version(pair->client.conn), XQC_VERSION_V2);
     CU_ASSERT(!pair->client.early_data);
@@ -1096,8 +1314,8 @@ xqc_test_quic_v2_cvn_saved_other_version(void)
     xqc_test_pair_destroy(pair);
 
     /* version 2 with the entries of version 1 */
-    pair = xqc_test_quic_v2_pair(store, 32, XQC_VERSION_V2, XQC_VERSION_V1,
-                                 &xqc_test_v2_only, &xqc_test_v1_v2);
+    pair = xqc_test_v2_store_pair(store, 32, XQC_VERSION_V2, XQC_VERSION_V1,
+                                  &xqc_test_v2_only, &xqc_test_v1_v2);
     CU_ASSERT_FATAL(pair != NULL);
     CU_ASSERT_EQUAL(xqc_conn_get_version(pair->client.conn), XQC_VERSION_V2);
     CU_ASSERT(!pair->client.early_data);

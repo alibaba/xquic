@@ -4809,7 +4809,9 @@ xqc_conn_next_wakeup_time(xqc_connection_t *conn)
     xqc_usec_t wakeup_time;
     xqc_timer_t *timer;
 
-    for (xqc_timer_type_t type = 0; type < XQC_TIMER_N; ++type) {
+    for (xqc_timer_type_t type = XQC_TIMER_CONN_FIRST; type < XQC_TIMER_N;
+         ++type)
+    {
         timer = &conn->conn_timer_manager.timer[type];
         if (timer->timer_is_set) {
             min_time = xqc_min(min_time, timer->expire_time);
@@ -4841,7 +4843,7 @@ xqc_conn_next_wakeup_time(xqc_connection_t *conn)
             continue;
         }
 
-        for (xqc_timer_type_t type = 0; type < XQC_TIMER_N; ++type) {
+        for (xqc_timer_type_t type = 0; type < XQC_TIMER_CONN_FIRST; ++type) {
             timer = &path->path_send_ctl->path_timer_manager.timer[type];
             if (timer->timer_is_set) {
                 min_time = xqc_min(min_time, timer->expire_time);
@@ -7298,14 +7300,16 @@ xqc_conn_get_max_srtt(xqc_connection_t *conn)
 void
 xqc_conn_timer_expire(xqc_connection_t *conn, xqc_usec_t now)
 {
-    xqc_timer_expire(&conn->conn_timer_manager, now);
+    xqc_timer_expire_range(&conn->conn_timer_manager, XQC_TIMER_CONN_FIRST,
+                           XQC_TIMER_N, now);
 
     xqc_path_ctx_t *path = NULL;
     xqc_list_head_t *pos, *next;
     xqc_list_for_each_safe(pos, next, &conn->conn_paths_list) {
         path = xqc_list_entry(pos, xqc_path_ctx_t, path_list);
         if (path->path_state < XQC_PATH_STATE_CLOSED) {
-            xqc_timer_expire(&path->path_send_ctl->path_timer_manager, now);
+            xqc_timer_expire_range(&path->path_send_ctl->path_timer_manager, 0,
+                                   XQC_TIMER_CONN_FIRST, now);
         }
     }
 }

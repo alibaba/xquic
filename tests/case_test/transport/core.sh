@@ -178,13 +178,22 @@ case_transport_core_stateless_reset_random_key()
 # The server is replaced once the client has begun to drop its packets
 # (test case 41), which it reports: the client then sends again to the
 # new server, at its first packet after 3 s, within the idle timeout of
-# a client that hears nothing more from the old server.
+# a client that hears nothing more from the old server. A client that
+# does not report it within its 8 s run fails the case.
 case_test_start_server ${SERVER_BIN} -l d -x 771 > /dev/null
 clear_log
 echo -e "stateless reset with a random key...\c"
 ${CLIENT_BIN} -l d -x 41 -1 -t 8 > stdlog &
 CLIENT_PID=$!
-grep -q -m1 "blackhole start" <(tail -n +1 -f --pid="${CLIENT_PID}" stdlog)
+if ! case_test_wait_for_log stdlog "blackhole start" 80 0.1; then
+    kill "${CLIENT_PID}" 2> /dev/null
+    wait "${CLIENT_PID}" 2> /dev/null
+    case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+    echo ">>>>>>>> pass:0"
+    case_print_result "stateless_reset_random_key" "fail"
+    echo "the client did not report that it drops its packets"
+    return
+fi
 case_test_stop_server
 case_test_start_server ${SERVER_BIN} -l d -x 771 > /dev/null
 wait $CLIENT_PID

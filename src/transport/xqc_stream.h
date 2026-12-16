@@ -295,6 +295,14 @@ void xqc_stream_record_trans_state(xqc_stream_t *stream, xqc_bool_t begin);
 
 void xqc_destroy_stream(xqc_stream_t *stream);
 
+/*
+ * Destroy a stream that this endpoint initiated, when its creation fails
+ * before anything was sent on it or the application got it. Its stream ID
+ * is given back to the next stream of its type when no stream was numbered
+ * after it.
+ */
+void xqc_destroy_unannounced_stream(xqc_stream_t *stream);
+
 xqc_int_t xqc_stream_close_with_error(xqc_stream_t *stream,
     uint64_t err_code);
 

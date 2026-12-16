@@ -286,6 +286,7 @@ run_group()
     local failures_file
     local results_file
     local events_file
+    local shard_failures_file
     local runner_status
     local run_count
     local ok_count
@@ -295,7 +296,6 @@ run_group()
     local end_epoch
     local runner_pid
     local heartbeat_pid
-    local unowned_stops
     local unowned_stop
 
     shard_id="$(case_test_sanitize_id "${group_id}")"
@@ -308,6 +308,7 @@ run_group()
     failures_file="${work_dir}/case_test.failures"
     results_file="${work_dir}/case_test.results"
     events_file="${work_dir}/case_test.events"
+    shard_failures_file="${work_dir}/case_test.shard_failures"
     failure_context_lines="${CASE_TEST_FAILURE_CONTEXT_LINES:-120}"
 
     case_test_prepare_work_dir "${BUILD_DIR}" "${work_dir}"
@@ -315,6 +316,7 @@ run_group()
     : > "${failures_file}"
     : > "${results_file}"
     : > "${events_file}"
+    : > "${shard_failures_file}"
     echo "[case-test] runner-start group=${group_id} runner=${runner} port=${port} work_dir=${work_dir}" > "${log_file}"
 
     start_epoch="$(date +%s)"
@@ -329,6 +331,7 @@ run_group()
         export CASE_TEST_FEATURE="${feature}"
         export CASE_TEST_CASE="${case_filter}"
         export CASE_TEST_EVENT_FILE="${events_file}"
+        export CASE_TEST_SHARD_FAILURE_FILE="${shard_failures_file}"
         if [[ "${CASE_TEST_GCOV_PREFIX:-1}" != "0" ]]; then
             if [[ "${CASE_TEST_GCOV_PREFIX:-}" = "" || "${CASE_TEST_GCOV_PREFIX:-}" = "1" ]]; then
                 export GCOV_PREFIX="${TMPDIR:-/tmp}/xquic-case-test-gcov/${CASE_TEST_RUN_ID}/${shard_id}"
@@ -434,15 +437,13 @@ run_group()
 
     # A server stop timeout fails the case that started the server, or the
     # running case. One with neither, as for the server of
-    # case_test_group_setup in the EXIT trap, is reported with an empty case
-    # and fails the shard.
-    unowned_stops="$(grep -E '^\[case-test\] server-stop-timeout group=[^ ]* case= ' "${log_file}" || true)"
-    if [[ -n "${unowned_stops}" ]]; then
-        while IFS= read -r unowned_stop; do
-            echo "[case-test:${group_id}] ${unowned_stop#\[case-test\] }" >> "${failures_file}"
-            fail_count=$((fail_count + 1))
-        done <<< "${unowned_stops}"
-    fi
+    # case_test_group_setup in the EXIT trap, fails the shard: the stop
+    # records it in the shard's own file, not in its log, where the output of
+    # the server can leave a line open.
+    while IFS= read -r unowned_stop; do
+        echo "[case-test:${group_id}] ${unowned_stop}" >> "${failures_file}"
+        fail_count=$((fail_count + 1))
+    done < "${shard_failures_file}"
 
     echo "[case-test] ${group_id} result=$([[ "${runner_status}" -eq 0 && "${fail_count}" -eq 0 ]] && echo pass || echo fail) exit=${runner_status} elapsed=$((end_epoch - start_epoch))s run=${run_count} expected=${expected_count} ok=${ok_count} fail=${fail_count} log=${log_file}"
     cat "${results_file}"

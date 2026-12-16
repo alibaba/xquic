@@ -79,9 +79,10 @@ case_test_enter_work_dir()
 # started the server, or the running case for a server that no case started,
 # and is reported on stderr, which the redirections of the cases keep. With
 # neither, as for the server of case_test_group_setup in the EXIT trap, the
-# report has an empty case, and runner.sh fails the shard for it. The stop
-# returns 1 only when the case that it fails is running: later cases and the
-# EXIT traps, which stop the servers that earlier cases left, go on.
+# report has an empty case, and goes to CASE_TEST_SHARD_FAILURE_FILE as well,
+# from which runner.sh fails the shard. The stop returns 1 only when the case
+# that it fails is running: later cases and the EXIT traps, which stop the
+# servers that earlier cases left, go on.
 case_test_stop_server()
 {
     local pid="${CASE_TEST_SERVER_PID:-}"
@@ -89,6 +90,7 @@ case_test_stop_server()
     local timeout_s="${CASE_TEST_SERVER_STOP_TIMEOUT:-10}"
     local deadline_pid=""
     local deadline_status=0
+    local report
 
     if [[ -z "${pid}" ]]; then
         return 0
@@ -128,8 +130,14 @@ case_test_stop_server()
     if [[ -z "${owner}" ]]; then
         owner="${CASE_TEST_RUNNING_CASE:-}"
     fi
-    echo "[case-test] server-stop-timeout group=${CASE_TEST_GROUP:-} case=${owner} pid=${pid} limit=${timeout_s}s" >&2
+    report="server-stop-timeout group=${CASE_TEST_GROUP:-} case=${owner} pid=${pid} limit=${timeout_s}s"
+    echo "[case-test] ${report}" >&2
     if [[ -z "${owner}" ]]; then
+        # The output of the server can leave a line open in the shard log:
+        # the shard fails from a file of its own.
+        if [[ -n "${CASE_TEST_SHARD_FAILURE_FILE:-}" ]]; then
+            printf '%s\n' "${report}" >> "${CASE_TEST_SHARD_FAILURE_FILE}"
+        fi
         return 0
     fi
     if [[ -n "${CASE_TEST_EVENT_FILE:-}" ]]; then

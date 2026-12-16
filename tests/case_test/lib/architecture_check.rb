@@ -1171,11 +1171,29 @@ end
 
 # The server that case_test_group_setup starts belongs to no case. The case
 # that uses it passes, and the EXIT trap of the runner stops it: a stop
-# timeout there fails the shard, which adds no case to its results.
+# timeout there fails the shard, which adds no case to its results, also
+# when the server leaves a line of the shard log open on SIGTERM.
 def server_setup_exit_selftest(root)
+  server_setup_exit_check(root, "server_setup_exit", "", "19970")
+  server_setup_exit_check(
+    root, "server_setup_exit_open_line",
+    <<~'SH',
+      server_command[2]='trap "printf stopping... >&2" TERM; exec 3> "$1"; echo ready > "$0"
+          while :; do sleep 1 3>&- & wait "$!"; done'
+    SH
+    "19975"
+  )
+
+  puts "server_setup_exit_selftest=pass"
+end
+
+# Runs the group of server_setup_exit_selftest, with the server command that
+# setup sets, and checks the failure of its shard.
+def server_setup_exit_check(root, name, setup, port_base)
   output, status, server_running, = server_group_selftest(
-    root, "server_setup_exit",
+    root, name,
     <<~SH,
+      #{setup}
       case_test_group_setup()
       {
       #{SELFTEST_START_SERVER.gsub(/^/, "    ")}}
@@ -1185,22 +1203,20 @@ def server_setup_exit_selftest(root)
       }
       case_test_case "selftest.uses_server" --id native --run selftest_uses_server
     SH
-    { "CASE_TEST_PORT_BASE" => "19970" }
+    { "CASE_TEST_PORT_BASE" => port_base }
   )
 
-  raise "server setup exit selftest unexpectedly passed\n#{output}" if status.success?
-  unless output.include?("[case-test:selftest.server_setup_exit] selftest.uses_server >>>>>>>> pass:1")
-    raise "the case that used the group's server did not pass\n#{output}"
+  raise "#{name} selftest unexpectedly passed\n#{output}" if status.success?
+  unless output.include?("[case-test:selftest.#{name}] selftest.uses_server >>>>>>>> pass:1")
+    raise "#{name}: the case that used the group's server did not pass\n#{output}"
   end
-  unless output.match?(/^\[case-test:selftest\.server_setup_exit\] server-stop-timeout group=\S+ case= /)
-    raise "stop timeout of the group's server is not a failure of the shard\n#{output}"
+  unless output.match?(/^\[case-test:selftest\.#{name}\] server-stop-timeout group=\S+ case= /)
+    raise "#{name}: stop timeout of the group's server is not a failure of the shard\n#{output}"
   end
-  unless output.match?(/\[case-test\] selftest\.server_setup_exit result=fail exit=0 .* run=1 expected=1 ok=1 fail=1 /)
-    raise "stop timeout in the EXIT trap did not fail the shard\n#{output}"
+  unless output.match?(/\[case-test\] selftest\.#{name} result=fail exit=0 .* run=1 expected=1 ok=1 fail=1 /)
+    raise "#{name}: stop timeout in the EXIT trap did not fail the shard\n#{output}"
   end
-  raise "server that ignored SIGTERM still runs\n#{output}" if server_running
-
-  puts "server_setup_exit_selftest=pass"
+  raise "#{name}: server that ignored SIGTERM still runs\n#{output}" if server_running
 end
 
 # A process that binds a free UDP port, which no other process can hold

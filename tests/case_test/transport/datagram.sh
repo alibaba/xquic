@@ -51,6 +51,11 @@ fi
 
 case_transport_datagram__0rtt_max_datagram_frame_size_is_valid()
 {
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l d -Q 65536 > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l d -Q 65536 -1 >> stdlog
+
 
 clear_log
 echo -e "0RTT max_datagram_frame_size is valid...\c"
@@ -70,6 +75,11 @@ fi
 
 case_transport_datagram__0rtt_max_datagram_frame_size_is_invalid()
 {
+
+# the session of the server that the restart replaces
+case_test_start_server ${SERVER_BIN} -l d -Q 65536 > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l d -Q 65536 -1 >> stdlog
 
 case_test_stop_server
 case_test_start_server ${SERVER_BIN} -l d -Q 8000 > /dev/null
@@ -130,6 +140,11 @@ fi
 
 case_transport_datagram_datagram_get_mss_saved_transport_params()
 {
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l d -Q 1000 -x 200 > svr_stdlog
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l d -T 1 -x 200 -Q 1000 -s 1 -U 1 -1 > stdlog
+
 
 > svr_stdlog
 clear_log
@@ -427,6 +442,9 @@ fi
 
 case_transport_datagram_send_0rtt_datagram_without_saved_datagram_tp_batch()
 {
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -e -U 1 -s 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send_0rtt_datagram_without_saved_datagram_tp_batch...\c"
@@ -449,6 +467,11 @@ fi
 
 case_transport_datagram_send_too_many_0rtt_datagrams()
 {
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -e -U 1 -s 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l d -T 1 -s 40000 -U 1 -Q 65535 -E -1 > stdlog
+
 
 
 clear_log
@@ -471,6 +494,11 @@ fi
 
 case_transport_datagram_send_too_many_0rtt_datagrams_batch()
 {
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -e -U 1 -s 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l d -T 1 -s 40000 -U 2 -Q 65535 -E -1 > stdlog
+
 
 clear_log
 echo -e "send_too_many_0rtt_datagrams_batch...\c"
@@ -492,6 +520,11 @@ fi
 
 case_transport_datagram_send_0rtt_datagram_reject()
 {
+
+# the session of the server that the restart replaces
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -e -U 1 -s 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l d -T 1 -s 4800 -U 1 -Q 65535 -E -1 > stdlog
 
 case_test_stop_server
 case_test_start_server ${SERVER_BIN} -l d -Q 65535 -e -U 1 -s 1 > /dev/null
@@ -538,6 +571,9 @@ fi
 
 case_transport_datagram_send_oversized_datagram_batch()
 {
+case_test_start_server ${SERVER_BIN} -l d -Q 1000 -e -U 1 -s 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send_oversized_datagram_batch...\c"
@@ -582,6 +618,9 @@ fi
 
 case_transport_datagram_send_datagram_batch_while_peer_does_not_support()
 {
+case_test_start_server ${SERVER_BIN} -l d -Q 0 -e -U 1 -s 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send_datagram_batch_while_peer_does_not_support...\c"
@@ -623,6 +662,9 @@ fi
 
 case_transport_datagram_send_1rtt_datagram_dgram1_lost()
 {
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -e -U 1 -s 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send_1rtt_datagram_dgram1_lost...\c"
@@ -641,6 +683,11 @@ fi
 
 case_transport_datagram_send_0rtt_datagram_reorder()
 {
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -e -U 1 -s 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l d -T 1 -s 1800 -U 1 -Q 65535 -E -x 206 -N -1 > stdlog
+
 
 clear_log
 echo -e "send_0rtt_datagram_reorder...\c"
@@ -659,6 +706,9 @@ fi
 
 case_transport_datagram_send_1rtt_datagram_reorder()
 {
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -e -U 1 -s 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send_1rtt_datagram_reorder...\c"
@@ -677,6 +727,9 @@ fi
 
 case_transport_datagram_datagram_lost_callback()
 {
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -e -U 1 -s 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "datagram_lost_callback...\c"
@@ -695,6 +748,9 @@ fi
 
 case_transport_datagram_datagram_acked_callback()
 {
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -e -U 1 -s 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "datagram_acked_callback...\c"
@@ -744,6 +800,9 @@ fi
 
 case_transport_datagram__1RTT_datagram_send_multiple_redundancy()
 {
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -x 208 -e -U 1 > svr_stdlog
+rm -f test_session tp_localhost xqc_token
+
 
 if [ -f test_session ]; then
     rm -f test_session
@@ -767,6 +826,11 @@ fi
 
 case_transport_datagram__0RTT_datagram_send_redundancy()
 {
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -x 208 -e -U 1 > svr_stdlog
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l d -T 1 -s 2000 -U 1 -Q 65535 -x 208 -1 > stdlog
+
 
 
 clear_log
@@ -786,6 +850,11 @@ fi
 
 case_transport_datagram__0RTT_datagram_send_multiple_redundancy()
 {
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -x 208 -e -U 1 > svr_stdlog
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l d -T 1 -s 2000 -U 2 -Q 65535 -x 208 -1 > stdlog
+
 
 clear_log
 echo -e "0RTT_datagram_send_multiple_redundancy...\c"
@@ -963,6 +1032,9 @@ fi
 
 case_transport_datagram_send_0rtt_h3_ext_datagram_without_saved_datagram_tp_batch()
 {
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -e -U 1 -s 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send_0rtt_h3_ext_datagram_without_saved_datagram_tp_batch...\c"
@@ -985,6 +1057,11 @@ fi
 
 case_transport_datagram_send_too_many_0rtt_h3_ext_datagrams()
 {
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -e -U 1 -s 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l d -T 2 -s 40000 -U 1 -Q 65535 -E -1 > stdlog
+
 
 
 clear_log
@@ -1007,6 +1084,11 @@ fi
 
 case_transport_datagram_send_too_many_0rtt_h3_ext_datagrams_batch()
 {
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -e -U 1 -s 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l d -T 2 -s 40000 -U 2 -Q 65535 -E -1 > stdlog
+
 
 clear_log
 echo -e "send_too_many_0rtt_h3_ext_datagrams_batch...\c"
@@ -1028,6 +1110,11 @@ fi
 
 case_transport_datagram_send_0rtt_h3_ext_datagram_reject()
 {
+
+# the session of the server that the restart replaces
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -e -U 1 -s 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l d -T 2 -s 4800 -U 1 -Q 65535 -E -1 > stdlog
 
 case_test_stop_server
 case_test_start_server ${SERVER_BIN} -l d -Q 65535 -e -U 1 -s 1 > /dev/null
@@ -1074,6 +1161,9 @@ fi
 
 case_transport_datagram_send_oversized_h3_ext_datagram_batch()
 {
+case_test_start_server ${SERVER_BIN} -l d -Q 1000 -e -U 1 -s 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send_oversized_h3_ext_datagram_batch...\c"
@@ -1118,6 +1208,9 @@ fi
 
 case_transport_datagram_send_h3_ext_datagram_batch_while_peer_does_not_support()
 {
+case_test_start_server ${SERVER_BIN} -l d -Q 0 -e -U 1 -s 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send_h3_ext_datagram_batch_while_peer_does_not_support...\c"
@@ -1159,6 +1252,9 @@ fi
 
 case_transport_datagram_send_1rtt_h3_ext_datagram_dgram1_lost()
 {
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -e -U 1 -s 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send_1rtt_h3_ext_datagram_dgram1_lost...\c"
@@ -1177,6 +1273,11 @@ fi
 
 case_transport_datagram_send_0rtt_h3_ext_datagram_reorder()
 {
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -e -U 1 -s 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l d -T 2 -s 1800 -U 1 -Q 65535 -E -x 206 -N -1 > stdlog
+
 
 clear_log
 echo -e "send_0rtt_h3_ext_datagram_reorder...\c"
@@ -1195,6 +1296,9 @@ fi
 
 case_transport_datagram_send_1rtt_h3_ext_datagram_reorder()
 {
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -e -U 1 -s 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send_1rtt_h3_ext_datagram_reorder...\c"
@@ -1243,6 +1347,9 @@ rm -f test_session tp_localhost xqc_token
 
 case_transport_datagram__1RTT_h3_ext_datagram_send_multiple_redundancy()
 {
+case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 -x 208 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 rm -f test_session tp_localhost xqc_token
 
@@ -1263,6 +1370,11 @@ fi
 
 case_transport_datagram__0RTT_h3_ext_datagram_send_redundancy()
 {
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 -x 208 > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l d -T 2 -s 2000 -U 1 -Q 65535 -x 208 -1 > stdlog
+
 
 clear_log
 echo -e "0RTT_h3_ext_datagram_send_redundancy...\c"
@@ -1281,6 +1393,11 @@ fi
 
 case_transport_datagram__0RTT_h3_ext_datagram_send_multiple_redundancy()
 {
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 -x 208 > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l d -T 2 -s 2000 -U 2 -Q 65535 -x 208 -1 > stdlog
+
 
 clear_log
 echo -e "0RTT_h3_ext_datagram_send_multiple_redundancy...\c"
@@ -1330,6 +1447,9 @@ fi
 
 case_transport_datagram_SP_reinject_h3_ext_datagrams()
 {
+case_test_start_server ${SERVER_BIN} -l d -e -M -R 3 -Q 65535 -U 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 grep_err_log
 
 rm -rf tp_localhost test_session xqc_token
@@ -1440,6 +1560,11 @@ fi
 
 case_transport_datagram_SP_datagram_PMTUD_0RTT()
 {
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l d -e -M -Q 65535 -U 1 --pmtud 1 -x 200 > svr_stdlog
+rm -f test_session tp_localhost xqc_token
+case_test_sudo ${CLIENT_BIN} -s 1024 -l d -t 1 -E -Q 65535 -U 1 -T 1 --pmtud 1 -1 > stdlog
+
 grep_err_log
 
 > svr_stdlog
@@ -1462,6 +1587,9 @@ fi
 
 case_transport_datagram_SP_h3_ext_datagram_PMTUD_1RTT()
 {
+case_test_start_server ${SERVER_BIN} -l d -e -M -Q 65535 -U 1 --pmtud 1 -x 200 > svr_stdlog
+rm -f test_session tp_localhost xqc_token
+
 grep_err_log
 
 rm -rf tp_localhost test_session xqc_token
@@ -1485,6 +1613,11 @@ fi
 
 case_transport_datagram_SP_h3_ext_datagram_PMTUD_0RTT()
 {
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l d -e -M -Q 65535 -U 1 --pmtud 1 -x 200 > svr_stdlog
+rm -f test_session tp_localhost xqc_token
+case_test_sudo ${CLIENT_BIN} -s 1024 -l d -t 1 -E -Q 65535 -U 1 -T 2 --pmtud 1 -1 > stdlog
+
 grep_err_log
 
 > svr_stdlog

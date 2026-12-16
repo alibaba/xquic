@@ -81,6 +81,12 @@ fi
 case_http3_ext_h3_ext_datagram_get_mss_saved_transport_params()
 {
 
+# the first connection saves the transport parameters that the second one
+# starts with
+case_test_start_server ${SERVER_BIN} -l d -Q 1000 -x 200 > svr_stdlog
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l d -T 2 -x 200 -Q 1000 -s 1 -U 1 > stdlog
+
 > svr_stdlog
 clear_log
 echo -e "h3_ext_datagram_get_mss(saved_transport_params)...\c"
@@ -194,6 +200,8 @@ fi
 case_http3_ext_h3_ext_dgram_send_queue_full_batch()
 {
 
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -e -U 1 -s 1 > /dev/null
+
 clear_log
 echo -e "h3_ext_dgram_send_queue_full_batch...\c"
 ${CLIENT_BIN} -l d -T 2 -s 40000000 -U 2 -Q 65535 -1 > stdlog
@@ -234,6 +242,9 @@ fi
 
 case_http3_ext_h3_ext_datagram_acked_callback()
 {
+
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -e -U 1 -s 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
 
 clear_log
 echo -e "h3_ext_datagram_acked_callback...\c"
@@ -295,6 +306,11 @@ case_http3_ext_h3_ext_0RTT_accept_send_test()
 {
 
 ## 0RTT
+# the 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l e -T 2 -s 102400 -U 1 -Q 65535 -E -x 300 -1 > stdlog
+
 clear_log
 echo -e "h3_ext_0RTT_accept_send_test...\c"
 ${CLIENT_BIN} -l e -T 2 -s 102400 -U 1 -Q 65535 -E -x 300 > stdlog
@@ -321,6 +337,10 @@ case_http3_ext_h3_ext_0RTT_reject_send_test()
 {
 
 ## 0RTT reject
+# the session of the server that the restart replaces
+case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l e -T 2 -s 102400 -U 1 -Q 65535 -E -x 300 -1 > stdlog
 
 case_test_stop_server
 
@@ -356,6 +376,8 @@ case_http3_ext_h3_ext_1RTT_concurrent_send_test()
 # send concurrent h3 req / open concurrent bytestreams / send datagrams in one h3_conn (-x 301)
 
 ## 1RTT
+case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 > /dev/null
+
 clear_log
 echo -e "h3_ext_1RTT_concurrent_send_test...\c"
 ${CLIENT_BIN} -l e -T 2 -s 102400 -U 1 -Q 65535 -E -x 301 -P 2 -1 > stdlog
@@ -382,6 +404,11 @@ case_http3_ext_h3_ext_0RTT_accept_concurrent_send_test()
 {
 
 ## 0RTT
+# the 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l e -T 2 -s 102400 -U 1 -Q 65535 -E -x 301 -P 2 -1 > stdlog
+
 h3_ext_0rtt_accept_concurrent_pass=0
 h3_ext_0rtt_accept_concurrent_attempt=1
 while [ $h3_ext_0rtt_accept_concurrent_attempt -le 2 ]; do
@@ -437,6 +464,10 @@ case_http3_ext_h3_ext_0RTT_reject_concurrent_send_test()
 {
 
 ## 0RTT reject
+# the session of the server that the restart replaces
+case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l e -T 2 -s 102400 -U 1 -Q 65535 -E -x 301 -P 2 -1 > stdlog
 
 case_test_stop_server
 
@@ -477,6 +508,8 @@ case_http3_ext_h3_ext_1RTT_send_pure_fin1()
 
 ## 1RTT
 
+case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 > /dev/null
+
 clear_log
 echo -e "h3_ext_1RTT_send_pure_fin1...\c"
 ${CLIENT_BIN} -l e -T 2 -s 102400 -U 1 -Q 65535 -E -x 302 -1 > stdlog
@@ -500,6 +533,8 @@ fi
 
 case_http3_ext_h3_ext_1RTT_send_pure_fin2()
 {
+
+case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 > /dev/null
 
 clear_log
 echo -e "h3_ext_1RTT_send_pure_fin2...\c"
@@ -528,6 +563,10 @@ case_http3_ext_h3_ext_0RTT_accept_send_pure_fin1()
 {
 
 ## 0RTT
+# the 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l e -T 2 -s 102400 -U 1 -Q 65535 -E -x 302 -1 > stdlog
 
 clear_log
 echo -e "h3_ext_0RTT_accept_send_pure_fin1...\c"
@@ -552,6 +591,11 @@ fi
 
 case_http3_ext_h3_ext_0RTT_accept_send_pure_fin2()
 {
+
+# the 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l e -T 2 -s 102400 -U 1 -Q 65535 -E -x 303 -1 > stdlog
 
 clear_log
 echo -e "h3_ext_0RTT_accept_send_pure_fin2...\c"
@@ -580,6 +624,10 @@ case_http3_ext_h3_ext_0RTT_reject_send_pure_fin1()
 {
 
 ## 0RTT reject
+# the session of the server that the restart replaces
+case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l e -T 2 -s 102400 -U 1 -Q 65535 -E -x 302 -1 > stdlog
 
 case_test_stop_server
 
@@ -609,6 +657,11 @@ fi
 
 case_http3_ext_h3_ext_0RTT_reject_send_pure_fin2()
 {
+
+# the session of the server that the restart replaces
+case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l e -T 2 -s 102400 -U 1 -Q 65535 -E -x 303 -1 > stdlog
 
 case_test_stop_server
 
@@ -641,6 +694,9 @@ fi
 case_http3_ext_h3_ext_finish_bytestream_during_transmission()
 {
 
+case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 # finish bytestream during transmission (-x 304)
 
 clear_log
@@ -668,6 +724,9 @@ fi
 case_http3_ext_h3_ext_close_bytestream_during_transmission()
 {
 
+case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 # close bytestream during transmission (-x 305)
 
 clear_log
@@ -694,6 +753,9 @@ fi
 case_http3_ext_h3_ext_bytestream_blocked_by_stream_flowctl()
 {
 
+case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 # bytestream write blocked by streamlevel flowctl (-x 306)
 
 clear_log
@@ -718,6 +780,11 @@ fi
 
 case_http3_ext_h3_ext_bytestream_blocked_by_0RTT_limit()
 {
+
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l e -T 2 -s 1024 -U 1 -Q 65535 -E -1 > stdlog
 
 # bytestream write blocked by 0RTT limit (-x 307)
 
@@ -744,6 +811,8 @@ fi
 case_http3_ext_h3_ext_bytestream_blocked_by_no_0RTT_support()
 {
 
+case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 > /dev/null
+
 # bytestream 0RTT write blocked by no 0RTT support (-x 308)
 
 clear_log
@@ -768,6 +837,9 @@ fi
 
 case_http3_ext_h3_ext_bytestream_blocked_by_sndq_full()
 {
+
+case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
 
 # bytestream/h3_request/datagram all blocked by sndq size (-x 309)
 
@@ -795,6 +867,9 @@ fi
 case_http3_ext_h3_ext_bytestream_full_message_under_flow_ctrl()
 {
 
+case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 # read / write full messages even if blocking happens
 
 clear_log
@@ -818,6 +893,11 @@ fi
 case_http3_ext_h3_ext_bytestream_full_message_0RTT_blocking()
 {
 
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -l e -T 2 -s 1024 -U 1 -Q 65535 -E -1 > stdlog
+
 clear_log
 echo -e "h3_ext_bytestream_full_message_0RTT_blocking...\c"
 ${CLIENT_BIN} -l d -T 2 -s 10000000 -U 1 -Q 65535 -E -x 312 > stdlog
@@ -839,6 +919,8 @@ fi
 case_http3_ext_h3_ext_bytestream_full_message_no_0RTT_suppport()
 {
 
+case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 > /dev/null
+
 clear_log
 echo -e "h3_ext_bytestream_full_message_no_0RTT_suppport...\c"
 ${CLIENT_BIN} -l d -T 2 -s 1024 -U 1 -Q 65535 -E -x 313 -1 > stdlog
@@ -859,6 +941,9 @@ fi
 
 case_http3_ext_h3_ext_bytestream_full_message_sndq_full()
 {
+
+case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
 
 clear_log
 echo -e "h3_ext_bytestream_full_message_sndq_full...\c"
@@ -886,6 +971,7 @@ case_test_stop_server
 
 case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 -H > /dev/null
 sleep 1
+rm -f test_session tp_localhost xqc_token
 
 clear_log
 echo -e "connect to an h3_ext disabled server...\c"
@@ -909,6 +995,7 @@ case_test_stop_server
 
 case_test_start_server ${SERVER_BIN} -l e -Q 65535 -e -U 1 > /dev/null
 sleep 1
+rm -f test_session tp_localhost xqc_token
 
 clear_log
 echo -e "h3_ext is disabled on the client...\c"

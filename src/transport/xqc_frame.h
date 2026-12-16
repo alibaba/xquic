@@ -13,7 +13,6 @@
  *   enable Receive Timestamps (if bit 1 is set in Features)
  */
 #define XQC_ACK_EXT_FEATURE_BIT_ENC_COUNT 1
-#define XQC_ACK_EXT_FEATURE_BIT_RECV_TS   2
 #define XQC_FRAME_TYPE_RESET_STREAM       0x04
 
 /* draft-ietf-quic-reliable-stream-reset-09, Section 4. */
@@ -199,8 +198,8 @@ xqc_int_t xqc_process_crypto_frame(xqc_connection_t *conn, xqc_packet_in_t *pack
 
 xqc_int_t xqc_process_ack_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in);
 
-/* draft-smith-quic-receive-ts-01: QUIC Extended Acknowledgement for Reporting Packet Receive Timestamps */
-xqc_int_t xqc_process_ack_ext_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in);
+xqc_int_t xqc_process_ack_ext_frame(xqc_connection_t *conn,
+                                    xqc_packet_in_t *packet_in, uint64_t type);
 
 xqc_int_t xqc_process_ping_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in);
 

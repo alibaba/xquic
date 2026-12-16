@@ -145,6 +145,17 @@ xqc_h3_frm_parse_push_promise(const unsigned char *p, size_t sz, xqc_h3_frame_t 
     xqc_h3_frame_push_promise_t *push_promise = &frame->frame_payload.push_promise;
     if (push_promise->count == 0 && sz > 0) {
         XQC_H3_DECODE_DISCRETE_VINT_VALUE(pos, sz, push_promise->push_id, &fin_t);
+
+        /*
+         * RFC 9114 Section 7.1: the Push ID has to fit in the payload. The
+         * first byte of a variable-length integer gives its length, which
+         * can exceed what its value needs (RFC 9000 Section 16).
+         */
+        frame->consumed_len += pos - p;
+        if (frame->consumed_len + push_promise->push_id.left > frame->len) {
+            return -XQC_H3_DECODE_ERROR;
+        }
+
         if (fin_t) {
             push_promise->count = 1;
         }

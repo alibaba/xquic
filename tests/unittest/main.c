@@ -1396,6 +1396,8 @@ main(int argc, char *argv[])
                         xqc_test_h3_client_push_promise_rejected)
         || !CU_add_test(pSuite, "xqc_test_h3_push_promise_before_field_section",
                         xqc_test_h3_push_promise_before_field_section)
+        || !CU_add_test(pSuite, "xqc_test_h3_push_promise_push_id_past_frame",
+                        xqc_test_h3_push_promise_push_id_past_frame)
         /* issue #746: RFC 9114 §4.2 forbidden connection-specific headers */
         || !CU_add_test(pSuite, "xqc_test_h3_message_error_enum",
                         xqc_test_h3_message_error_enum)

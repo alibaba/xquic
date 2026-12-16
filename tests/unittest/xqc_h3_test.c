@@ -3668,6 +3668,54 @@ xqc_test_h3_push_promise_before_field_section(void)
     xqc_h3_msgerr_teardown(h3s, h3c, conn);
 }
 
+/*
+ * RFC 9114 Section 7.1: a PUSH_PROMISE whose Push ID runs past its payload
+ * is malformed, an H3_FRAME_ERROR rather than the H3_ID_ERROR of a complete
+ * Push ID. The payload is one byte and the first byte of the Push ID gives
+ * it two (RFC 9000 Section 16). The frame and the byte after it come in one
+ * read or in reads of 3 and 2 bytes, to the frame parser, then to a client
+ * request stream.
+ */
+void
+xqc_test_h3_push_promise_push_id_past_frame(void)
+{
+    unsigned char       frame[] = {0x05, 0x01, 0x40, 0x40, 0x00};
+    static const size_t first_read[] = {3, 5};
+    xqc_h3_frame_pctx_t pctx;
+    size_t              i, len;
+    ssize_t             ret;
+    xqc_connection_t   *conn;
+    xqc_h3_conn_t      *h3c;
+    xqc_h3_stream_t    *h3s;
+
+    for (i = 0; i < sizeof(first_read) / sizeof(first_read[0]); i++) {
+        len = first_read[i];
+
+        memset(&pctx, 0, sizeof(pctx));
+        ret = xqc_h3_frm_parse(frame, len, &pctx, NULL);
+        if (ret >= 0 && len < sizeof(frame)) {
+            ret = xqc_h3_frm_parse(frame + len, sizeof(frame) - len, &pctx,
+                                   NULL);
+        }
+        CU_ASSERT(ret == -XQC_H3_DECODE_ERROR);
+        CU_ASSERT(pctx.frame.frame_payload.push_promise.count == 0);
+        xqc_h3_frm_reset_pctx(&pctx);
+
+        h3s = xqc_h3_msgerr_setup(&conn, &h3c);
+        CU_ASSERT_FATAL(h3s != NULL);
+        CU_ASSERT(conn->conn_type == XQC_CONN_TYPE_CLIENT);
+        ret = xqc_h3_stream_process_in(h3s, frame, len, XQC_FALSE);
+        if (ret == XQC_OK && len < sizeof(frame)) {
+            ret = xqc_h3_stream_process_in(h3s, frame + len,
+                                           sizeof(frame) - len, XQC_FALSE);
+        }
+        CU_ASSERT(ret < 0);
+        CU_ASSERT(XQC_CONN_ERR_CODE(conn->conn_err) == H3_FRAME_ERROR);
+
+        xqc_h3_msgerr_teardown(h3s, h3c, conn);
+    }
+}
+
 void
 xqc_test_h3_allowed_headers_pass()
 {

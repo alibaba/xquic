@@ -791,7 +791,8 @@ xqc_test_tp_receive_timestamps_exponent(void)
     ret = xqc_decode_transport_params(&params, XQC_TP_TYPE_ENCRYPTED_EXTENSIONS,
                                       tp, sizeof(tp));
     CU_ASSERT_EQUAL(ret, XQC_OK);
-    CU_ASSERT_EQUAL(params.receive_timestamps_exponent, 20);
+    CU_ASSERT_EQUAL(params.legacy_ts_exponent, 20);
+    CU_ASSERT_EQUAL(params.receive_timestamps_exponent, 0);
 
     memset(&params, 0, sizeof(params));
     ret = xqc_decode_transport_params(&params, XQC_TP_TYPE_ENCRYPTED_EXTENSIONS,
@@ -1022,7 +1023,8 @@ xqc_test_max_receive_timestamps_per_ack_large(void)
 
     CU_ASSERT_EQUAL(ret, XQC_OK);
     CU_ASSERT_EQUAL(params.extended_ack_features, 2);
-    CU_ASSERT_EQUAL(params.max_receive_timestamps_per_ack, 256);
+    CU_ASSERT_EQUAL(params.legacy_max_timestamps, 256);
+    CU_ASSERT_EQUAL(params.max_receive_timestamps_per_ack, 0);
 }
 
 /*

@@ -498,15 +498,16 @@ xqc_wt_h3_stream_create(xqc_h3_conn_t *h3c, xqc_bool_t bidi)
     if (stream == NULL) {
         return NULL;
     }
+    /* Nothing was sent on the stream: a failure gives its stream ID back. */
     xqc_h3_stream_t *h3s = xqc_h3_stream_create(
         h3c, stream, XQC_H3_STREAM_TYPE_UNKNOWN, NULL);
     if (h3s == NULL) {
-        xqc_destroy_stream(stream);
+        xqc_destroy_unannounced_stream(stream);
         return NULL;
     }
     xqc_wt_h3_stream_t *adapter = xqc_wt_h3_stream_allocate(h3s);
     if (adapter == NULL) {
-        xqc_destroy_stream(stream);
+        xqc_destroy_unannounced_stream(stream);
         return NULL;
     }
     adapter->raw = XQC_TRUE;

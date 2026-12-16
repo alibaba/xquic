@@ -75,22 +75,31 @@ xqc_send_ctl_on_dgram_dropped(xqc_connection_t *conn, xqc_packet_out_t *po)
 int
 xqc_send_ctl_indirectly_ack_or_drop_po(xqc_connection_t *conn, xqc_packet_out_t *packet_out)
 {
-    xqc_packet_out_t *origin = packet_out->po_origin;
-    xqc_bool_t        acked, split, dropped;
+    xqc_packet_out_t     *origin = packet_out->po_origin;
+    xqc_packet_out_flag_t flags = packet_out->po_flag;
+    uint32_t              acked = packet_out->po_acked;
+    xqc_bool_t            split, dropped;
 
     /*
      * Loss detection calls this for every unacked packet of every path. Only
      * a packet acknowledged, itself or through its original, a packet split
      * into packets that fit the path MTU, and a dropped datagram have
      * something to do here: look the path up, which walks the path list, for
-     * them alone.
+     * them alone. The flags of the packet and of its original are tested
+     * together, the cheap way out of the common case.
      */
-    acked = packet_out->po_acked || (origin && origin->po_acked);
-    split = (packet_out->po_flag & XQC_POF_SPLIT)
-            || (origin && (origin->po_flag & XQC_POF_SPLIT));
+    if (origin != NULL) {
+        acked |= origin->po_acked;
+        flags |= origin->po_flag;
+    }
+
+    if (!acked && !(flags & (XQC_POF_SPLIT | XQC_POF_DROPPED_DGRAM))) {
+        return XQC_FALSE;
+    }
+
+    split = (flags & XQC_POF_SPLIT) != 0;
     dropped = (packet_out->po_frame_types & XQC_FRAME_BIT_DATAGRAM)
-              && ((packet_out->po_flag & XQC_POF_DROPPED_DGRAM)
-                  || (origin && (origin->po_flag & XQC_POF_DROPPED_DGRAM)));
+              && (flags & XQC_POF_DROPPED_DGRAM);
     if (!acked && !split && !dropped) {
         return XQC_FALSE;
     }

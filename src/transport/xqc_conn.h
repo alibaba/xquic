@@ -726,6 +726,10 @@ xqc_int_t xqc_conn_confirm_key_update(xqc_connection_t *conn,
     xqc_bool_t initiated);
 void xqc_conn_confirm_peer_key_update(xqc_connection_t *conn);
 
+/* send a 0-RTT packet in 1-RTT (RFC 9000 Section 17.2.3) */
+void xqc_convert_pkt_0rtt_2_1rtt(xqc_connection_t *conn,
+                                 xqc_packet_out_t *packet_out);
+
 /* from send_ctl */
 void xqc_conn_decrease_unacked_stream_ref(xqc_connection_t *conn, xqc_packet_out_t *packet_out);
 void xqc_conn_release_unacked_stream_ref(xqc_connection_t *conn,

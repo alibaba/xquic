@@ -2306,6 +2306,7 @@ xqc_convert_pkt_0rtt_2_1rtt(xqc_connection_t *conn, xqc_packet_out_t *packet_out
     memmove(packet_out->po_buf + ret, ori_payload, ori_payload_len);
     packet_out->po_payload = packet_out->po_buf + ret;
     packet_out->po_used_size += ori_payload_len;
+    xqc_packet_out_move_frames(packet_out, ori_hdr_len, ret);
 
     if (packet_out->po_ack_offset > 0) {
         if (packet_out->po_ack_offset < hdr_offset_diff) {
@@ -5963,6 +5964,8 @@ xqc_conn_reassemble_packet(xqc_connection_t *conn, xqc_packet_out_t *ori_po)
     for (int i = 0; i < XQC_MAX_STREAM_FRAME_IN_PO; i++) {
         new_po->po_stream_frames[i] = ori_po->po_stream_frames[i];
     }
+    xqc_packet_out_move_frames(new_po, ori_po->po_payload - ori_po->po_buf,
+                               new_po->po_payload - new_po->po_buf);
 
     /* set RESEND flag */
     new_po->po_flag |= XQC_POF_RESEND;

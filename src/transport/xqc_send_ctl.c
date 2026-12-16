@@ -23,6 +23,17 @@
 #include "src/transport/xqc_reinjection.h"
 #include "src/transport/xqc_transport_params.h"
 
+static void xqc_send_ctl_record_released_pn(xqc_send_ctl_t   *send_ctl,
+                                            xqc_packet_out_t *packet_out,
+                                            uint8_t           flags);
+
+static xqc_bool_t xqc_send_ctl_ack_includes(const xqc_ack_info_t *ack_info,
+                                            xqc_packet_number_t   pkt_num);
+
+static xqc_bool_t xqc_send_ctl_ack_released_pns(xqc_send_ctl_t       *send_ctl,
+                                                const xqc_ack_info_t *ack_info,
+                                                xqc_released_pn_t    *largest);
+
 int 
 xqc_send_ctl_may_remove_unacked_dgram(xqc_connection_t *conn, xqc_packet_out_t *po)
 {
@@ -280,6 +291,12 @@ xqc_send_ctl_reset(xqc_send_ctl_t *send_ctl)
             xqc_send_ctl_decrease_inflight(conn, packet_out);
         }
     }
+
+    /* the packet numbers sent before the reset give no RTT sample */
+    memset(send_ctl->ctl_released_pns, 0, sizeof(send_ctl->ctl_released_pns));
+    send_ctl->ctl_released_pn_next = 0;
+    memset(send_ctl->ctl_released_pn_unacked, 0,
+           sizeof(send_ctl->ctl_released_pn_unacked));
 
     xqc_list_for_each_safe(pos, next, &send_queue->sndq_send_packets_high_pri) {
         xqc_send_queue_move_to_tail(pos, &send_queue->sndq_send_packets);
@@ -643,6 +660,126 @@ xqc_send_ctl_update_cwnd_limited(xqc_send_ctl_t *send_ctl, xqc_usec_t now)
 }
 
 
+/* overwrite the oldest record of xqc_released_pn_t */
+static void
+xqc_send_ctl_record_released_pn(xqc_send_ctl_t   *send_ctl,
+                                xqc_packet_out_t *packet_out, uint8_t flags)
+{
+    xqc_released_pn_t *rec;
+
+    rec = &send_ctl->ctl_released_pns[send_ctl->ctl_released_pn_next];
+    send_ctl->ctl_released_pn_next
+        = (send_ctl->ctl_released_pn_next + 1) % XQC_RELEASED_PN_N;
+
+    if ((rec->flags & (XQC_RELEASED_PN_USED | XQC_RELEASED_PN_ACKED))
+        == XQC_RELEASED_PN_USED)
+    {
+        send_ctl->ctl_released_pn_unacked[rec->pns]--;
+    }
+
+    rec->pkt_num = packet_out->po_pkt.pkt_num;
+    rec->sent_time = packet_out->po_sent_time;
+    rec->pns = packet_out->po_pkt.pkt_pns;
+    rec->flags = flags;
+    rec->misses = 0;
+    send_ctl->ctl_released_pn_unacked[rec->pns]++;
+}
+
+/*
+ * A sent packet leaves the unacked list before its own packet number was
+ * acknowledged: keep the send time of that packet number.
+ */
+void
+xqc_send_ctl_on_unacked_released(xqc_connection_t *conn,
+                                 xqc_packet_out_t *packet_out)
+{
+    xqc_path_ctx_t *path;
+    uint8_t         flags = XQC_RELEASED_PN_USED;
+
+    path = xqc_conn_find_path_by_path_id(conn, packet_out->po_path_id);
+    if (path == NULL) {
+        return;
+    }
+
+    if (XQC_IS_ACK_ELICITING(packet_out->po_frame_types)) {
+        flags |= XQC_RELEASED_PN_ACK_ELICITING;
+    }
+
+    if (packet_out->po_flag & XQC_POF_PMTUD_PROBING) {
+        flags |= XQC_RELEASED_PN_IGNORE_RTT;
+    }
+
+    xqc_send_ctl_record_released_pn(path->path_send_ctl, packet_out, flags);
+}
+
+/* whether the ranges of the ACK frame, highest first, include pkt_num */
+static xqc_bool_t
+xqc_send_ctl_ack_includes(const xqc_ack_info_t *ack_info,
+                          xqc_packet_number_t   pkt_num)
+{
+    for (unsigned i = 0; i < ack_info->n_ranges; i++) {
+        if (pkt_num > ack_info->ranges[i].high) {
+            return XQC_FALSE;
+        }
+
+        if (pkt_num >= ack_info->ranges[i].low) {
+            return XQC_TRUE;
+        }
+    }
+
+    return XQC_FALSE;
+}
+
+/*
+ * Mark the records of the packet numbers that the ACK frame acknowledges,
+ * and drop those it left out once more. Copy the record of its Largest
+ * Acknowledged, as it was before, to largest unless that is NULL. Returns
+ * whether the frame newly acknowledges the packet number of an ack-eliciting
+ * packet.
+ */
+static xqc_bool_t
+xqc_send_ctl_ack_released_pns(xqc_send_ctl_t       *send_ctl,
+                              const xqc_ack_info_t *ack_info,
+                              xqc_released_pn_t    *largest)
+{
+    xqc_pkt_num_space_t pns = ack_info->pns;
+    xqc_packet_number_t high = ack_info->ranges[0].high;
+    xqc_packet_number_t low = ack_info->ranges[ack_info->n_ranges - 1].low;
+    xqc_bool_t          ack_eliciting = XQC_FALSE;
+    xqc_released_pn_t  *rec;
+
+    for (size_t i = 0; i < XQC_RELEASED_PN_N; i++) {
+        rec = &send_ctl->ctl_released_pns[i];
+        if (!(rec->flags & XQC_RELEASED_PN_USED) || rec->pns != pns
+            || rec->pkt_num > high || rec->pkt_num < low)
+        {
+            continue;
+        }
+
+        if (largest != NULL && rec->pkt_num == high) {
+            *largest = *rec;
+        }
+
+        if (rec->flags & XQC_RELEASED_PN_ACKED) {
+            continue;
+        }
+
+        if (xqc_send_ctl_ack_includes(ack_info, rec->pkt_num)) {
+            rec->flags |= XQC_RELEASED_PN_ACKED;
+            send_ctl->ctl_released_pn_unacked[pns]--;
+            if (rec->flags & XQC_RELEASED_PN_ACK_ELICITING) {
+                ack_eliciting = XQC_TRUE;
+            }
+
+        } else if (++rec->misses == XQC_RELEASED_PN_MAX_MISSES) {
+            rec->flags = 0;
+            send_ctl->ctl_released_pn_unacked[pns]--;
+        }
+    }
+
+    return ack_eliciting;
+}
+
 /**
  * OnPacketSent
  */
@@ -683,6 +820,12 @@ xqc_send_ctl_on_packet_sent(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc_
 
     if (packet_out->po_pkt.pkt_num > pn_ctl->ctl_largest_sent[pns]) {
         pn_ctl->ctl_largest_sent[pns] = packet_out->po_pkt.pkt_num;
+    }
+
+    /* the send path frees it instead of adding it to the unacked list */
+    if (!XQC_IS_ACK_ELICITING(packet_out->po_frame_types)) {
+        xqc_send_ctl_record_released_pn(send_ctl, packet_out,
+                                        XQC_RELEASED_PN_USED);
     }
 
     send_ctl->ctl_bytes_send += packet_out->po_enc_size;
@@ -871,10 +1014,16 @@ xqc_send_ctl_on_ack_received(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc
     xqc_usec_t spurious_loss_sent_time = 0;
     unsigned char need_del_record = 0;
     int stream_frame_acked = 0;
+    /* whether a packet or a record holds the frame's Largest Acknowledged */
+    xqc_bool_t frame_largest_found = XQC_FALSE;
     /* whether this ACK newly acknowledges the frame's Largest Acknowledged */
     xqc_bool_t frame_largest_acked = XQC_FALSE;
     xqc_usec_t frame_largest_sent_time = 0;
     xqc_bool_t frame_largest_pmtud = XQC_FALSE;
+    xqc_bool_t newly_acked_ack_eliciting = XQC_FALSE;
+    xqc_bool_t pn_newly_acked;
+    xqc_bool_t rtt_sample;
+    xqc_usec_t rtt_sent_time;
 
     if (xqc_send_ctl_detect_optimistic_ack_attack(send_ctl, pn_ctl, ack_info, ack_recv_time) < 0) {
         XQC_CONN_ERR(conn, TRA_PROTOCOL_VIOLATION);
@@ -946,20 +1095,20 @@ xqc_send_ctl_on_ack_received(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc
             }
 
             /*
-             * RFC 9002 Section 5.1: only a newly acknowledged Largest
-             * Acknowledged gives a sample. An original that a copy still
-             * refers to stays on the unacked list once acknowledged, so a
-             * later frame can acknowledge its packet number again.
+             * RFC 9002 Section 5.1: only newly acknowledged packet numbers
+             * count for a sample. An original that a copy still refers to
+             * stays on the unacked list once acknowledged, so a later frame
+             * can acknowledge its packet number again.
              */
-            if (packet_out->po_pkt.pkt_num == frame_largest_ack
-                && !(packet_out->po_flag & XQC_POF_PN_ACKED))
-            {
-                frame_largest_acked = XQC_TRUE;
+            pn_newly_acked = !(packet_out->po_flag & XQC_POF_PN_ACKED);
+            packet_out->po_flag |= XQC_POF_PN_ACKED;
+            if (packet_out->po_pkt.pkt_num == frame_largest_ack) {
+                frame_largest_found = XQC_TRUE;
+                frame_largest_acked = pn_newly_acked;
                 frame_largest_sent_time = packet_out->po_sent_time;
                 frame_largest_pmtud
                     = (packet_out->po_flag & XQC_POF_PMTUD_PROBING) != 0;
             }
-            packet_out->po_flag |= XQC_POF_PN_ACKED;
 
             // 更新 largest_ack_both
             if (packet_out->po_largest_ack > pn_ctl->ctl_largest_acked_ack[pns]) {
@@ -1011,49 +1160,72 @@ xqc_send_ctl_on_ack_received(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc
 
             if (XQC_IS_ACK_ELICITING(packet_out->po_frame_types)) {
                 has_ack_eliciting = 1;
+                newly_acked_ack_eliciting |= pn_newly_acked;
             }
         }
     }
 
-    /* 此path没有ack */
-    if (!has_acked) {
-        return XQC_OK;
+    /* the packet numbers that no packet on the unacked list holds */
+    if (!frame_largest_found || send_ctl->ctl_released_pn_unacked[pns] > 0) {
+        xqc_released_pn_t largest = {0};
+
+        if (xqc_send_ctl_ack_released_pns(
+                send_ctl, ack_info, frame_largest_found ? NULL : &largest))
+        {
+            newly_acked_ack_eliciting = XQC_TRUE;
+        }
+
+        if (largest.flags & XQC_RELEASED_PN_USED) {
+            frame_largest_found = XQC_TRUE;
+            frame_largest_acked = !(largest.flags & XQC_RELEASED_PN_ACKED);
+            frame_largest_sent_time = largest.sent_time;
+            frame_largest_pmtud
+                = (largest.flags & XQC_RELEASED_PN_IGNORE_RTT) != 0;
+        }
     }
 
     /*
-     * RFC 9002 Section 5.1: a sample comes from the ACK frame's Largest
-     * Acknowledged when it is newly acknowledged, also when a frame that
-     * arrived earlier acknowledged a larger packet number already. A frame
-     * whose Largest Acknowledged was sent on another path samples this path
-     * from the largest packet it newly acknowledges on it.
+     * RFC 9002 Section 5.1: a frame gives a sample when it newly acknowledges
+     * its Largest Acknowledged and an ack-eliciting packet, measured from the
+     * Largest Acknowledged, also when a frame that arrived earlier
+     * acknowledged a larger packet number already. When neither a packet nor
+     * a record holds the Largest Acknowledged any more, the sample comes from
+     * the largest packet that the frame newly acknowledges on the unacked
+     * list, if it raises the path's largest acknowledged packet number.
      */
-    if (frame_largest_acked) {
-        update_largest_ack = 1;
+    if (frame_largest_found) {
+        rtt_sample = frame_largest_acked && newly_acked_ack_eliciting;
+        rtt_sent_time = frame_largest_sent_time;
         ignore_rtt = frame_largest_pmtud;
+
+    } else {
+        rtt_sample = update_largest_ack && has_ack_eliciting;
+        rtt_sent_time = send_ctl->ctl_largest_acked_sent_time[pns];
     }
 
-    if (update_largest_ack && has_ack_eliciting && ack_on_same_path) {
-        xqc_usec_t sent_time = frame_largest_acked
-                                   ? frame_largest_sent_time
-                                   : send_ctl->ctl_largest_acked_sent_time[pns];
-
-        if (ack_recv_time < sent_time) {
+    if (rtt_sample && ack_on_same_path) {
+        if (ack_recv_time < rtt_sent_time) {
             /* the clock went backwards since the packet was sent: no sample */
             xqc_log(conn->log, XQC_LOG_WARN,
                     "|clock went backwards|ack_recv_time:%ui|sent_time:%ui|",
-                    ack_recv_time, sent_time);
+                    ack_recv_time, rtt_sent_time);
 
         } else if (!ignore_rtt) {
             /* 更新 ctl_latest_rtt */
-            send_ctl->ctl_latest_rtt = ack_recv_time - sent_time;
+            send_ctl->ctl_latest_rtt = ack_recv_time - rtt_sent_time;
             /* 更新rtt */
             xqc_send_ctl_update_rtt(send_ctl, &send_ctl->ctl_latest_rtt, ack_info->ack_delay);
 
         } else {
             xqc_log(conn->log, XQC_LOG_DEBUG, "|ignore_rtt:%ui|",
-                    ack_recv_time - sent_time);
+                    ack_recv_time - rtt_sent_time);
         }
 
+    }
+
+    /* 此path没有ack */
+    if (!has_acked) {
+        return XQC_OK;
     }
 
     /* TODO: ECN */

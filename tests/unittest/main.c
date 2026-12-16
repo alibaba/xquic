@@ -1674,10 +1674,32 @@ main(int argc, char *argv[])
                         xqc_test_send_ctl_rtt_sample_in_order)
         || !CU_add_test(pSuite, "xqc_test_send_ctl_rtt_sample_reordered_ack",
                         xqc_test_send_ctl_rtt_sample_reordered_ack)
+        || !CU_add_test(pSuite,
+                        "xqc_test_send_ctl_rtt_reordered_ack_clock_backwards",
+                        xqc_test_send_ctl_rtt_reordered_ack_clock_backwards)
+        || !CU_add_test(pSuite,
+                        "xqc_test_send_ctl_rtt_clock_back_between_sends",
+                        xqc_test_send_ctl_rtt_clock_back_between_sends)
         || !CU_add_test(pSuite, "xqc_test_send_ctl_rtt_sample_after_copy_acked",
                         xqc_test_send_ctl_rtt_sample_after_copy_acked)
+        || !CU_add_test(pSuite,
+                        "xqc_test_send_ctl_rtt_sample_after_last_copy_acked",
+                        xqc_test_send_ctl_rtt_sample_after_last_copy_acked)
+        || !CU_add_test(pSuite,
+                        "xqc_test_send_ctl_rtt_sample_after_pto_probe_acked",
+                        xqc_test_send_ctl_rtt_sample_after_pto_probe_acked)
         || !CU_add_test(pSuite, "xqc_test_send_ctl_rtt_no_sample_old_largest",
                         xqc_test_send_ctl_rtt_no_sample_old_largest)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_rtt_sample_ack_only_largest",
+                        xqc_test_send_ctl_rtt_sample_ack_only_largest)
+        || !CU_add_test(
+            pSuite, "xqc_test_send_ctl_rtt_sample_ack_only_largest_in_order",
+            xqc_test_send_ctl_rtt_sample_ack_only_largest_in_order)
+        || !CU_add_test(pSuite,
+                        "xqc_test_send_ctl_rtt_ack_only_largest_overwritten",
+                        xqc_test_send_ctl_rtt_ack_only_largest_overwritten)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_rtt_released_pn_missed",
+                        xqc_test_send_ctl_rtt_released_pn_missed)
         /* RFC 9000 §6.2 Version Negotiation abort suite */
         || !CU_add_test(pSuite, "xqc_test_vn_abort_on_unsupported_version",
                         xqc_test_vn_abort_on_unsupported_version)

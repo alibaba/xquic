@@ -2055,7 +2055,7 @@ xqc_test_pto_backoff_capped_after_30_ptos(void)
 #define XQC_TEST_RTT_T 1000000000
 
 static xqc_connection_t *
-xqc_test_rtt_ack_conn(xqc_packet_out_t **po1, xqc_packet_out_t **po3)
+xqc_test_rtt_conn(void)
 {
     xqc_connection_t *conn = test_engine_connect();
     CU_ASSERT_FATAL(conn != NULL);
@@ -2066,6 +2066,13 @@ xqc_test_rtt_ack_conn(xqc_packet_out_t **po1, xqc_packet_out_t **po3)
     send_ctl->ctl_minrtt = 30000;
     send_ctl->ctl_latest_rtt = 90000;
     send_ctl->ctl_first_rtt_sample_time = 1;
+    return conn;
+}
+
+static xqc_connection_t *
+xqc_test_rtt_ack_conn(xqc_packet_out_t **po1, xqc_packet_out_t **po3)
+{
+    xqc_connection_t *conn = xqc_test_rtt_conn();
 
     *po1 = xqc_test_send_ctl_seed_lost_packet(conn, 1, XQC_TEST_RTT_T);
     *po3 = xqc_test_send_ctl_seed_lost_packet(conn, 3, XQC_TEST_RTT_T + 10);
@@ -2138,32 +2145,126 @@ xqc_test_send_ctl_rtt_sample_reordered_ack(void)
 
 /*
  * a copy of packet 3, numbered 5 and sent at T + 20 us, is acknowledged with
- * packet 1 at T + 50 ms, and a queued PTO copy keeps packet 3 on the unacked
- * list: the frame acknowledging packet 3 at T + 60 ms acknowledges its
- * packet number for the first time and gives a sample
+ * packet 1 at T + 50 ms. A queued PTO copy, if pto_copy, keeps packet 3 on
+ * the unacked list; otherwise the acknowledged copy was the last one and
+ * released packet 3.
  */
-void
-xqc_test_send_ctl_rtt_sample_after_copy_acked(void)
+static xqc_connection_t *
+xqc_test_rtt_copy_acked(xqc_bool_t pto_copy, xqc_packet_out_t **po3)
 {
-    xqc_packet_out_t *po1, *po3;
-    xqc_connection_t *conn = xqc_test_rtt_ack_conn(&po1, &po3);
+    xqc_packet_out_t *po1;
+    xqc_connection_t *conn = xqc_test_rtt_ack_conn(&po1, po3);
     xqc_send_ctl_t   *send_ctl = conn->conn_initial_path->path_send_ctl;
-    xqc_packet_out_t *copy = xqc_test_send_ctl_sent_copy(conn, po3);
+    xqc_packet_out_t *copy = xqc_test_send_ctl_sent_copy(conn, *po3);
 
     CU_ASSERT_FATAL(copy != NULL);
     copy->po_pkt.pkt_num = 5;
     copy->po_sent_time = XQC_TEST_RTT_T + 20;
     conn->conn_initial_path->path_pn_ctl->ctl_largest_sent[XQC_PNS_APP_DATA]
         = 5;
-    xqc_send_queue_copy_to_probe(po3, conn->conn_send_queue,
-                                 conn->conn_initial_path);
+    if (pto_copy) {
+        xqc_send_queue_copy_to_probe(*po3, conn->conn_send_queue,
+                                     conn->conn_initial_path);
+    }
 
     xqc_test_rtt_ack(conn, XQC_TEST_RTT_T + 50000, 5, 5, 1, 1);
     CU_ASSERT_EQUAL(send_ctl->ctl_latest_rtt, 49980);
-    CU_ASSERT(xqc_test_send_ctl_is_unacked(conn, po3));
+    CU_ASSERT_EQUAL(xqc_test_send_ctl_is_unacked(conn, *po3), pto_copy);
+    return conn;
+}
+
+/*
+ * the frame acknowledging packet 3 at T + 60 ms acknowledges its packet
+ * number for the first time and gives one sample: srtt = 7/8 * 93.747 ms
+ * + 1/8 * 59.99 ms. The same frame at T + 70 ms gives none.
+ */
+static void
+xqc_test_rtt_ack_3_once(xqc_connection_t *conn)
+{
+    xqc_send_ctl_t *send_ctl = conn->conn_initial_path->path_send_ctl;
+
+    CU_ASSERT_EQUAL(send_ctl->ctl_srtt, 93747);
     xqc_test_rtt_ack(conn, XQC_TEST_RTT_T + 60000, 3, 3, 0, 0);
     CU_ASSERT_EQUAL(send_ctl->ctl_latest_rtt, 59990);
+    CU_ASSERT_EQUAL(send_ctl->ctl_srtt, 89527);
+    xqc_test_rtt_ack(conn, XQC_TEST_RTT_T + 70000, 3, 3, 0, 0);
+    CU_ASSERT_EQUAL(send_ctl->ctl_latest_rtt, 59990);
+    CU_ASSERT_EQUAL(send_ctl->ctl_srtt, 89527);
+}
 
+/* the queued PTO copy keeps packet 3 on the unacked list */
+void
+xqc_test_send_ctl_rtt_sample_after_copy_acked(void)
+{
+    xqc_packet_out_t *po3;
+    xqc_connection_t *conn = xqc_test_rtt_copy_acked(XQC_TRUE, &po3);
+
+    xqc_test_rtt_ack_3_once(conn);
+    xqc_engine_destroy(conn->engine);
+}
+
+/*
+ * without the PTO copy, packet 3 left the unacked list: its packet number
+ * still gives its sample, and nothing else, as the copy delivered the data
+ */
+void
+xqc_test_send_ctl_rtt_sample_after_last_copy_acked(void)
+{
+    xqc_packet_out_t *po3;
+    xqc_connection_t *conn = xqc_test_rtt_copy_acked(XQC_FALSE, &po3);
+    xqc_send_ctl_t   *send_ctl = conn->conn_initial_path->path_send_ctl;
+    uint64_t          delivered = send_ctl->ctl_delivered;
+    unsigned          inflight = send_ctl->ctl_bytes_in_flight;
+    uint64_t          cwnd = send_ctl->ctl_cong_callback->xqc_cong_ctl_get_cwnd(
+        send_ctl->ctl_cong);
+
+    xqc_test_rtt_ack_3_once(conn);
+    CU_ASSERT_EQUAL(send_ctl->ctl_delivered, delivered);
+    CU_ASSERT_EQUAL(send_ctl->ctl_bytes_in_flight, inflight);
+    CU_ASSERT_EQUAL(
+        send_ctl->ctl_cong_callback->xqc_cong_ctl_get_cwnd(send_ctl->ctl_cong),
+        cwnd);
+    CU_ASSERT_EQUAL(send_ctl->ctl_largest_acked[XQC_PNS_APP_DATA], 5);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+/*
+ * the PTO probes of xqc_path_send_one_or_two_ack_elicit_pkts(): two copies
+ * of packet 3. The first, sent as packet 5 at T + 20 us, is acknowledged
+ * with packet 1 at T + 50 ms, and the next round drops the second unsent;
+ * it was the last copy, and packet 3 leaves the unacked list.
+ */
+void
+xqc_test_send_ctl_rtt_sample_after_pto_probe_acked(void)
+{
+    xqc_packet_out_t *po1, *po3, *probe;
+    xqc_connection_t *conn = xqc_test_rtt_ack_conn(&po1, &po3);
+    xqc_path_ctx_t   *path = conn->conn_initial_path;
+    xqc_send_queue_t *sq = conn->conn_send_queue;
+
+    po3->po_frame_types = XQC_FRAME_BIT_MAX_DATA;
+    xqc_path_send_one_or_two_ack_elicit_pkts(path, XQC_PNS_APP_DATA);
+    CU_ASSERT_FATAL(po3->po_origin_ref_cnt == 2);
+
+    probe = xqc_list_entry(sq->sndq_pto_probe_packets.next, xqc_packet_out_t,
+                           po_list);
+    xqc_send_queue_remove_probe(&probe->po_list);
+    probe->po_pkt.pkt_num = 5;
+    probe->po_sent_time = XQC_TEST_RTT_T + 20;
+    xqc_send_ctl_on_packet_sent(path->path_send_ctl, path->path_pn_ctl, probe,
+                                probe->po_sent_time);
+    xqc_send_queue_insert_unacked(
+        probe, &sq->sndq_unacked_packets[XQC_PNS_APP_DATA], sq);
+
+    xqc_test_rtt_ack(conn, XQC_TEST_RTT_T + 50000, 5, 5, 1, 1);
+    CU_ASSERT_EQUAL(path->path_send_ctl->ctl_latest_rtt, 49980);
+    CU_ASSERT(xqc_test_send_ctl_is_unacked(conn, po3));
+    xqc_conn_schedule_packets_to_paths(conn);
+    CU_ASSERT(xqc_list_empty(&sq->sndq_pto_probe_packets));
+    CU_ASSERT(!xqc_test_send_ctl_is_unacked(conn, po3));
+
+    xqc_test_rtt_ack_3_once(conn);
     xqc_engine_destroy(conn->engine);
 }
 
@@ -2201,4 +2302,200 @@ xqc_test_send_ctl_rtt_no_sample_old_largest(void)
 {
     xqc_test_rtt_no_sample_old_largest(XQC_FALSE);
     xqc_test_rtt_no_sample_old_largest(XQC_TRUE);
+}
+
+/*
+ * the reordering of xqc_test_send_ctl_rtt_sample_reordered_ack() with a
+ * clock that went back: packet 3, sent at sent3, is acknowledged at ack3
+ * (latest_rtt rtt3), and the frame acknowledging only packet 1 arrives at
+ * T - 1 s, before packet 1 was sent. That frame retires packet 1, and
+ * leaves the path's largest acknowledged packet and the RTT estimate as
+ * they were (RFC 9002 Section 5.1 measures from the send time of the
+ * Largest Acknowledged).
+ */
+static void
+xqc_test_rtt_reordered_ack_clock_back(xqc_usec_t sent3, xqc_usec_t ack3,
+                                      xqc_usec_t rtt3)
+{
+    xqc_packet_out_t *po1, *po3;
+    xqc_connection_t *conn = xqc_test_rtt_ack_conn(&po1, &po3);
+    xqc_send_ctl_t   *send_ctl = conn->conn_initial_path->path_send_ctl;
+    xqc_usec_t        srtt, rttvar;
+
+    po3->po_sent_time = sent3;
+    xqc_test_rtt_ack(conn, ack3, 3, 3, 0, 0);
+    CU_ASSERT_EQUAL(send_ctl->ctl_latest_rtt, rtt3);
+    srtt = send_ctl->ctl_srtt;
+    rttvar = send_ctl->ctl_rttvar;
+
+    xqc_test_rtt_ack(conn, XQC_TEST_RTT_T - 1000000, 1, 1, 0, 0);
+    CU_ASSERT(!xqc_test_send_ctl_is_unacked(conn, po1));
+    CU_ASSERT_EQUAL(send_ctl->ctl_largest_acked[XQC_PNS_APP_DATA], 3);
+    CU_ASSERT_EQUAL(send_ctl->ctl_latest_rtt, rtt3);
+    CU_ASSERT_EQUAL(send_ctl->ctl_srtt, srtt);
+    CU_ASSERT_EQUAL(send_ctl->ctl_rttvar, rttvar);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+/* packet 3 leaves at T + 10 us and is acknowledged at T + 50 ms */
+void
+xqc_test_send_ctl_rtt_reordered_ack_clock_backwards(void)
+{
+    xqc_test_rtt_reordered_ack_clock_back(XQC_TEST_RTT_T + 10,
+                                          XQC_TEST_RTT_T + 50000, 49990);
+}
+
+/*
+ * the clock went back 2 s between the sends: the frame acknowledging packet
+ * 1 arrives after packet 3 was sent, but still before packet 1 was
+ */
+void
+xqc_test_send_ctl_rtt_clock_back_between_sends(void)
+{
+    xqc_test_rtt_reordered_ack_clock_back(XQC_TEST_RTT_T - 2000000,
+                                          XQC_TEST_RTT_T - 1950000, 50000);
+}
+
+/*
+ * a packet sent at sent_time through the send control, which the send path
+ * then keeps on the unacked list if it is ack-eliciting, and frees if not
+ */
+static void
+xqc_test_rtt_send(xqc_connection_t *conn, xqc_packet_number_t pkt_num,
+                  xqc_frame_type_bit_t frame_types, xqc_usec_t sent_time)
+{
+    xqc_path_ctx_t   *path = conn->conn_initial_path;
+    xqc_send_queue_t *sq = conn->conn_send_queue;
+    xqc_packet_out_t *po = xqc_packet_out_get(sq);
+
+    CU_ASSERT_FATAL(po != NULL);
+    po->po_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+    po->po_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    po->po_pkt.pkt_num = pkt_num;
+    po->po_path_id = path->path_id;
+    po->po_frame_types = frame_types;
+    po->po_sent_time = sent_time;
+    xqc_send_ctl_on_packet_sent(path->path_send_ctl, path->path_pn_ctl, po,
+                                sent_time);
+    if (XQC_IS_ACK_ELICITING(frame_types)) {
+        xqc_send_queue_insert_unacked(
+            po, &sq->sndq_unacked_packets[XQC_PNS_APP_DATA], sq);
+
+    } else {
+        xqc_send_queue_insert_free(po, &sq->sndq_free_packets, sq);
+    }
+}
+
+/*
+ * RFC 9002 Section 5.1: a newly acknowledged ack-eliciting packet qualifies
+ * a frame for a sample, and the frame's Largest Acknowledged supplies the
+ * send time, also when that is an ACK-only packet, which never enters the
+ * unacked list. PING 1 leaves at T, ACK-only packet 2 at T + 5 ms and PING 3
+ * at T + 10 ms.
+ */
+static xqc_connection_t *
+xqc_test_rtt_ack_only_conn(void)
+{
+    xqc_connection_t *conn = xqc_test_rtt_conn();
+
+    xqc_test_rtt_send(conn, 1, XQC_FRAME_BIT_PING, XQC_TEST_RTT_T);
+    xqc_test_rtt_send(conn, 2, XQC_FRAME_BIT_ACK, XQC_TEST_RTT_T + 5000);
+    xqc_test_rtt_send(conn, 3, XQC_FRAME_BIT_PING, XQC_TEST_RTT_T + 10000);
+    return conn;
+}
+
+/*
+ * the frame acknowledging 3 arrives first, at T + 50 ms; the frame of the
+ * range 1-2, sent before it, arrives at T + 60 ms: packet 1 qualifies it and
+ * packet 2 gives 55 ms. That frame again at T + 70 ms gives no sample.
+ */
+void
+xqc_test_send_ctl_rtt_sample_ack_only_largest(void)
+{
+    xqc_connection_t *conn = xqc_test_rtt_ack_only_conn();
+    xqc_send_ctl_t   *send_ctl = conn->conn_initial_path->path_send_ctl;
+    xqc_usec_t        srtt;
+
+    xqc_test_rtt_ack(conn, XQC_TEST_RTT_T + 50000, 3, 3, 0, 0);
+    CU_ASSERT_EQUAL(send_ctl->ctl_latest_rtt, 40000);
+    xqc_test_rtt_ack(conn, XQC_TEST_RTT_T + 60000, 1, 2, 0, 0);
+    CU_ASSERT_EQUAL(send_ctl->ctl_latest_rtt, 55000);
+    CU_ASSERT_EQUAL(send_ctl->ctl_largest_acked[XQC_PNS_APP_DATA], 3);
+    srtt = send_ctl->ctl_srtt;
+
+    xqc_test_rtt_ack(conn, XQC_TEST_RTT_T + 70000, 1, 2, 0, 0);
+    CU_ASSERT_EQUAL(send_ctl->ctl_latest_rtt, 55000);
+    CU_ASSERT_EQUAL(send_ctl->ctl_srtt, srtt);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+/* in order: the frame of the range 1-2 at T + 60 ms gives 55 ms */
+void
+xqc_test_send_ctl_rtt_sample_ack_only_largest_in_order(void)
+{
+    xqc_connection_t *conn = xqc_test_rtt_ack_only_conn();
+    xqc_send_ctl_t   *send_ctl = conn->conn_initial_path->path_send_ctl;
+
+    xqc_test_rtt_ack(conn, XQC_TEST_RTT_T + 60000, 1, 2, 0, 0);
+    CU_ASSERT_EQUAL(send_ctl->ctl_latest_rtt, 55000);
+    CU_ASSERT_EQUAL(send_ctl->ctl_largest_acked[XQC_PNS_APP_DATA], 1);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+/*
+ * the records keep the last XQC_RELEASED_PN_N packet numbers without a
+ * packet on the unacked list: after as many ACK-only packets more, packet 2
+ * has no send time, and the frame of the range 1-2 measures from packet 1,
+ * the largest packet it newly acknowledges on the unacked list
+ */
+void
+xqc_test_send_ctl_rtt_ack_only_largest_overwritten(void)
+{
+    xqc_connection_t *conn = xqc_test_rtt_ack_only_conn();
+    xqc_send_ctl_t   *send_ctl = conn->conn_initial_path->path_send_ctl;
+
+    for (xqc_packet_number_t pn = 4; pn < 4 + XQC_RELEASED_PN_N; pn++) {
+        xqc_test_rtt_send(conn, pn, XQC_FRAME_BIT_ACK, XQC_TEST_RTT_T + 20000);
+    }
+
+    xqc_test_rtt_ack(conn, XQC_TEST_RTT_T + 60000, 1, 2, 0, 0);
+    CU_ASSERT_EQUAL(send_ctl->ctl_latest_rtt, 60000);
+    CU_ASSERT_EQUAL(send_ctl->ctl_released_pn_unacked[XQC_PNS_APP_DATA],
+                    XQC_RELEASED_PN_N);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+/*
+ * a record is dropped as lost once XQC_RELEASED_PN_MAX_MISSES ACK frames
+ * left its packet number out: the frame acknowledging packets 5 and 1 at
+ * T + 50 ms leaves packet 3 out, and comes misses - 1 times more before the
+ * frame acknowledging packet 3 arrives at T + 60 ms
+ */
+static void
+xqc_test_rtt_released_pn_misses(unsigned misses, xqc_usec_t latest_rtt)
+{
+    xqc_packet_out_t *po3;
+    xqc_connection_t *conn = xqc_test_rtt_copy_acked(XQC_FALSE, &po3);
+    xqc_send_ctl_t   *send_ctl = conn->conn_initial_path->path_send_ctl;
+
+    for (unsigned i = 1; i < misses; i++) {
+        xqc_test_rtt_ack(conn, XQC_TEST_RTT_T + 50000 + i, 5, 5, 1, 1);
+    }
+
+    xqc_test_rtt_ack(conn, XQC_TEST_RTT_T + 60000, 3, 3, 0, 0);
+    CU_ASSERT_EQUAL(send_ctl->ctl_latest_rtt, latest_rtt);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+/* one frame fewer still gives the sample */
+void
+xqc_test_send_ctl_rtt_released_pn_missed(void)
+{
+    xqc_test_rtt_released_pn_misses(XQC_RELEASED_PN_MAX_MISSES - 1, 59990);
+    xqc_test_rtt_released_pn_misses(XQC_RELEASED_PN_MAX_MISSES, 49980);
 }

@@ -3634,6 +3634,8 @@ int main(int argc, char *argv[]) {
     xqc_server_close_keylog_file(&ctx);
     xqc_server_close_log_file(&ctx);
     destroy_cdf();
+    event_free(ev_sigterm);
+    event_free(ev_sigint);
 
     return status;
 }

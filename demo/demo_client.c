@@ -554,7 +554,7 @@ xqc_demo_cli_close_task(xqc_demo_cli_task_t *task)
             if (user_conn->paths[i].ev_socket) {
                 event_free(user_conn->paths[i].ev_socket);
             }
-            
+
             event_free(user_conn->paths[i].ev_timeout);
             /* close socket */
             close(user_conn->paths[i].fd);

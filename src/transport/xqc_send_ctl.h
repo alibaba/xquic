@@ -198,6 +198,11 @@ typedef struct xqc_send_ctl_s {
     uint32_t                    ctl_ecn_testing_sent;
     /* the packets sent with ECT(0) while testing that were lost */
     uint32_t                    ctl_ecn_testing_lost;
+    /*
+     * per space, the first packet number sent on the network path being
+     * validated: the packets before it went to the previous peer IP address
+     */
+    xqc_packet_number_t         ctl_ecn_testing_pn[XQC_PNS_N];
     /* the datagrams of the last burst written with ECT(0), from its start */
     uint32_t                    ctl_ecn_burst_marked;
     /* the ECN counts of the last ACK frame validated, per space */
@@ -292,7 +297,8 @@ void xqc_send_ctl_congestion_event(xqc_send_ctl_t *send_ctl, xqc_usec_t sent_tim
 
 uint8_t  xqc_send_ctl_ecn_on_write(xqc_send_ctl_t *send_ctl);
 uint32_t xqc_send_ctl_ecn_burst_marks(xqc_send_ctl_t *send_ctl, uint32_t cnt);
-void     xqc_send_ctl_ecn_on_lost(xqc_send_ctl_t *send_ctl);
+void     xqc_send_ctl_ecn_on_lost(xqc_send_ctl_t         *send_ctl,
+                                  const xqc_packet_out_t *packet_out);
 
 void xqc_send_ctl_ecn_restart(xqc_send_ctl_t *send_ctl);
 

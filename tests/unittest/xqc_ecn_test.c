@@ -702,11 +702,10 @@ xqc_test_ecn_rebind(xqc_connection_t *conn, uint32_t ip, uint16_t port)
 
 /*
  * A server connection on the virtual clock, its client at 192.0.2.1 port
- * 4433, whose packets of the 1-RTT space were sent with ECT(0) and
- * acknowledged with their marks: ECN is validated on the path.
+ * 4433, that has sent no packet yet.
  */
 static xqc_connection_t *
-xqc_test_ecn_server_capable(void)
+xqc_test_ecn_server(void)
 {
     xqc_connection_t   *conn = test_engine_connect();
     xqc_path_ctx_t     *path;
@@ -725,10 +724,22 @@ xqc_test_ecn_server_capable(void)
     peer->sin_port = htons(4433);
     peer->sin_addr.s_addr = htonl(0xc0000201);
     path->peer_addrlen = sizeof(*peer);
+    return conn;
+}
+
+/*
+ * The same, whose packets of the 1-RTT space were sent with ECT(0) and
+ * acknowledged with their marks: ECN is validated on the path.
+ */
+static xqc_connection_t *
+xqc_test_ecn_server_capable(void)
+{
+    xqc_connection_t *conn = xqc_test_ecn_server();
 
     xqc_test_ecn_send_marked(conn, 1, 3);
     xqc_test_ecn_ack_range(conn, 1, 3, 3);
-    CU_ASSERT_EQUAL(path->path_send_ctl->ctl_ecn_state, XQC_ECN_STATE_CAPABLE);
+    CU_ASSERT_EQUAL(conn->conn_initial_path->path_send_ctl->ctl_ecn_state,
+                    XQC_ECN_STATE_CAPABLE);
     return conn;
 }
 
@@ -990,16 +1001,222 @@ xqc_test_ecn_testing_lost(void)
     CU_ASSERT_EQUAL(send_ctl->ctl_ecn_state, XQC_ECN_STATE_FAILED);
     CU_ASSERT_EQUAL(xqc_send_ctl_ecn_on_write(send_ctl), XQC_ECN_NOT_ECT);
 
-    /* one fewer lost: still waiting; once validated, losses do not count */
+    /*
+     * one fewer lost: still waiting, and an unmarked packet lost does not
+     * count; once validated, losses do not count
+     */
+    xqc_packet_out_t lost;
+    memset(&lost, 0, sizeof(lost));
+    lost.po_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    lost.po_pkt.pkt_num = 1;
+    lost.po_flag = XQC_POF_ECN_ECT0;
     send_ctl->ctl_ecn_state = XQC_ECN_STATE_UNKNOWN;
     send_ctl->ctl_ecn_testing_lost = 0;
     for (int i = 0; i < XQC_ECN_TESTING_PACKETS - 1; i++) {
-        xqc_send_ctl_ecn_on_lost(send_ctl);
+        xqc_send_ctl_ecn_on_lost(send_ctl, &lost);
     }
+    lost.po_flag = 0;
+    xqc_send_ctl_ecn_on_lost(send_ctl, &lost);
     CU_ASSERT_EQUAL(send_ctl->ctl_ecn_state, XQC_ECN_STATE_UNKNOWN);
+    lost.po_flag = XQC_POF_ECN_ECT0;
     send_ctl->ctl_ecn_state = XQC_ECN_STATE_CAPABLE;
-    xqc_send_ctl_ecn_on_lost(send_ctl);
+    xqc_send_ctl_ecn_on_lost(send_ctl, &lost);
     CU_ASSERT_EQUAL(send_ctl->ctl_ecn_state, XQC_ECN_STATE_CAPABLE);
+
+    xqc_engine_destroy(conn->engine);
+    xqc_test_clock_stop();
+}
+
+/*
+ * A burst of cnt 1-RTT packets numbered from first on the initial path,
+ * written with write_mmsg_ecn and sent as xqc_path_send_burst_packets()
+ * sends the packets that it encrypted: po gets the packets. Returns the
+ * number of datagrams written.
+ */
+static ssize_t
+xqc_test_ecn_send_burst(xqc_connection_t *conn, xqc_packet_number_t first,
+                        int cnt, xqc_packet_out_t **po)
+{
+    static unsigned char dgrams[XQC_MAX_SEND_MSG_ONCE][32];
+    struct iovec         iov[XQC_MAX_SEND_MSG_ONCE];
+    xqc_path_ctx_t      *path = conn->conn_initial_path;
+    ssize_t              sent;
+
+    CU_ASSERT_FATAL(cnt <= XQC_MAX_SEND_MSG_ONCE);
+    for (int i = 0; i < cnt; i++) {
+        po[i] = xqc_packet_out_get(conn->conn_send_queue);
+        CU_ASSERT_FATAL(po[i] != NULL);
+        po[i]->po_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+        po[i]->po_pkt.pkt_pns = XQC_PNS_APP_DATA;
+        po[i]->po_pkt.pkt_num = first + i;
+        po[i]->po_frame_types = XQC_FRAME_BIT_PING;
+        po[i]->po_used_size = sizeof(dgrams[i]);
+        po[i]->po_sent_time = xqc_test_clock_now();
+        xqc_init_list_head(&po[i]->po_list);
+        xqc_path_send_buffer_append(
+            path, po[i], &path->path_schedule_buf[XQC_SEND_TYPE_NORMAL]);
+        iov[i].iov_base = dgrams[i];
+        iov[i].iov_len = sizeof(dgrams[i]);
+    }
+
+    g_ecn_mmsg_calls = 0;
+    memset(g_ecn_mmsg_vlen, 0, sizeof(g_ecn_mmsg_vlen));
+    sent = xqc_send_burst(conn, path, iov, cnt);
+    if (sent > 0) {
+        xqc_on_packets_send_burst(conn, path, sent, xqc_test_clock_now(),
+                                  XQC_SEND_TYPE_NORMAL);
+    }
+    return sent;
+}
+
+/*
+ * RFC 9000 Section 13.4.2 and Appendix A.4: the client of a server whose
+ * ECN is validated moves to a new IP address, and the server writes a
+ * datagram, then bursts with write_mmsg_ecn. The new network path marks
+ * its own ten testing packets: the datagram and the first 9 of a burst of
+ * 16, then none until an ACK frame validates them. keep_marks: whether
+ * the ACK frame of the new path reports their marks.
+ */
+static void
+xqc_test_ecn_rebinding_bursts(xqc_bool_t keep_marks)
+{
+    xqc_test_clock_start();
+    xqc_connection_t *conn = xqc_test_ecn_server_capable();
+    xqc_send_ctl_t   *send_ctl = conn->conn_initial_path->path_send_ctl;
+    xqc_packet_out_t *po[16];
+
+    conn->conn_settings.enable_ecn = 1;
+    conn->transport_cbs.write_mmsg_ecn = xqc_test_ecn_mmsg_cb;
+    g_ecn_mmsg_accept = 64;
+
+    /* 198.51.100.1, port 4433 */
+    xqc_test_ecn_rebind(conn, 0xc6336401, 4433);
+    CU_ASSERT_EQUAL(send_ctl->ctl_ecn_state, XQC_ECN_STATE_TESTING);
+    xqc_test_ecn_send_marked(conn, 4, 4);
+
+    /* 9 testing packets left: 9 ECT(0), then 7 Not-ECT */
+    CU_ASSERT_EQUAL(xqc_test_ecn_send_burst(conn, 5, 16, po), 16);
+    CU_ASSERT(g_ecn_mmsg_calls == 2 && g_ecn_mmsg_vlen[0] == 9
+              && g_ecn_mmsg_ecn[0] == XQC_ECN_ECT_0);
+    CU_ASSERT(g_ecn_mmsg_vlen[1] == 7 && g_ecn_mmsg_ecn[1] == XQC_ECN_NOT_ECT);
+    CU_ASSERT((po[8]->po_flag & XQC_POF_ECN_ECT0) != 0);
+    CU_ASSERT((po[9]->po_flag & XQC_POF_ECN_ECT0) == 0);
+    CU_ASSERT_EQUAL(send_ctl->ctl_ecn_state, XQC_ECN_STATE_UNKNOWN);
+
+    /* none left: no mark until an ACK frame validates them */
+    CU_ASSERT_EQUAL(xqc_test_ecn_send_burst(conn, 21, 4, po), 4);
+    CU_ASSERT(g_ecn_mmsg_calls == 1 && g_ecn_mmsg_ecn[0] == XQC_ECN_NOT_ECT);
+
+    /* the ACK frame of the new path, with its 10 marks or without them */
+    xqc_test_ecn_ack_range(conn, 4, 24, keep_marks ? 3 + 10 : 3);
+    CU_ASSERT_EQUAL(send_ctl->ctl_ecn_state,
+                    keep_marks ? XQC_ECN_STATE_CAPABLE : XQC_ECN_STATE_FAILED);
+
+    /* validated, each burst is marked whole; failed, none is marked */
+    for (int i = 0; i < 2; i++) {
+        CU_ASSERT_EQUAL(xqc_test_ecn_send_burst(conn, 25 + 4 * i, 4, po), 4);
+        CU_ASSERT(g_ecn_mmsg_calls == 1 && g_ecn_mmsg_vlen[0] == 4);
+        CU_ASSERT_EQUAL(g_ecn_mmsg_ecn[0],
+                        keep_marks ? XQC_ECN_ECT_0 : XQC_ECN_NOT_ECT);
+        CU_ASSERT_EQUAL((po[3]->po_flag & XQC_POF_ECN_ECT0) != 0, keep_marks);
+    }
+
+    xqc_engine_destroy(conn->engine);
+    xqc_test_clock_stop();
+}
+
+/* the new path keeps the marks: once validated, its bursts are marked */
+void
+xqc_test_ecn_rebinding_burst_budget(void)
+{
+    xqc_test_ecn_rebinding_bursts(XQC_TRUE);
+}
+
+/* the new path clears the marks: its validation fails, no burst is marked */
+void
+xqc_test_ecn_rebinding_burst_failed(void)
+{
+    xqc_test_ecn_rebinding_bursts(XQC_FALSE);
+}
+
+/*
+ * RFC 9000 Section 13.4.2: the testing packets lost on the previous network
+ * path do not fail the validation of the new one. Here the first path loses
+ * 8 of its 10 and the other 2 validate it; after the move, the new path
+ * fails only when all 10 of its own are lost.
+ */
+void
+xqc_test_ecn_rebinding_lost_before_move(void)
+{
+    xqc_test_clock_start();
+    xqc_connection_t *conn = xqc_test_ecn_server();
+    xqc_send_ctl_t   *send_ctl = conn->conn_initial_path->path_send_ctl;
+
+    /* the testing packets 1-10, then 11 and 12: 1-8 lost, 9 and 10 acked */
+    xqc_test_ecn_send_marked(conn, 1, 12);
+    xqc_test_ecn_ack_range(conn, 11, 11, 0);
+    CU_ASSERT_EQUAL(send_ctl->ctl_ecn_testing_lost, 8);
+    xqc_test_ecn_ack_range(conn, 9, 12, 2);
+    CU_ASSERT_EQUAL(send_ctl->ctl_ecn_state, XQC_ECN_STATE_CAPABLE);
+
+    /* 198.51.100.1, port 4433: the testing packets 13-22, then 23-25 */
+    xqc_test_ecn_rebind(conn, 0xc6336401, 4433);
+    xqc_test_ecn_send_marked(conn, 13, 25);
+
+    /* 23 acknowledged: 13-20 lost, 8 of the 10 of the new path */
+    xqc_test_ecn_ack_range(conn, 23, 23, 2);
+    CU_ASSERT_EQUAL(send_ctl->ctl_ecn_state, XQC_ECN_STATE_UNKNOWN);
+
+    /* 25 acknowledged: 21 and 22 lost too, all of them */
+    xqc_test_ecn_ack_range(conn, 23, 25, 2);
+    CU_ASSERT_EQUAL(send_ctl->ctl_ecn_testing_lost, XQC_ECN_TESTING_PACKETS);
+    CU_ASSERT_EQUAL(send_ctl->ctl_ecn_state, XQC_ECN_STATE_FAILED);
+    CU_ASSERT_EQUAL(xqc_send_ctl_ecn_on_write(send_ctl), XQC_ECN_NOT_ECT);
+
+    xqc_engine_destroy(conn->engine);
+    xqc_test_clock_stop();
+}
+
+/*
+ * The packets sent on the previous network path and found lost after the
+ * move are not testing packets of the new one. Here the client moves while
+ * the 10 testing packets of the first path wait for an ACK frame: they are
+ * lost, and the new path is still tested. The first burst on it marks its
+ * own 10 testing packets, which validate it.
+ */
+void
+xqc_test_ecn_rebinding_lost_after_move(void)
+{
+    xqc_test_clock_start();
+    xqc_connection_t *conn = xqc_test_ecn_server();
+    xqc_send_ctl_t   *send_ctl = conn->conn_initial_path->path_send_ctl;
+    xqc_packet_out_t *po[16];
+
+    conn->conn_settings.enable_ecn = 1;
+    conn->transport_cbs.write_mmsg_ecn = xqc_test_ecn_mmsg_cb;
+    g_ecn_mmsg_accept = 64;
+
+    /* the testing packets 1-10, then 11-13 */
+    xqc_test_ecn_send_marked(conn, 1, 13);
+    CU_ASSERT_EQUAL(send_ctl->ctl_ecn_state, XQC_ECN_STATE_UNKNOWN);
+
+    /* 198.51.100.1, port 4433 */
+    xqc_test_ecn_rebind(conn, 0xc6336401, 4433);
+    CU_ASSERT_EQUAL(send_ctl->ctl_ecn_state, XQC_ECN_STATE_TESTING);
+
+    /* 11-13 acknowledged: 1-10 lost, all those of the first path */
+    xqc_test_ecn_ack_range(conn, 11, 13, 0);
+    CU_ASSERT_EQUAL(send_ctl->ctl_ecn_state, XQC_ECN_STATE_TESTING);
+
+    /* a burst of 16: 14-23 are the testing packets of the new path */
+    CU_ASSERT_EQUAL(xqc_test_ecn_send_burst(conn, 14, 16, po), 16);
+    CU_ASSERT(g_ecn_mmsg_calls == 2 && g_ecn_mmsg_vlen[0] == 10
+              && g_ecn_mmsg_ecn[0] == XQC_ECN_ECT_0);
+
+    /* their ACK frame reports their marks: they validate it */
+    xqc_test_ecn_ack_range(conn, 14, 29, 10);
+    CU_ASSERT_EQUAL(send_ctl->ctl_ecn_state, XQC_ECN_STATE_CAPABLE);
+    CU_ASSERT_EQUAL(xqc_send_ctl_ecn_on_write(send_ctl), XQC_ECN_ECT_0);
 
     xqc_engine_destroy(conn->engine);
     xqc_test_clock_stop();

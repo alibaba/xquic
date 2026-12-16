@@ -1446,9 +1446,7 @@ xqc_send_ctl_detect_lost(xqc_send_ctl_t *send_ctl, xqc_send_queue_t *send_queue,
                     }
                 }
 
-                if (po->po_flag & XQC_POF_ECN_ECT0) {
-                    xqc_send_ctl_ecn_on_lost(send_ctl);
-                }
+                xqc_send_ctl_ecn_on_lost(send_ctl, po);
                 conn->detected_loss_cnt++;
                 lost_n++;
 
@@ -1622,17 +1620,25 @@ xqc_send_ctl_ecn_on_write(xqc_send_ctl_t *send_ctl)
  * marked, as on a path that has not been validated, and the ACK frames
  * validate them. The ECN Counts acknowledged so far stay the reference of
  * the next ACK frames, as they are cumulative per packet number space
- * (Section 19.3.2).
+ * (Section 19.3.2). Only the testing packets sent from now on can fail
+ * the validation when they are lost.
  */
 void
 xqc_send_ctl_ecn_restart(xqc_send_ctl_t *send_ctl)
 {
+    xqc_pn_ctl_t *pn_ctl;
+
     if (send_ctl->ctl_ecn_state == XQC_ECN_STATE_NONE) {
         return;
     }
 
     send_ctl->ctl_ecn_state = XQC_ECN_STATE_TESTING;
     send_ctl->ctl_ecn_testing_sent = 0;
+    send_ctl->ctl_ecn_testing_lost = 0;
+    pn_ctl = xqc_get_pn_ctl(send_ctl->ctl_conn, send_ctl->ctl_path);
+    for (xqc_pkt_num_space_t pns = 0; pns < XQC_PNS_N; ++pns) {
+        send_ctl->ctl_ecn_testing_pn[pns] = pn_ctl->ctl_largest_sent[pns] + 1;
+    }
     xqc_log(send_ctl->ctl_conn->log, XQC_LOG_DEBUG,
             "|ECN testing again|path:%ui|", send_ctl->ctl_path->path_id);
 }
@@ -1673,13 +1679,20 @@ xqc_send_ctl_ecn_burst_marks(xqc_send_ctl_t *send_ctl, uint32_t cnt)
  * codepoints are subsequently lost, it can disable marking on the
  * assumption that the marking caused the loss." A testing packet that is
  * lost before any of them is acknowledged with valid counts is counted:
- * when all are lost, the validation fails and the path is not marked.
+ * when all are lost, the validation fails and the path is not marked. The
+ * packets sent before the path moved to its peer IP address were tested on
+ * another network path, and do not count.
  */
 void
-xqc_send_ctl_ecn_on_lost(xqc_send_ctl_t *send_ctl)
+xqc_send_ctl_ecn_on_lost(xqc_send_ctl_t         *send_ctl,
+                         const xqc_packet_out_t *packet_out)
 {
-    if (send_ctl->ctl_ecn_state != XQC_ECN_STATE_TESTING
-        && send_ctl->ctl_ecn_state != XQC_ECN_STATE_UNKNOWN)
+    xqc_pkt_num_space_t pns = packet_out->po_pkt.pkt_pns;
+
+    if (!(packet_out->po_flag & XQC_POF_ECN_ECT0)
+        || packet_out->po_pkt.pkt_num < send_ctl->ctl_ecn_testing_pn[pns]
+        || (send_ctl->ctl_ecn_state != XQC_ECN_STATE_TESTING
+            && send_ctl->ctl_ecn_state != XQC_ECN_STATE_UNKNOWN))
     {
         return;
     }

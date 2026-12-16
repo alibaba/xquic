@@ -22,6 +22,10 @@ void xqc_test_ecn_rebinding_revalidates(void);
 void xqc_test_ecn_write_mmsg(void);
 void xqc_test_ecn_burst_flags(void);
 void xqc_test_ecn_testing_lost(void);
+void xqc_test_ecn_rebinding_burst_budget(void);
+void xqc_test_ecn_rebinding_burst_failed(void);
+void xqc_test_ecn_rebinding_lost_before_move(void);
+void xqc_test_ecn_rebinding_lost_after_move(void);
 void xqc_test_ecn_ack_ext_negotiation(void);
 void xqc_test_ecn_ack_ext_frame_counts(void);
 

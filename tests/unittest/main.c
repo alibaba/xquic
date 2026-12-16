@@ -1224,6 +1224,14 @@ main(int argc, char *argv[])
                         xqc_test_ecn_burst_flags)
         || !CU_add_test(pSuite, "xqc_test_ecn_testing_lost",
                         xqc_test_ecn_testing_lost)
+        || !CU_add_test(pSuite, "xqc_test_ecn_rebinding_burst_budget",
+                        xqc_test_ecn_rebinding_burst_budget)
+        || !CU_add_test(pSuite, "xqc_test_ecn_rebinding_burst_failed",
+                        xqc_test_ecn_rebinding_burst_failed)
+        || !CU_add_test(pSuite, "xqc_test_ecn_rebinding_lost_before_move",
+                        xqc_test_ecn_rebinding_lost_before_move)
+        || !CU_add_test(pSuite, "xqc_test_ecn_rebinding_lost_after_move",
+                        xqc_test_ecn_rebinding_lost_after_move)
         || !CU_add_test(pSuite, "xqc_test_ecn_ack_ext_negotiation",
                         xqc_test_ecn_ack_ext_negotiation)
         || !CU_add_test(pSuite, "xqc_test_ecn_ack_ext_frame_counts",

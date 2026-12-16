@@ -599,8 +599,13 @@ xqc_qpack_dec_headers(xqc_qpack_t *qpk, xqc_rep_ctx_t *req_ctx, unsigned char *d
     unsigned char *end = data + data_len;
 
     /* prepare write headers */
-    if (headers->capacity == 0) {
-        xqc_h3_headers_create_buf(headers, XQC_H3_REQUEST_INITIAL_HEADERS_CAPACITY);
+    if (headers->capacity == 0
+        && xqc_h3_headers_create_buf(headers,
+                                     XQC_H3_REQUEST_INITIAL_HEADERS_CAPACITY)
+               != XQC_OK)
+    {
+        xqc_log(qpk->log, XQC_LOG_ERROR, "|create headers buf error|");
+        return -XQC_QPACK_SAVE_HEADERS_ERROR;
     }
 
     /* decode filed line from bytes one by one */

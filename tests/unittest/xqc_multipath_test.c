@@ -15,6 +15,7 @@
 #include "src/transport/xqc_send_queue.h"
 #include "xqc_common_test.h"
 #include "xqc_random_test.h"
+#include "xqc_test_clock.h"
 
 /* the highest path ID of the test connection */
 #define XQC_TEST_MP_MAX_PATH_ID 1
@@ -615,4 +616,83 @@ xqc_test_multipath_ping_at_round_end_conn_closing(void)
 
     xqc_test_mp_round_end_conn = NULL;
     xqc_test_pair_destroy(pair);
+}
+
+/*
+ * RFC 9000 Section 10.2 and draft-ietf-quic-multipath-10 Section 3.3: a
+ * closing path sends no PATH_CHALLENGE. Path 1 of the client moves to a new
+ * port, and the PATH_CHALLENGE with which the server validates it is lost;
+ * the server then closes path 1. It sends nothing more to the new port,
+ * where it would send another PATH_CHALLENGE a PTO after the lost one.
+ */
+void
+xqc_test_multipath_rebinding_stops_at_path_close(void)
+{
+    xqc_test_pair_t   *pair;
+    xqc_connection_t  *server;
+    xqc_path_ctx_t    *spath;
+    xqc_test_dgram_t  *dgram;
+    struct sockaddr_in src;
+    uint64_t           path_id;
+    uint16_t           new_port;
+    xqc_usec_t         end;
+    size_t             i;
+    int                round;
+
+    xqc_test_clock_start();
+    pair = xqc_test_multipath_pair();
+    path_id = xqc_test_multipath_pair_add_path(pair);
+    server = pair->server.conn;
+    spath = xqc_conn_find_path_by_path_id(server, path_id);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(spath);
+
+    /* a PING of the client on path 1 comes from a new port */
+    CU_ASSERT_FATAL(
+        xqc_path_send_ping_to_probe(
+            xqc_conn_find_path_by_path_id(pair->client.conn, path_id),
+            XQC_PNS_APP_DATA, XQC_PATH_SPECIFIED_BY_PTO)
+        == XQC_OK);
+    CU_ASSERT(xqc_conn_continue_send(pair->client.engine,
+                                     &pair->client.conn->scid_set.user_scid)
+              == XQC_OK);
+    new_port = htons(ntohs(pair->client.addr.sin_port) + path_id + 100);
+    for (i = 0; i < pair->client.out_cnt; i++) {
+        dgram = &pair->client.out[i];
+        src = pair->client.addr;
+        src.sin_port = dgram->path_id == path_id
+                           ? new_port
+                           : htons(ntohs(src.sin_port) + dgram->path_id);
+        xqc_engine_packet_process(pair->server.engine, dgram->buf, dgram->len,
+                                  (struct sockaddr *)&pair->server.addr,
+                                  sizeof(pair->server.addr),
+                                  (struct sockaddr *)&src, sizeof(src),
+                                  xqc_monotonic_timestamp(), &pair->server);
+    }
+    pair->client.out_cnt = 0;
+    xqc_engine_finish_recv(pair->server.engine);
+    CU_ASSERT_EQUAL_FATAL(spath->rebinding.state,
+                          XQC_REBINDING_ADDRESS_VALIDATING);
+
+    /* the PATH_CHALLENGE to the new port is lost */
+    CU_ASSERT_EQUAL(xqc_test_pair_sent_to(&pair->server, new_port), 1);
+    pair->server.out_cnt = 0;
+
+    CU_ASSERT(xqc_conn_close_path(pair->server.engine,
+                                  &server->scid_set.user_scid, path_id)
+              == XQC_OK);
+    CU_ASSERT_EQUAL(spath->path_state, XQC_PATH_STATE_CLOSING);
+
+    /* nothing goes to the new port while path 1 closes */
+    end = xqc_test_clock_now() + 3 * xqc_conn_get_max_pto(server);
+    for (round = 0; round < 100 && xqc_test_clock_now() < end; round++) {
+        xqc_engine_main_logic(pair->server.engine);
+        CU_ASSERT_EQUAL(xqc_test_pair_sent_to(&pair->server, new_port), 0);
+        pair->server.out_cnt = 0;
+        xqc_test_clock_advance(xqc_max(pair->server.wake_after, 1000));
+    }
+    CU_ASSERT(xqc_test_clock_now() >= end);
+
+    xqc_test_mp_round_end_conn = NULL;
+    xqc_test_pair_destroy(pair);
+    xqc_test_clock_stop();
 }

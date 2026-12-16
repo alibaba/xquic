@@ -270,6 +270,8 @@ xqc_int_t xqc_conn_server_init_path_addr(xqc_connection_t *conn, uint64_t path_i
     const struct sockaddr *peer_addr, socklen_t peer_addrlen);
 
 void xqc_path_rebinding_clear(xqc_path_ctx_t *path);
+void xqc_path_rebinding_stop(xqc_path_ctx_t *path);
+
 xqc_path_ctx_t *xqc_path_rebinding_find_by_challenge(xqc_connection_t *conn,
     const unsigned char *challenge_data);
 xqc_int_t xqc_path_rebinding_on_authenticated_datagram(xqc_connection_t *conn,

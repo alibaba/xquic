@@ -947,6 +947,10 @@ xqc_test_pair_write_ex(uint64_t path_id, const unsigned char *buf, size_t size,
     memcpy(dgram->buf, buf, size);
     dgram->len = size;
     dgram->path_id = path_id;
+    memset(&dgram->peer_addr, 0, sizeof(dgram->peer_addr));
+    if (peer_addr != NULL && peer_addrlen == sizeof(dgram->peer_addr)) {
+        memcpy(&dgram->peer_addr, peer_addr, peer_addrlen);
+    }
     return size;
 }
 
@@ -1141,6 +1145,23 @@ xqc_test_pair_deliver(xqc_test_endpoint_t *from, xqc_test_endpoint_t *to)
     if (cnt > 0) {
         xqc_engine_finish_recv(to->engine);
     }
+}
+
+/*
+ * The datagrams that ep wrote since its last delivery to a port of the
+ * loopback address, in network byte order.
+ */
+size_t
+xqc_test_pair_sent_to(const xqc_test_endpoint_t *ep, uint16_t port)
+{
+    size_t i, cnt = 0;
+
+    for (i = 0; i < ep->out_cnt; i++) {
+        if (ep->out[i].peer_addr.sin_port == port) {
+            cnt++;
+        }
+    }
+    return cnt;
 }
 
 /* deliver the datagrams of each side to the other until none is left */

@@ -1030,6 +1030,98 @@ xqc_test_rebinding_unsent_challenge_not_echoed(void)
     xqc_engine_destroy(conn->engine);
 }
 
+/*
+ * RFC 9000 Section 10.2.2: an endpoint in the draining state MUST NOT send
+ * any packets. The client of the test pair moves to a new port, and the
+ * PATH_CHALLENGE with which the server validates it is lost, with room left
+ * for another one; the client then closes the connection from its old port.
+ * Past the CONNECTION_CLOSE with which it may answer, the server sends
+ * nothing until its connection is gone: neither the PATH_CHALLENGE that it
+ * sends again a PTO after a lost one, nor one for a packet that the client
+ * sent from the new port before closing and that arrives after its
+ * CONNECTION_CLOSE.
+ */
+void
+xqc_test_rebinding_draining_sends_nothing(void)
+{
+    xqc_conn_settings_t settings;
+    xqc_test_pair_t    *pair;
+    xqc_connection_t   *client, *server;
+    xqc_test_dgram_t    late;
+    struct sockaddr_in  new_addr;
+    uint16_t            old_port;
+    int                 i;
+
+    xqc_test_clock_start();
+    memset(&settings, 0, sizeof(settings));
+    settings.proto_version = XQC_VERSION_V1;
+    /* no acknowledgment waits for a timer */
+    settings.ack_frequency = 1;
+    pair = xqc_test_pair_connect(&settings);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(pair);
+    client = pair->client.conn;
+    server = pair->server.conn;
+
+    /* two PINGs from a new port: the first one reaches the server */
+    old_port = pair->client.addr.sin_port;
+    pair->client.addr.sin_port = htons(ntohs(old_port) + 100);
+    new_addr = pair->client.addr;
+    for (i = 0; i < 2; i++) {
+        CU_ASSERT(xqc_conn_send_ping(pair->client.engine,
+                                     &client->scid_set.user_scid, NULL)
+                  == XQC_OK);
+    }
+    CU_ASSERT_EQUAL_FATAL(pair->client.out_cnt, 2);
+    late = pair->client.out[1];
+    pair->client.out_cnt = 1;
+    xqc_test_pair_deliver(&pair->client, &pair->server);
+    CU_ASSERT_EQUAL_FATAL(server->conn_initial_path->rebinding.state,
+                          XQC_REBINDING_ADDRESS_VALIDATING);
+
+    /* the server's datagrams are lost, its PATH_CHALLENGE among them */
+    CU_ASSERT_EQUAL(xqc_test_pair_sent_to(&pair->server, new_addr.sin_port), 1);
+    pair->server.out_cnt = 0;
+
+    /* the client closes the connection from its old port */
+    pair->client.addr.sin_port = old_port;
+    CU_ASSERT(xqc_conn_close(pair->client.engine, &client->scid_set.user_scid)
+              == XQC_OK);
+    xqc_engine_main_logic(pair->client.engine);
+    CU_ASSERT_FATAL(pair->client.out_cnt > 0);
+    xqc_test_pair_deliver(&pair->client, &pair->server);
+    CU_ASSERT_EQUAL_FATAL(server->conn_state, XQC_CONN_STATE_DRAINING);
+
+    /*
+     * Section 10.2.2: it may answer with a single packet that holds a
+     * CONNECTION_CLOSE, sent to the address of the connection
+     */
+    CU_ASSERT(pair->server.out_cnt <= 1);
+    CU_ASSERT_EQUAL(xqc_test_pair_sent_to(&pair->server, new_addr.sin_port), 0);
+    pair->server.out_cnt = 0;
+
+    /* the second PING arrives from the new port */
+    xqc_engine_packet_process(pair->server.engine, late.buf, late.len,
+                              (struct sockaddr *)&pair->server.addr,
+                              sizeof(pair->server.addr),
+                              (struct sockaddr *)&new_addr, sizeof(new_addr),
+                              xqc_monotonic_timestamp(), &pair->server);
+    xqc_engine_finish_recv(pair->server.engine);
+    CU_ASSERT_EQUAL(pair->server.out_cnt, 0);
+    pair->server.out_cnt = 0;
+
+    /* the timers of the server go off until its connection is gone */
+    for (i = 0; i < 100 && pair->server.conn != NULL; i++) {
+        xqc_test_clock_advance(xqc_max(pair->server.wake_after, 1000));
+        xqc_engine_main_logic(pair->server.engine);
+        CU_ASSERT_EQUAL(pair->server.out_cnt, 0);
+        pair->server.out_cnt = 0;
+    }
+    CU_ASSERT_PTR_NULL(pair->server.conn);
+
+    xqc_test_pair_destroy(pair);
+    xqc_test_clock_stop();
+}
+
 void
 xqc_test_engine_packet_process()
 {

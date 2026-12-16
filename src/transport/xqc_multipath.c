@@ -274,6 +274,27 @@ xqc_path_rebinding_clear(xqc_path_ctx_t *path)
 }
 
 
+/*
+ * RFC 9000 Section 10.2: a closing or draining connection sends only
+ * CONNECTION_CLOSE, and a draining one nothing at all. A closing path sends
+ * no PATH_CHALLENGE either. The validation of a new address of the peer
+ * stops there, with its timer, which would send another PATH_CHALLENGE.
+ */
+void
+xqc_path_rebinding_stop(xqc_path_ctx_t *path)
+{
+    xqc_path_rebinding_clear(path);
+    xqc_timer_unset(&path->path_send_ctl->path_timer_manager,
+                    XQC_TIMER_NAT_REBINDING);
+}
+
+static xqc_bool_t
+xqc_path_rebinding_closing(xqc_connection_t *conn, xqc_path_ctx_t *path)
+{
+    return conn->conn_state >= XQC_CONN_STATE_CLOSING
+           || path->path_state >= XQC_PATH_STATE_CLOSING;
+}
+
 static xqc_int_t
 xqc_path_rebinding_start(xqc_path_ctx_t *path, const struct sockaddr *peer_addr,
     socklen_t peer_addrlen, size_t recv_bytes)
@@ -531,6 +552,10 @@ xqc_path_rebinding_on_authenticated_datagram(xqc_connection_t *conn,
     xqc_path_rebinding_t *rebinding = &path->rebinding;
     xqc_int_t ret;
 
+    if (xqc_path_rebinding_closing(conn, path)) {
+        return XQC_OK;
+    }
+
     if (rebinding->state == XQC_REBINDING_IDLE) {
         ret = xqc_path_rebinding_start(path, peer_addr, peer_addrlen, recv_bytes);
         if (ret != XQC_OK) {
@@ -658,6 +683,11 @@ xqc_path_rebinding_on_timeout(xqc_connection_t *conn, xqc_path_ctx_t *path,
 {
     xqc_path_rebinding_t *rebinding = &path->rebinding;
     xqc_int_t ret;
+
+    if (xqc_path_rebinding_closing(conn, path)) {
+        xqc_path_rebinding_clear(path);
+        return;
+    }
 
     if (rebinding->state == XQC_REBINDING_ADDRESS_VALIDATING
         && now < rebinding->deadline)
@@ -838,6 +868,7 @@ xqc_path_immediate_close(xqc_path_ctx_t *path)
     }
 
     xqc_set_path_state(path, XQC_PATH_STATE_CLOSING);
+    xqc_path_rebinding_stop(path);
 
     /* 将已经在该路径发送的 unack packets 移到 lost queue 进行重传 */
     xqc_path_move_unack_packets_from_conn(path, conn);

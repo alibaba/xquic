@@ -3429,6 +3429,7 @@ xqc_conn_shutdown(xqc_connection_t *conn)
         for (int i = 0; i <= XQC_TIMER_LOSS_DETECTION; i++) {
             xqc_timer_unset(&path->path_send_ctl->path_timer_manager, i);
         }
+        xqc_path_rebinding_stop(path);
     }
 }
 

@@ -42,11 +42,15 @@ extern const xqc_log_callbacks_t xqc_null_log_cb;
 /* the datagrams that a side of a test pair can write between deliveries */
 #define XQC_TEST_PAIR_MAX_DGRAMS 64
 
-/* a datagram that a side of a test pair wrote, and the path it was sent on */
+/*
+ * a datagram that a side of a test pair wrote, the path it was sent on, and
+ * the address it was sent to
+ */
 typedef struct xqc_test_dgram_s {
-    unsigned char buf[XQC_CONN_MAX_UDP_PAYLOAD_SIZE];
-    size_t        len;
-    uint64_t      path_id;
+    unsigned char      buf[XQC_CONN_MAX_UDP_PAYLOAD_SIZE];
+    size_t             len;
+    uint64_t           path_id;
+    struct sockaddr_in peer_addr;
 } xqc_test_dgram_t;
 
 typedef struct xqc_test_endpoint_s xqc_test_endpoint_t;
@@ -81,6 +85,7 @@ typedef struct xqc_test_pair_s {
 /* a client and a server connected in memory */
 xqc_test_pair_t *xqc_test_pair_connect(const xqc_conn_settings_t *settings);
 void xqc_test_pair_deliver(xqc_test_endpoint_t *from, xqc_test_endpoint_t *to);
+size_t xqc_test_pair_sent_to(const xqc_test_endpoint_t *ep, uint16_t port);
 void xqc_test_pair_exchange(xqc_test_pair_t *pair);
 void xqc_test_pair_destroy(xqc_test_pair_t *pair);
 

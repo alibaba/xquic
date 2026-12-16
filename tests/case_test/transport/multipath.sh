@@ -485,6 +485,48 @@ case_test_stop_server
 case_test_start_server ${SERVER_BIN} -l d -e -M > /dev/null
 }
 
+# 769: path 0 of the client moves to another port, the PATH_CHALLENGE that the
+# server sends there first is lost (server case 763), and the client closes
+# the connection at once. RFC 9000 Section 10.2.2: the server, draining, sends
+# no PATH_CHALLENGE again, which it would a PTO after the lost one.
+case_transport_multipath_NAT_rebinding_close_before_resend()
+{
+case_test_stop_server
+case_test_start_server ${SERVER_BIN} -l d -e -M -x 763 > /dev/null
+
+clear_log
+echo -e "NAT rebinding closed before a PATH_CHALLENGE is sent again ...\c"
+case_test_sudo ${CLIENT_BIN} -s 102400 -l d -t 8 -M -i lo -i lo -E -n 1 -x 769 > stdlog
+closed=`grep -a "\[case-769\]|close after path 0 moved|" stdlog`
+# Wait until the server has destroyed the connection, at the end of its
+# draining period: slog is read line by line as it grows, bounded by the
+# watchdog of the case, and tail ends with the server.
+while IFS= read -r line; do
+    case $line in
+    *"|xqc_conn_destroy|"*) break ;;
+    esac
+done < <(tail -n +1 -f --pid="${CASE_TEST_SERVER_PID}" slog)
+challenge=`grep -a "|REBINDING|path:0|send PATH_CHALLENGE|" slog`
+closing=`grep -a -n "|state to closing|" slog | head -n 1 | cut -d: -f1`
+resend=""
+if [ -n "$closing" ]; then
+    resend=`tail -n +"$closing" slog \
+        | grep -a "|REBINDING|path:0|send PATH_CHALLENGE again|"`
+fi
+if [ -n "$closed" ] && [ -n "$challenge" ] && [ -n "$closing" ] \
+    && [ -z "$resend" ]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "NAT_rebinding_close_before_resend" "pass"
+else
+    echo ">>>>>>>> pass:0 (closed:${closed:+y} challenge:${challenge:+y}" \
+        "closing:${closing:+y} resend:${resend:+y})"
+    case_print_result "NAT_rebinding_close_before_resend" "fail"
+fi
+
+case_test_stop_server
+case_test_start_server ${SERVER_BIN} -l d -e -M > /dev/null
+}
+
 case_transport_multipath_Multipath_Compensate_and_Accelerate()
 {
 grep_err_log
@@ -903,6 +945,7 @@ case_test_case "MPNS_reinject_unack_packets_by_deadline" --id native --mode self
 case_test_case "NAT_rebinding_path_0" --id native --mode self-reporting --run case_transport_multipath_NAT_rebinding_path_0 --timeout 60
 case_test_case "NAT_rebinding_path_1" --id native --mode self-reporting --run case_transport_multipath_NAT_rebinding_path_1
 case_test_case "NAT_rebinding_lost_path_challenge" --id 763 --mode self-reporting --run case_transport_multipath_NAT_rebinding_lost_path_challenge --timeout 60
+case_test_case "NAT_rebinding_close_before_resend" --id 769 --mode self-reporting --run case_transport_multipath_NAT_rebinding_close_before_resend --timeout 60
 case_test_case "Multipath_Compensate_and_Accelerate" --id native --mode self-reporting --run case_transport_multipath_Multipath_Compensate_and_Accelerate
 case_test_case "No_reinjection_for_normal_datagrams" --id native --mode self-reporting --run case_transport_multipath_No_reinjection_for_normal_datagrams
 case_test_case "No_reinjection_for_normal_h3_ext_datagrams" --id native --mode self-reporting --run case_transport_multipath_No_reinjection_for_normal_h3_ext_datagrams

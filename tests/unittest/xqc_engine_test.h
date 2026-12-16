@@ -28,5 +28,6 @@ void xqc_test_rebinding_mtu_probe_response_mismatch(void);
 void xqc_test_rebinding_resend_before_deadline(void);
 void xqc_test_rebinding_previous_challenge_validates(void);
 void xqc_test_rebinding_unsent_challenge_not_echoed(void);
+void xqc_test_rebinding_draining_sends_nothing(void);
 
 #endif

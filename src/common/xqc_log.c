@@ -335,33 +335,8 @@ xqc_log_implement(xqc_log_t *log, xqc_log_type_t type, const char *func, const c
     /* if didn't set log callback, just return */
 }
 
-static void xqc_qlog_write(xqc_log_t *log, xqc_log_type_t type,
-                           const char *func, uint64_t path_id, const char *fmt,
-                           va_list args);
-
 void
-xqc_qlog_implement(xqc_log_t *log, xqc_log_type_t type, const char *func,
-                   const char *fmt, ...)
-{
-    va_list args;
-    va_start(args, fmt);
-    xqc_qlog_write(log, type, func, XQC_UNKNOWN_PATH_ID, fmt, args);
-    va_end(args);
-}
-
-void
-xqc_qlog_path(xqc_log_t *log, xqc_log_type_t type, const char *func,
-              uint64_t path_id, const char *fmt, ...)
-{
-    va_list args;
-    va_start(args, fmt);
-    xqc_qlog_write(log, type, func, path_id, fmt, args);
-    va_end(args);
-}
-
-static void
-xqc_qlog_write(xqc_log_t *log, xqc_log_type_t type, const char *func,
-               uint64_t path_id, const char *fmt, va_list args)
+xqc_qlog_implement(xqc_log_t *log, xqc_log_type_t type, const char *func, const char *fmt, ...)
 {
     /* do nothing if switch is off */
     if (log_disable) {
@@ -405,11 +380,11 @@ xqc_qlog_write(xqc_log_t *log, xqc_log_type_t type, const char *func,
         p = xqc_sprintf(p, last, "|%s", func);
     }
 
-    /* draft-huitema-quic-qlog-multipath-00 Section 6. */
-    if (log->mp_ready && path_id <= XQC_MAX_UINT32_VALUE) {
-        p = xqc_sprintf(p, last, "|mp_ready:1|event_path_id:%ui", path_id);
-    }
+    /* log */
+    va_list args;
+    va_start(args, fmt);
     p = xqc_vsprintf(p, last, fmt, args);
+    va_end(args);
 
     if (p + 1 < last) {
         /* may use printf("%s") outside, add '\0' and don't count into size */

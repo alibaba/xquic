@@ -158,7 +158,8 @@ cli_qlog_res4=`grep -a "\[qpack_" clog`
 errlog=`grep_err_log`
 if [ -z "$errlog" ] && [ "$result" == ">>>>>>>> pass:1" ] && [ -n "$svr_qlog_res1" ] && [ -n "$svr_qlog_res2" ] \
     && [ -n "$svr_qlog_res3" ] && [ -z "$svr_qlog_res4" ] && [ -n "$cli_qlog_res1" ] && [ -n "$cli_qlog_res2" ] \
-    && [ -n "$cli_qlog_res3" ] && [ -z "$cli_qlog_res4" ]; then
+    && [ -n "$cli_qlog_res3" ] && [ -z "$cli_qlog_res4" ] \
+    && ! grep -aEq '\[(parameters_advertised|packet_acked|path_created|path_abandoned|path_status_updated)\]|\|(mp_ready|event_path_id):' clog slog; then
     echo ">>>>>>>> pass:1"
     case_print_result "qlog_importance_extra" "pass"
 else
@@ -262,15 +263,16 @@ for trace in traces:
     role = trace["vantage_point"]["type"]
     events = trace["events"]
     params = [e["data"] for e in events if e["name"] == "quic:parameters_set"]
-    limits = {p["initiator"]: p.get("initial_max_path_id") for p in params}
-    server_limit = 2 if negotiated else None
-    expected = (3, server_limit) if role == "client" else (server_limit, 3)
-    assert len(params) == 2 and (limits["local"], limits["remote"]) == expected, params
+    limits = {p["initiator"]: p["initial_max_path_id"] for p in params}
+    expected = {"local" if role == "client" else "remote": 3}
+    if negotiated:
+        expected["remote" if role == "client" else "local"] = 2
+    assert len(params) == len(expected) and limits == expected, params
     paths = [e["path_id"] for e in events if e["name"] == "quic:path_created"]
     assert paths == ([0, 1] if negotiated else []), paths
     if not negotiated:
         assert all("path_id" not in e for e in events)
-    assert any(e["name"] == "quic:packets_acked" for e in events)
+    assert any(e["name"] == "quic:packets_acked" for e in events) == negotiated
     seen = set()
     for event in events:
         if event["name"] not in ("quic:packet_sent", "quic:packet_received"):

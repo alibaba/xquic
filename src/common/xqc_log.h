@@ -202,9 +202,6 @@ xqc_log_implement(xqc_log_t *log, xqc_log_type_t type, const char *func, const c
 void
 xqc_qlog_implement(xqc_log_t *log, xqc_log_type_t type, const char *func, const char *fmt, ...);
 
-void xqc_qlog_path(xqc_log_t *log, xqc_log_type_t type, const char *func,
-                   uint64_t path_id, const char *fmt, ...);
-
 #ifndef XQC_DISABLE_LOG
     #ifndef XQC_ONLY_ERROR_LOG
     #define xqc_log(log, level, ...) \

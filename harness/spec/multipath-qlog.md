@@ -14,6 +14,10 @@ and declares the versioned extension only on traces that use it.
   CRYPTO data carrying the parameters. Remote values come from accepted
   handshake parameters. Restored settings and preallocated CIDs never
   establish negotiation. Preserve each advertised limit, including zero.
+  A one-sided offer produces only the offering endpoint's parameter record.
+- Keep the common qlog writer and ordinary connections on the existing
+  logging path. Gate batch packet events and per-packet acknowledgments
+  on negotiated multipath. Preserve the existing ACK range records.
 - Common logging applies the existing event switch and importance filters.
   Preserve Core parameter records, Base path transitions and Extra newly
   acknowledged packets. Selected uses Info for path changes and Debug for
@@ -29,7 +33,7 @@ and declares the versioned extension only on traces that use it.
 
 | Event | Source and scope |
 | --- | --- |
-| `parameters_set` | Once per initiator in this handshake. No event path. |
+| `parameters_set` | Once per initiator that advertised the parameter in this handshake. No event path. |
 | `path_created` | Path 0 at handshake completion. Other IDs on successful local initiation or peer acceptance, before validation completes. |
 | `path_abandoned` | First local or accepted remote decision, including an unused ID. Echoes and cleanup do not repeat it. |
 | `path_status_updated` | Track each initiator independently. Log successful announcements and accepted preferences. Omit identical, stale and private states. |

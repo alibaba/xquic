@@ -225,28 +225,45 @@ xqc_log_TRA_PARAMETERS_ADVERTISED_callback(xqc_log_t *log, const char *func,
     if (*seen) {
         return;
     }
-    *seen = 1;
-    const xqc_trans_settings_t *remote = &conn->remote_settings;
-    uint64_t                    remote_limit
-        = remote->enable_multipath
-                  && remote->multipath_version == XQC_MULTIPATH_10
-              ? remote->init_max_path_id
-              : XQC_UNKNOWN_PATH_ID;
-    log->mp_ready = log->tp_sent && log->tp_received && conn->enable_multipath
-                    && log->encoded_max_path_id != XQC_UNKNOWN_PATH_ID
-                    && remote_limit != XQC_UNKNOWN_PATH_ID;
-    uint64_t    limit = local ? log->encoded_max_path_id : remote_limit;
-    const char *initiator = local ? "local" : "remote";
-    if (limit != XQC_UNKNOWN_PATH_ID) {
-        xqc_qlog_implement(log, TRA_PARAMETERS_ADVERTISED, func,
-                           "|initiator:%s|initial_max_path_id:%ui|", initiator,
-                           limit);
 
-    } else {
-        xqc_qlog_implement(log, TRA_PARAMETERS_ADVERTISED, func,
-                           "|initiator:%s|", initiator);
+    uint64_t limit = log->encoded_max_path_id;
+    if (!local) {
+        const xqc_trans_settings_t *remote = &conn->remote_settings;
+        if (!remote->enable_multipath
+            || remote->multipath_version != XQC_MULTIPATH_10)
+        {
+            return;
+        }
+        limit = remote->init_max_path_id;
     }
+    if (limit == XQC_UNKNOWN_PATH_ID) {
+        return;
+    }
+
+    *seen = 1;
+    log->mp_ready = conn->enable_multipath && log->tp_sent && log->tp_received;
+    xqc_qlog_implement(log, TRA_PARAMETERS_ADVERTISED, func,
+                       "|initiator:%s|initial_max_path_id:%ui|",
+                       local ? "local" : "remote", limit);
 }
+
+/*
+ * Only path-aware callbacks need this prefix. Evaluate the path expression
+ * after negotiation so single-path events keep the original format and args.
+ */
+#define xqc_qlog_path_event(log, type, func, path, fmt, ...)                   \
+    do {                                                                       \
+        if ((log)->mp_ready) {                                                 \
+            uint64_t event_path_id = (path);                                   \
+            if (event_path_id <= XQC_MAX_UINT32_VALUE) {                       \
+                xqc_qlog_implement((log), (type), (func),                      \
+                                   "|mp_ready:1|event_path_id:%ui" fmt,        \
+                                   event_path_id, ##__VA_ARGS__);              \
+                break;                                                         \
+            }                                                                  \
+        }                                                                      \
+        xqc_qlog_implement((log), (type), (func), fmt, ##__VA_ARGS__);         \
+    } while (0)
 
 void
 xqc_log_CON_PATH_CREATED_callback(xqc_log_t *log, const char *func,
@@ -254,7 +271,7 @@ xqc_log_CON_PATH_CREATED_callback(xqc_log_t *log, const char *func,
 {
     if (log->mp_ready && !path->qlog_created) {
         path->qlog_created = 1;
-        xqc_qlog_path(log, CON_PATH_CREATED, func, path->path_id, "|");
+        xqc_qlog_path_event(log, CON_PATH_CREATED, func, path->path_id, "|");
     }
 }
 
@@ -264,9 +281,9 @@ xqc_log_CON_PATH_ABANDONED_callback(xqc_log_t *log, const char *func,
                                     uint64_t error_code)
 {
     if (log->mp_ready) {
-        xqc_qlog_path(log, CON_PATH_ABANDONED, func, path_id,
-                      "|initiator:%s|error_code:%ui|",
-                      local ? "local" : "remote", error_code);
+        xqc_qlog_path_event(log, CON_PATH_ABANDONED, func, path_id,
+                            "|initiator:%s|error_code:%ui|",
+                            local ? "local" : "remote", error_code);
     }
 }
 
@@ -299,11 +316,11 @@ xqc_log_CON_PATH_STATUS_UPDATED_callback(xqc_log_t *log, const char *func,
     /* Section 5.3 tracks the two initiators independently. */
     xqc_app_path_status_t old = *previous;
     *previous = status;
-    xqc_qlog_path(log, CON_PATH_STATUS_UPDATED, func, path->path_id,
-                  "|initiator:%s|sequence_number:%ui|new:%s|%s%s%s",
-                  local ? "local" : "remote", sequence,
-                  xqc_qlog_preference(status), old ? "old:" : "",
-                  old ? xqc_qlog_preference(old) : "", old ? "|" : "");
+    xqc_qlog_path_event(log, CON_PATH_STATUS_UPDATED, func, path->path_id,
+                        "|initiator:%s|sequence_number:%ui|new:%s|%s%s%s",
+                        local ? "local" : "remote", sequence,
+                        xqc_qlog_preference(status), old ? "old:" : "",
+                        old ? xqc_qlog_preference(old) : "", old ? "|" : "");
 }
 
 static uint64_t xqc_qlog_packet_path(xqc_pkt_type_t type, uint64_t path_id);
@@ -325,17 +342,21 @@ void
 xqc_log_TRA_PACKET_ACKED_callback(xqc_log_t *log, const char *func,
                                   xqc_packet_out_t *packet)
 {
+    if (!log->mp_ready) {
+        return;
+    }
     xqc_pkt_type_t type = packet->po_pkt.pkt_type;
-    xqc_qlog_path(log, TRA_PACKET_ACKED, func,
-                  xqc_qlog_packet_path(type, packet->po_path_id),
-                  "|pkt_type:%d|pkt_num:%ui|", type, packet->po_pkt.pkt_num);
+    xqc_qlog_path_event(log, TRA_PACKET_ACKED, func,
+                        xqc_qlog_packet_path(type, packet->po_path_id),
+                        "|pkt_type:%d|pkt_num:%ui|", type,
+                        packet->po_pkt.pkt_num);
 }
 
 void
 xqc_log_TRA_PACKET_RECEIVED_callback(xqc_log_t *log, const char *func,
                                      xqc_packet_in_t *packet_in)
 {
-    xqc_qlog_path(
+    xqc_qlog_path_event(
         log, TRA_PACKET_RECEIVED, func,
         xqc_qlog_packet_path(packet_in->pi_pkt.pkt_type, packet_in->pi_path_id),
         "|pkt_pns:%d|pkt_type:%s|pkt_num:%ui|len:%uz|"
@@ -354,9 +375,9 @@ xqc_log_TRA_PACKET_DROPPED_callback(xqc_log_t *log, const char *func,
                                     xqc_packet_number_t pi_pkt_num,
                                     uint64_t            path_id)
 {
-    xqc_qlog_path(log, TRA_PACKET_DROPPED, func, path_id,
-                  "|trigger:%s|ret:%d|pkt_type:%s|pkt_num:%ui|", trigger, ret,
-                  pi_pkt_type, pi_pkt_num);
+    xqc_qlog_path_event(log, TRA_PACKET_DROPPED, func, path_id,
+                        "|trigger:%s|ret:%d|pkt_type:%s|pkt_num:%ui|", trigger,
+                        ret, pi_pkt_type, pi_pkt_num);
 }
 
 void
@@ -367,7 +388,7 @@ xqc_log_TRA_PACKET_SENT_callback(xqc_log_t *log, const char *func,
                                  ssize_t sent, xqc_bool_t with_pn)
 {
     if (with_pn) {
-        xqc_qlog_path(
+        xqc_qlog_path_event(
             log, TRA_PACKET_SENT, func,
             xqc_qlog_packet_path(packet_out->po_pkt.pkt_type, path->path_id),
             "|<==|conn:%p|path_id:%ui|pkt_pns:%d|pkt_type:%s|"
@@ -390,7 +411,7 @@ xqc_log_TRA_PACKET_SENT_callback(xqc_log_t *log, const char *func,
 void
 xqc_log_TRA_PACKET_BUFFERED_callback(xqc_log_t *log, const char *func, xqc_packet_in_t *packet_in)
 {
-    xqc_qlog_path(
+    xqc_qlog_path_event(
         log, TRA_PACKET_BUFFERED, func,
         xqc_qlog_packet_path(packet_in->pi_pkt.pkt_type, packet_in->pi_path_id),
         "|pkt_num:%ui|pkt_pns:%d|pkt_type:%d|len:%uz|",
@@ -692,14 +713,14 @@ xqc_log_REC_PARAMETERS_SET_callback(xqc_log_t *log, const char *func,
                                     uint8_t         timer_granularity,
                                     xqc_cc_params_t cc_params)
 {
-    xqc_qlog_path(log, REC_PARAMETERS_SET, func, xqc_qlog_ctl_path(send_ctl),
-                  "|reordering_threshold:%ui|time_threshold:%d|"
-                  "timer_granularity:%d|initial_rtt:%ui|"
-                  "initial_congestion_window:%d|minimum_congestion_window:%d|",
-                  send_ctl->ctl_reordering_packet_threshold,
-                  send_ctl->ctl_reordering_time_threshold_shift,
-                  timer_granularity, send_ctl->ctl_srtt / 1000,
-                  cc_params.init_cwnd, cc_params.min_cwnd);
+    xqc_qlog_path_event(
+        log, REC_PARAMETERS_SET, func, xqc_qlog_ctl_path(send_ctl),
+        "|reordering_threshold:%ui|time_threshold:%d|"
+        "timer_granularity:%d|initial_rtt:%ui|"
+        "initial_congestion_window:%d|minimum_congestion_window:%d|",
+        send_ctl->ctl_reordering_packet_threshold,
+        send_ctl->ctl_reordering_time_threshold_shift, timer_granularity,
+        send_ctl->ctl_srtt / 1000, cc_params.init_cwnd, cc_params.min_cwnd);
 }
 
 void
@@ -718,30 +739,30 @@ xqc_log_REC_METRICS_UPDATED_callback(xqc_log_t *log, const char *func, xqc_send_
                 xqc_cong_ctl_get_pacing_rate(send_ctl->ctl_cong);
         mode = send_ctl->ctl_cong_callback->xqc_cong_ctl_info_cb->mode(send_ctl->ctl_cong);
         min_rtt = send_ctl->ctl_cong_callback-> xqc_cong_ctl_info_cb->min_rtt(send_ctl->ctl_cong);
-        xqc_qlog_path(log, REC_METRICS_UPDATED, func,
-                      xqc_qlog_ctl_path(send_ctl),
-                      "|cwnd:%ui|inflight:%ud|mode:%ud|applimit:%ui|"
-                      "pacing_rate:%ui|bw:%ui|srtt:%ui|"
-                      "latest_rtt:%ui|ctl_rttvar:%ui|pto_count:%ud|min_rtt:%ui|"
-                      "send:%ud|lost:%ud|tlp:%ud|recv:%ud|",
-                      cwnd, send_ctl->ctl_bytes_in_flight, mode,
-                      send_ctl->ctl_app_limited, pacing_rate, bw,
-                      send_ctl->ctl_srtt, send_ctl->ctl_latest_rtt,
-                      send_ctl->ctl_rttvar, send_ctl->ctl_pto_count, min_rtt,
-                      send_ctl->ctl_send_count, send_ctl->ctl_lost_count,
-                      send_ctl->ctl_tlp_count, send_ctl->ctl_recv_count);
+        xqc_qlog_path_event(
+            log, REC_METRICS_UPDATED, func, xqc_qlog_ctl_path(send_ctl),
+            "|cwnd:%ui|inflight:%ud|mode:%ud|applimit:%ui|"
+            "pacing_rate:%ui|bw:%ui|srtt:%ui|"
+            "latest_rtt:%ui|ctl_rttvar:%ui|pto_count:%ud|min_rtt:%ui|"
+            "send:%ud|lost:%ud|tlp:%ud|recv:%ud|",
+            cwnd, send_ctl->ctl_bytes_in_flight, mode,
+            send_ctl->ctl_app_limited, pacing_rate, bw, send_ctl->ctl_srtt,
+            send_ctl->ctl_latest_rtt, send_ctl->ctl_rttvar,
+            send_ctl->ctl_pto_count, min_rtt, send_ctl->ctl_send_count,
+            send_ctl->ctl_lost_count, send_ctl->ctl_tlp_count,
+            send_ctl->ctl_recv_count);
 
     } else {
-        xqc_qlog_path(log, REC_METRICS_UPDATED, func,
-                      xqc_qlog_ctl_path(send_ctl),
-                      "|cwnd:%ui|inflight:%ud|applimit:%ui|srtt:%ui|latest_rtt:"
-                      "%ui|pto_count:%ud|"
-                      "send:%ud|lost:%ud|tlp:%ud|recv:%ud|",
-                      cwnd, send_ctl->ctl_bytes_in_flight,
-                      send_ctl->ctl_app_limited, send_ctl->ctl_srtt,
-                      send_ctl->ctl_latest_rtt, send_ctl->ctl_pto_count,
-                      send_ctl->ctl_send_count, send_ctl->ctl_lost_count,
-                      send_ctl->ctl_tlp_count, send_ctl->ctl_recv_count);
+        xqc_qlog_path_event(
+            log, REC_METRICS_UPDATED, func, xqc_qlog_ctl_path(send_ctl),
+            "|cwnd:%ui|inflight:%ud|applimit:%ui|srtt:%ui|latest_rtt:"
+            "%ui|pto_count:%ud|"
+            "send:%ud|lost:%ud|tlp:%ud|recv:%ud|",
+            cwnd, send_ctl->ctl_bytes_in_flight, send_ctl->ctl_app_limited,
+            send_ctl->ctl_srtt, send_ctl->ctl_latest_rtt,
+            send_ctl->ctl_pto_count, send_ctl->ctl_send_count,
+            send_ctl->ctl_lost_count, send_ctl->ctl_tlp_count,
+            send_ctl->ctl_recv_count);
     }
 }
 
@@ -750,8 +771,8 @@ xqc_log_REC_CONGESTION_STATE_UPDATED_callback(xqc_log_t *log, const char *func,
                                               xqc_send_ctl_t *ctl,
                                               const char     *new_state)
 {
-    xqc_qlog_path(log, REC_CONGESTION_STATE_UPDATED, func,
-                  xqc_qlog_ctl_path(ctl), "|new_state:%s|", new_state);
+    xqc_qlog_path_event(log, REC_CONGESTION_STATE_UPDATED, func,
+                        xqc_qlog_ctl_path(ctl), "|new_state:%s|", new_state);
 }
 
 void
@@ -762,21 +783,22 @@ xqc_log_REC_LOSS_TIMER_UPDATED_callback(xqc_log_t *log, const char *func,
         return ;
     }
     if (event == XQC_LOG_TIMER_SET) {
-        xqc_qlog_path(log, REC_LOSS_TIMER_UPDATED, func, timer_manager->path_id,
-                      "|event_type:set|type:%s|expire:%ui|interv:%ui|",
-                      xqc_timer_type_2_str(type),
-                      timer_manager->timer[type].expire_time, inter_time);
+        xqc_qlog_path_event(log, REC_LOSS_TIMER_UPDATED, func,
+                            timer_manager->path_id,
+                            "|event_type:set|type:%s|expire:%ui|interv:%ui|",
+                            xqc_timer_type_2_str(type),
+                            timer_manager->timer[type].expire_time, inter_time);
 
     } else if (event == XQC_LOG_TIMER_EXPIRE) {
-        xqc_qlog_path(log, REC_LOSS_TIMER_UPDATED, func, timer_manager->path_id,
-                      "|event_type:expired|type:%s|expire_time:%ui|",
-                      xqc_timer_type_2_str(type),
-                      timer_manager->timer[type].expire_time);
+        xqc_qlog_path_event(
+            log, REC_LOSS_TIMER_UPDATED, func, timer_manager->path_id,
+            "|event_type:expired|type:%s|expire_time:%ui|",
+            xqc_timer_type_2_str(type), timer_manager->timer[type].expire_time);
 
     } else if (event == XQC_LOG_TIMER_CANCEL) {
-        xqc_qlog_path(log, REC_LOSS_TIMER_UPDATED, func, timer_manager->path_id,
-                      "|event_type:cancel|type:%s|",
-                      xqc_timer_type_2_str(type));
+        xqc_qlog_path_event(
+            log, REC_LOSS_TIMER_UPDATED, func, timer_manager->path_id,
+            "|event_type:cancel|type:%s|", xqc_timer_type_2_str(type));
     }
 }
 
@@ -784,7 +806,7 @@ void
 xqc_log_REC_PACKET_LOST_callback(xqc_log_t *log, const char *func, xqc_packet_out_t *packet_out, 
                                 xqc_packet_number_t lost_pn, xqc_usec_t lost_send_time, xqc_usec_t loss_delay)
 {
-    xqc_qlog_path(
+    xqc_qlog_path_event(
         log, REC_PACKET_LOST, func,
         xqc_qlog_packet_path(packet_out->po_pkt.pkt_type,
                              packet_out->po_path_id),

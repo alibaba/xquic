@@ -984,7 +984,9 @@ xqc_send_ctl_on_ack_received(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc
             }
 
             /* QUIC qlog events-14 Section 5.9 counts only new ACKs. */
-            if (!packet_out->po_acked) {
+            if (conn->enable_multipath && conn->log->mp_ready
+                && !packet_out->po_acked)
+            {
                 xqc_log_event(conn->log, TRA_PACKET_ACKED, packet_out);
             }
             xqc_send_ctl_on_packet_acked(send_ctl, packet_out, ack_recv_time, 1);

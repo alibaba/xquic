@@ -1428,7 +1428,8 @@ xqc_crypto_stream_send(xqc_stream_t *stream,
                  * or EncryptedExtensions. Wait for the socket write of
                  * the final fragment before logging the advertisement.
                  */
-                if (offset == buf->data_len && send_data_num == buf->data_len
+                if (c->log->encoded_max_path_id != XQC_UNKNOWN_PATH_ID
+                    && offset == buf->data_len && send_data_num == buf->data_len
                     && ((c->conn_type == XQC_CONN_TYPE_CLIENT
                          && pkt_type == XQC_PTYPE_INIT)
                         || (c->conn_type == XQC_CONN_TYPE_SERVER

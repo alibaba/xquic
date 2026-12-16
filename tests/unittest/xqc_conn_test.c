@@ -1364,10 +1364,26 @@ void xqc_on_packets_send_burst(xqc_connection_t *conn, xqc_path_ctx_t *path,
                                xqc_send_type_t send_type);
 
 #ifdef XQC_ENABLE_EVENT_LOG
+static void
+xqc_test_burst_qlog_write(qlog_event_importance_t importance, const void *buf,
+                          size_t size, void *user_data)
+{
+    unsigned int *sent = user_data;
+    const char    prefix[] = "[packet_sent]";
+    if (size >= sizeof(prefix) - 1
+        && memcmp(buf, prefix, sizeof(prefix) - 1) == 0)
+    {
+        ++*sent;
+    }
+}
+
 /* Only the last CRYPTO fragment in the accepted part of a batch counts. */
 void
 xqc_test_burst_qlog_parameters(void)
 {
+    unsigned int        sent = 0;
+    xqc_log_callbacks_t callbacks
+        = {.xqc_qlog_event_write = xqc_test_burst_qlog_write};
     xqc_connection_t      *conn = test_engine_connect();
     xqc_transport_params_t remembered = {0};
     uint8_t                data[XQC_MAX_TRANSPORT_PARAM_BUF_LEN];
@@ -1378,7 +1394,12 @@ xqc_test_burst_qlog_parameters(void)
         = &path->path_schedule_buf[XQC_SEND_TYPE_NORMAL_HIGH_PRI];
     CU_ASSERT_FATAL(xqc_list_empty(buf));
 
-    conn->log->tp_sent = 0;
+    CU_ASSERT(conn->log->encoded_max_path_id == XQC_UNKNOWN_PATH_ID);
+    CU_ASSERT(!conn->log->tp_sent);
+    conn->log->log_callbacks = &callbacks;
+    conn->log->user_data = &sent;
+    conn->log->log_level_name = 1;
+    conn->log->log_timestamp = 0;
     remembered.enable_multipath = 1;
     remembered.multipath_version = XQC_MULTIPATH_10;
     remembered.init_max_path_id = 8;
@@ -1419,6 +1440,7 @@ xqc_test_burst_qlog_parameters(void)
                               XQC_SEND_TYPE_NORMAL_HIGH_PRI);
     CU_ASSERT(conn->log->tp_sent && xqc_list_empty(buf));
     CU_ASSERT(conn->log->encoded_max_path_id == 3 && !conn->log->mp_ready);
+    CU_ASSERT(sent == 0);
     xqc_engine_destroy(conn->engine);
 }
 #endif

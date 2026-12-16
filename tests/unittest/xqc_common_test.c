@@ -337,6 +337,19 @@ xqc_test_multipath_qlog(void)
     CU_ASSERT(qlog_importance_2_log_level(CON_PATH_CREATED) == XQC_LOG_INFO);
     CU_ASSERT(qlog_importance_2_log_level(TRA_PACKET_ACKED) == XQC_LOG_DEBUG);
 
+    /* Ordinary connections keep the original event set and format. */
+    log.encoded_max_path_id = XQC_UNKNOWN_PATH_ID;
+    xqc_log_TRA_PARAMETERS_ADVERTISED_callback(&log, "tp", &conn,
+                                               XQC_LOG_LOCAL_EVENT);
+    xqc_log_TRA_PARAMETERS_ADVERTISED_callback(&log, "tp", &conn,
+                                               XQC_LOG_REMOTE_EVENT);
+    xqc_log_TRA_PACKET_ACKED_callback(&log, "ack", &packet);
+    CU_ASSERT(!log.tp_sent && !log.tp_received && capture.size == 0);
+    ctl.ctl_path = &path;
+    xqc_log_REC_CONGESTION_STATE_UPDATED_callback(&log, "cc", &ctl, "restart");
+    CU_ASSERT_STRING_EQUAL(line, "|cc|new_state:restart|");
+    ctl.ctl_path = NULL;
+
     conn.enable_multipath = XQC_CONN_MP_ENABLED;
     log.encoded_max_path_id = 3;
     conn.remote_settings.enable_multipath = 1;
@@ -350,6 +363,7 @@ xqc_test_multipath_qlog(void)
     xqc_log_TRA_PARAMETERS_ADVERTISED_callback(&log, "tp", &conn,
                                                XQC_LOG_LOCAL_EVENT);
     xqc_log_CON_PATH_CREATED_callback(&log, "create", &path);
+    xqc_log_TRA_PACKET_ACKED_callback(&log, "ack", &packet);
     CU_ASSERT(capture.size == 0 && !path.qlog_created);
     xqc_log_TRA_PARAMETERS_ADVERTISED_callback(&log, "tp", &conn,
                                                XQC_LOG_REMOTE_EVENT);

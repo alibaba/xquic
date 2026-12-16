@@ -1160,7 +1160,7 @@ xqc_conn_encode_local_tp(xqc_connection_t *conn, uint8_t *dst, size_t dst_cap, s
 
 #ifdef XQC_ENABLE_EVENT_LOG
     /* TLS may replace the server's initial parameters before sending. */
-    if (!conn->log->tp_sent) {
+    if (conn->log->log_event && !conn->log->tp_sent) {
         conn->log->encoded_max_path_id
             = params.enable_multipath
                       && params.multipath_version == XQC_MULTIPATH_10
@@ -2223,10 +2223,12 @@ static inline void
 xqc_conn_log_sent_packet(xqc_connection_t *c, xqc_packet_out_t *po, 
     xqc_usec_t timestamp)
 {
+#ifdef XQC_ENABLE_EVENT_LOG
     if (po->po_flag & XQC_POF_QLOG_PARAMS_ON_SEND) {
         xqc_log_event(c->log, TRA_PARAMETERS_ADVERTISED, c,
                       XQC_LOG_LOCAL_EVENT);
     }
+#endif
     int index = c->snd_pkt_stats.curr_index;
     c->snd_pkt_stats.pkt_frames[index] = po->po_frame_types;
     c->snd_pkt_stats.pkt_size[index] = po->po_used_size;
@@ -2257,9 +2259,11 @@ xqc_on_packets_send_burst(xqc_connection_t *conn, xqc_path_ctx_t *path, ssize_t 
 
         packet_out = xqc_list_entry(pos, xqc_packet_out_t, po_list);
 
-        xqc_log_event(conn->log, TRA_PACKET_SENT, conn, packet_out, path, now,
-                      (ssize_t)packet_out->po_enc_size,
-                      xqc_has_packet_number(&packet_out->po_pkt));
+        if (conn->enable_multipath && conn->log->mp_ready) {
+            xqc_log_event(conn->log, TRA_PACKET_SENT, conn, packet_out, path,
+                          now, (ssize_t)packet_out->po_enc_size,
+                          xqc_has_packet_number(&packet_out->po_pkt));
+        }
         xqc_conn_log_sent_packet(conn, packet_out, now);
 
         if (xqc_has_packet_number(&packet_out->po_pkt)) {
@@ -2753,9 +2757,8 @@ xqc_process_packet_without_pn(xqc_connection_t *conn, xqc_path_ctx_t *path, xqc_
     ssize_t sent = xqc_send(conn, path, packet_out->po_buf, packet_out->po_used_size);
     xqc_log(conn->log, XQC_LOG_INFO, "|<==|conn:%p|size:%ud|sent:%z|pkt_type:%s|",
             conn, packet_out->po_used_size, sent, xqc_pkt_type_2_str(packet_out->po_pkt.pkt_type));
+    xqc_log_event(conn->log, TRA_PACKET_SENT, conn, packet_out, path, 0, sent, 0);
     if (sent > 0) {
-        xqc_log_event(conn->log, TRA_PACKET_SENT, conn, packet_out, path, 0,
-                      sent, 0);
         xqc_conn_log_sent_packet(conn, packet_out, xqc_monotonic_timestamp());
     }
     return sent;
@@ -4821,7 +4824,9 @@ xqc_conn_handshake_complete(xqc_connection_t *conn)
 
     xqc_conn_try_to_enable_pmtud(conn);
 
-    xqc_log_event(conn->log, CON_PATH_CREATED, conn->conn_initial_path);
+    if (conn->enable_multipath) {
+        xqc_log_event(conn->log, CON_PATH_CREATED, conn->conn_initial_path);
+    }
     return XQC_OK;
 }
 
@@ -6884,8 +6889,11 @@ xqc_conn_tls_transport_params_cb(const uint8_t *tp, size_t len, void *user_data)
         }
     }
 
-    xqc_log_event(conn->log, TRA_PARAMETERS_ADVERTISED, conn,
-                  XQC_LOG_REMOTE_EVENT);
+    /* The peer can advertise multipath even when we did not offer it. */
+    if (params.enable_multipath) {
+        xqc_log_event(conn->log, TRA_PARAMETERS_ADVERTISED, conn,
+                      XQC_LOG_REMOTE_EVENT);
+    }
 
     /* notify application layer to save transport parameter */
     if (conn->transport_cbs.save_tp_cb) {

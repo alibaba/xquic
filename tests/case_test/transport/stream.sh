@@ -126,6 +126,9 @@ fi
 
 case_transport_stream_create_stream_fail()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 
 clear_log
@@ -166,6 +169,9 @@ fi
 
 case_transport_stream_send_data_after_fin()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send data after fin ...\c"
@@ -183,6 +189,9 @@ fi
 
 case_transport_stream_send_header_after_fin()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send header after fin ...\c"
@@ -200,6 +209,9 @@ fi
 
 case_transport_stream_send_fin_after_fin()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send fin after fin ...\c"
@@ -240,6 +252,9 @@ fi
 
 case_transport_stream_reset_stream_when_receiving()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 grep_err_log|grep -a -v stream
 
 
@@ -265,6 +280,9 @@ fi
 
 case_transport_stream_send_header_after_reset_stream()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "Send header after reset stream...\c"
@@ -336,6 +354,9 @@ fi
 
 case_transport_stream_send_1M_data()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send 1M data ...\c"
@@ -353,6 +374,9 @@ fi
 
 case_transport_stream_send_10M_data()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send 10M data ...\c"
@@ -370,6 +394,9 @@ fi
 
 case_transport_stream_send_10M_data_mempool_protected()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send 10M data (mempool protected) ...\c"
@@ -387,6 +414,9 @@ fi
 
 case_transport_stream_send_4K_every_time()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send 4K every time ...\c"
@@ -428,6 +458,9 @@ fi
 
 case_transport_stream_connection_level_flow_control()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "connection level flow control ...\c"
@@ -444,6 +477,9 @@ fi
 
 case_transport_stream_stream_concurrency_flow_control()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 grep_err_log
 
 clear_log
@@ -487,6 +523,9 @@ fi
 
 case_transport_stream_send_queue_full_batch()
 {
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -e -U 1 -s 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send_queue_full_batch...\c"
@@ -508,7 +547,7 @@ fi
 case_transport_stream_conn_rate_throttling()
 {
 case_test_stop_server
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -M > /dev/null
+case_test_start_server ${SERVER_BIN} -l d -e -M > /dev/null
 sleep 1
 
 rm -rf tp_localhost test_session xqc_token
@@ -531,6 +570,9 @@ fi
 
 case_transport_stream_stream_rate_throttling()
 {
+case_test_start_server ${SERVER_BIN} -l d -e -M > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "stream_rate_throttling ...\c"

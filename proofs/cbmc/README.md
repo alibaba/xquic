@@ -33,6 +33,12 @@ CHECKS=core MAXLEN=32 proofs/cbmc/run.sh frame_parser harness_crypto
 conversion and pointer-overflow checks, which also report intended unsigned
 wraparound; `CHECKS=full` keeps them.
 
+`ci.sh` fails when a proof marked `pass` does not pass. A proof marked
+`xfail` must be refuted: CBMC reports a failed property, with exit status 10;
+once it passes, the job warns so that its mark can be flipped. A build or tool
+error fails the job whatever the mark, and so does any other mark.
+`ci_selftest.sh` checks these verdicts with a stub in place of CBMC.
+
 Each `harness/<harness>.srcs` lists the sources of one goto binary: a harness
 file, which two lists can share, and the xquic sources and stubs it links.
 

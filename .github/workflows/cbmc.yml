@@ -66,6 +66,9 @@ jobs:
       with:
         persist-credentials: false
 
+    - name: Check the proof runner
+      run: proofs/cbmc/ci_selftest.sh
+
     - name: Install CBMC
       timeout-minutes: 5
       run: |

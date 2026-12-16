@@ -124,27 +124,27 @@ case_test_is_discovery()
     [[ "${CASE_TEST_DISCOVER:-0}" = "1" ]]
 }
 
-case_test_kill_tree()
+# Ends the process group of a case worker: TERM, then KILL to the processes
+# left after a grace period of 2 seconds, whether the worker still runs or
+# not. A child that ignores TERM outlives the worker; it is no child of the
+# worker any more once the worker exits, but it stays in the worker's group.
+# Returns once the group is empty, or 5 seconds after the KILL.
+case_test_end_process_group()
 {
-    local signal="$1"
-    local root_pid="$2"
-    local child_pids=""
-    local child_pid
+    local pgid="$1"
+    local tick
 
-    # Signal a process before its children, listed beforehand: signalled
-    # after them, a shell could run its next command once they end, and
-    # once it exits, its children are no longer its own.
-    if command -v pgrep > /dev/null 2>&1; then
-        child_pids="$(pgrep -P "${root_pid}" 2> /dev/null || true)"
-    fi
+    kill -TERM -- "-${pgid}" 2> /dev/null || return 0
+    for ((tick = 0; tick < 20; tick++)); do
+        kill -0 -- "-${pgid}" 2> /dev/null || return 0
+        sleep 0.1
+    done
 
-    kill "-${signal}" "${root_pid}" 2> /dev/null || true
-
-    while read -r child_pid; do
-        if [[ -n "${child_pid}" ]]; then
-            case_test_kill_tree "${signal}" "${child_pid}"
-        fi
-    done <<< "${child_pids}"
+    kill -KILL -- "-${pgid}" 2> /dev/null || return 0
+    for ((tick = 0; tick < 50; tick++)); do
+        kill -0 -- "-${pgid}" 2> /dev/null || return 0
+        sleep 0.1
+    done
 }
 
 case_test_case_watchdog_start()
@@ -193,11 +193,7 @@ case_test_case_watchdog_start()
             if [[ -n "${CASE_TEST_EVENT_FILE:-}" ]]; then
                 printf '%s\t%s\n' "${name}" "fail" >> "${CASE_TEST_EVENT_FILE}"
             fi
-            case_test_kill_tree TERM "${worker_pid}"
-            sleep 2
-            if kill -0 "${worker_pid}" 2> /dev/null; then
-                case_test_kill_tree KILL "${worker_pid}"
-            fi
+            case_test_end_process_group "${worker_pid}"
         fi
     ) &
     CASE_TEST_CASE_WATCHDOG_PID="$!"
@@ -225,11 +221,12 @@ case_test_case_begin()
     fi
 }
 
-# Runs the function of a case in a worker subshell, whose process tree the
-# watchdog of the case ends when the case times out: this shell lives on to
-# record the result and run the next case. The server that the case leaves
-# running, the only state that later cases share with it, comes back
-# through the work directory.
+# Runs the function of a case in a worker subshell that leads a process group
+# of its own, the group of every process that the case starts: the watchdog
+# of the case ends that group when the case times out, and this shell, which
+# stays outside it, lives on to record the result and run the next case. The
+# server that the case leaves running, the only state that later cases share
+# with it, comes back through the work directory.
 case_test_case_worker()
 {
     local name="$1"
@@ -238,21 +235,39 @@ case_test_case_worker()
     local run_func="$4"
     local output_file="${5:-}"
     local server_file="${CASE_TEST_WORK_DIR:-.}/case-server.pid"
+    local job_control=0
     local worker_pid
     local status=0
 
     : > "${server_file}"
+    # With job control on, bash starts an asynchronous command in a process
+    # group of its own. The worker turns it off, so that what it starts stays
+    # in its group, and reads no terminal, from which a process group other
+    # than the terminal's would be stopped.
+    case "$-" in
+        *m*) job_control=1 ;;
+    esac
+    set -m
     (
+        set +m
         trap 'printf "%s\n" "${CASE_TEST_SERVER_PID:-}" > "${server_file}"' EXIT
         if [[ -n "${output_file}" ]]; then
             exec > "${output_file}" 2>&1
         fi
         # errexit does not apply to the case function, as before
         "${run_func}" || exit "$?"
-    ) &
+    ) < /dev/null &
     worker_pid="$!"
+    if [[ "${job_control}" -eq 0 ]]; then
+        set +m
+    fi
+    # The TERM of the shard timeout, or an INT, no longer reaches the group of
+    # the worker: end it before this shell exits.
+    trap 'case_test_end_process_group "${worker_pid}"; exit 143' TERM
+    trap 'case_test_end_process_group "${worker_pid}"; exit 130' INT
     case_test_case_watchdog_start "${name}" "${id}" "${timeout_s}" "${worker_pid}"
     wait "${worker_pid}" || status="$?"
+    trap - TERM INT
     case_test_case_watchdog_stop
     if [[ -s "${server_file}" ]]; then
         read -r CASE_TEST_SERVER_PID < "${server_file}" || true

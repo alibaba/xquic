@@ -5,7 +5,7 @@ require "fileutils"
 require "open3"
 require "yaml"
 
-root = ARGV.shift || abort("usage: architecture_check.rb <repo-root> [--ownership|--runner-syntax|--parallel-selftest|--run-dir-selftest|--case-filter-run-dir-selftest|--case-filter-missing-selftest|--case-filter-id-selftest|--event-dedupe-selftest|--coverage-mismatch-selftest|--build-gate-selftest|--parallel-budget-selftest|--parallel-failure-selftest|--case-timeout-selftest|--case-server-selftest|--background-fd-selftest|--watchdog-selftest|--wait-for-log-selftest|--binary-log-selftest|--all]")
+root = ARGV.shift || abort("usage: architecture_check.rb <repo-root> [--ownership|--runner-syntax|--parallel-selftest|--run-dir-selftest|--case-filter-run-dir-selftest|--case-filter-missing-selftest|--case-filter-id-selftest|--event-dedupe-selftest|--coverage-mismatch-selftest|--build-gate-selftest|--parallel-budget-selftest|--parallel-failure-selftest|--case-timeout-selftest|--case-server-selftest|--runner-term-selftest|--background-fd-selftest|--watchdog-selftest|--wait-for-log-selftest|--binary-log-selftest|--all]")
 modes = ARGV.empty? ? ["--all"] : ARGV
 
 def run!(env, *cmd)
@@ -806,10 +806,11 @@ def case_timeout_selftest(root)
   manifest_path = File.join(work_dir, "manifest.yml")
   runner_path = File.join(work_dir, "selftest_timeout.sh")
   marker_path = File.join(work_dir, "slow.marker")
-  job_path = File.join(work_dir, "slow.job")
+  jobs_path = File.join(work_dir, "slow.jobs")
   # selftest.slow outlives its 1s timeout; its worker records whether TERM
-  # ended it or its 5s job completed. selftest.next, in the same group,
-  # must run after it.
+  # ended it or its 8s jobs completed, one of which ignores TERM.
+  # selftest.next, in the same group, runs after it and passes only if
+  # neither job is left when it starts.
   File.write(runner_path, <<~SH)
     #!/bin/bash
     set -u
@@ -817,16 +818,31 @@ def case_timeout_selftest(root)
     case_test_group "selftest.timeout"
     selftest_slow()
     {
+        local job stubborn
+
         trap 'echo terminated >> #{marker_path.inspect}; exit 143' TERM
-        sleep 5 &
-        echo "$!" > #{job_path.inspect}
-        wait "$!"
+        sleep 8 &
+        job="$!"
+        (trap '' TERM; exec sleep 8) &
+        stubborn="$!"
+        echo "${job} ${stubborn}" > #{jobs_path.inspect}
+        wait "${job}"
+        wait "${stubborn}"
         echo completed >> #{marker_path.inspect}
         echo "selftest.slow ...>>>>>>>> pass:1"
         case_print_result "selftest.slow" "pass"
     }
     selftest_next()
     {
+        local job stubborn
+
+        read -r job stubborn < #{jobs_path.inspect}
+        if kill -0 "${job}" 2> /dev/null || kill -0 "${stubborn}" 2> /dev/null; then
+            echo "jobs of selftest.slow still run: ${job} ${stubborn}"
+            echo "selftest.next ...>>>>>>>> pass:0"
+            case_print_result "selftest.next" "fail"
+            return 1
+        fi
         echo "selftest.next ...>>>>>>>> pass:1"
         case_print_result "selftest.next" "pass"
     }
@@ -868,22 +884,22 @@ def case_timeout_selftest(root)
   )
   elapsed = Time.now - started_at
 
-  check_case_timeout_worker(marker_path, job_path, output)
+  check_case_timeout_worker(marker_path, jobs_path, output)
   check_case_timeout_group(output, status, elapsed)
   puts "case_timeout_selftest=pass"
   puts "elapsed_seconds=#{format("%.3f", elapsed)}"
 end
 
-# TERM ended the worker of selftest.slow before its job completed, and the
-# job went with it.
-def check_case_timeout_worker(marker_path, job_path, output)
+# TERM ended the worker of selftest.slow before its jobs completed, and both
+# jobs went with it, the one that ignores TERM included.
+def check_case_timeout_worker(marker_path, jobs_path, output)
   marker = File.exist?(marker_path) ? File.read(marker_path) : ""
   unless marker == "terminated\n"
     raise "TERM did not end the timed-out worker early: #{marker.inspect}\n#{output}"
   end
-  return unless process_alive?(Integer(File.read(job_path)))
+  return unless File.read(jobs_path).split.any? { |pid| process_alive?(Integer(pid)) }
 
-  raise "the job of the timed-out case outlived it\n#{output}"
+  raise "a job of the timed-out case outlived it\n#{output}"
 end
 
 # The group runner recorded the timeout, ran selftest.next, and exited by
@@ -987,6 +1003,61 @@ def case_server_selftest(root)
   raise "servers #{alive.inspect} outlived the runner\n#{output}" unless alive.empty?
 
   puts "case_server_selftest=pass"
+end
+
+def runner_term_selftest(root)
+  work_dir = File.join(root, "build/case_test_arch_check_runner_term")
+  FileUtils.rm_rf(work_dir)
+  FileUtils.mkdir_p(work_dir)
+
+  script_path = File.join(work_dir, "runner_term.sh")
+  jobs_path = File.join(work_dir, "jobs")
+  # The case starts two jobs of 30 s, one of which ignores TERM, and waits
+  # for them. Its process group then gets TERM, as timeout(1) sends it at
+  # the shard timeout, which no longer reaches the group of the worker.
+  File.write(script_path, <<~SH)
+    #!/bin/bash
+    set -u
+    source #{File.join(root, "tests/case_test/lib/common.sh").inspect}
+    CASE_TEST_WORK_DIR=#{work_dir.inspect}
+    case_test_group "selftest.runner_term"
+    selftest_hang()
+    {
+        local job stubborn
+
+        sleep 30 &
+        job="$!"
+        (trap '' TERM; exec sleep 30) &
+        stubborn="$!"
+        echo "${job} ${stubborn}" > #{"#{jobs_path}.tmp".inspect}
+        mv #{"#{jobs_path}.tmp".inspect} #{jobs_path.inspect}
+        wait "${job}"
+        wait "${stubborn}"
+    }
+    case_test_case "selftest.hang" --id native --run selftest_hang
+    case_test_run
+  SH
+
+  pid = Process.spawn({ "CASE_TEST_CASE_TIMEOUT" => "0" }, "bash", script_path,
+                      pgroup: true, out: File.join(work_dir, "runner.log"), err: [:child, :out])
+  deadline = Time.now + 10
+  sleep 0.05 until File.exist?(jobs_path) || Time.now > deadline
+  Process.kill("TERM", -pid)
+  _, status = Process.wait2(pid)
+  check_runner_term(work_dir, jobs_path, status)
+  puts "runner_term_selftest=pass"
+end
+
+# The group runner ended the group of the worker, the job that ignores TERM
+# included, and exited with the status of a TERM.
+def check_runner_term(work_dir, jobs_path, status)
+  log = File.read(File.join(work_dir, "runner.log"))
+  raise "the case did not start its jobs\n#{log}" unless File.exist?(jobs_path)
+
+  alive = File.read(jobs_path).split.map { |pid| Integer(pid) }.select { |pid| process_alive?(pid) }
+  alive.each { |pid| Process.kill("KILL", pid) }
+  raise "jobs #{alive.inspect} outlived a TERM of the group runner\n#{log}" unless alive.empty?
+  raise "the group runner exited with #{status.inspect}, not 143\n#{log}" unless status.exitstatus == 143
 end
 
 def background_fd_selftest(root)
@@ -1402,6 +1473,10 @@ end
 
 if modes.include?("--all") || modes.include?("--case-server-selftest")
   case_server_selftest(root)
+end
+
+if modes.include?("--all") || modes.include?("--runner-term-selftest")
+  runner_term_selftest(root)
 end
 
 if modes.include?("--all") || modes.include?("--background-fd-selftest")

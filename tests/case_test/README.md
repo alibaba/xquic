@@ -94,11 +94,14 @@ Shard observability is controlled by environment variables:
 - `CASE_TEST_HEARTBEAT_INTERVAL`: seconds between running-shard progress lines;
   default `60`, `0` disables heartbeat output.
 - `CASE_TEST_SHARD_TIMEOUT`: per-shard timeout in seconds when the platform
-  provides `timeout`; default `600`, `0` disables the timeout.
+  provides `timeout`; default `600`, `0` disables the timeout. When it fires,
+  the group runner ends the process group of the running case, as the case
+  timeout does, before it exits.
 - `CASE_TEST_CASE_TIMEOUT`: per-case timeout in seconds; default `0`
   disables it. When it fires, the shard log records the active case as
-  `case-timeout`, terminates the process tree of that case's worker, and
-  reports the case as failed. The group runner then starts the next case
+  `case-timeout`, the process group of that case's worker gets TERM, and
+  KILL 2 seconds later if a process of it is left, and the case is reported
+  as failed. The group runner starts the next case once that group is empty,
   without waiting for the enclosing shard timeout.
 
 Some cases require sudo for client-side network setup. Run `sudo -v` in the
@@ -287,11 +290,14 @@ case_test_case "negotiate_encoder_fec_scheme" \
     --run fec_negotiate_encoder_fec_scheme
 ```
 
-Each case function runs in a worker subshell of its own. Shell variables,
-traps, and options that a case sets do not reach later cases, and `exit` in a
-case ends only that case. The server that a case starts with
-`case_test_start_server`, or records in `CASE_TEST_SERVER_PID`, stays shared:
-later cases of the group can use it, and `case_test_stop_server` stops it.
+Each case function runs in a worker subshell of its own, which leads a
+process group that holds the processes the case starts, unless one of them
+moves to another group. Shell variables, traps, and options that a case sets
+do not reach later cases, and `exit` in a case ends only that case. The server
+that a case starts with `case_test_start_server`, or records in
+`CASE_TEST_SERVER_PID`, stays shared: later cases of the group can use it,
+and `case_test_stop_server` stops it. A case that times out ends its own
+process group only.
 
 When a server callback can run after the client process exits, use
 `case_test_wait_for_log <file> <pattern> [attempts] [interval]` for a bounded

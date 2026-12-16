@@ -2639,3 +2639,171 @@ xqc_test_send_ctl_mss_follows_smallest_path(void)
 
     xqc_engine_destroy(conn->engine);
 }
+
+/* the test data that a 0-RTT packet carries of each of two streams */
+#define XQC_TEST_SPLIT_0RTT_FIRST 600
+#define XQC_TEST_SPLIT_0RTT_SECOND 650
+
+/*
+ * A 0-RTT packet queued with the test data of first, a MAX_DATA frame, and
+ * the test data of second with its FIN (RFC 9000 Section 12.4 allows all
+ * three in 0-RTT). The MAX_DATA frame is copied to max_data.
+ */
+static xqc_packet_out_t *
+xqc_test_split_0rtt_packet(xqc_connection_t *conn, xqc_stream_t *first,
+                           xqc_stream_t *second, unsigned char *max_data,
+                           size_t *max_data_len)
+{
+    unsigned char     data[XQC_TEST_SPLIT_0RTT_SECOND];
+    xqc_packet_out_t *po;
+    size_t            written;
+    ssize_t           len;
+
+    for (size_t i = 0; i < sizeof(data); i++) {
+        data[i] = xqc_test_split_byte(i);
+    }
+
+    po = xqc_write_new_packet(conn, XQC_PTYPE_0RTT);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(po);
+    len = xqc_gen_stream_frame(po, first->stream_id, 0, 0, data,
+                               XQC_TEST_SPLIT_0RTT_FIRST, &written);
+    CU_ASSERT_FATAL(len > 0 && written == XQC_TEST_SPLIT_0RTT_FIRST);
+    po->po_used_size += len;
+
+    len = xqc_gen_max_data_frame(po, 1 << 20);
+    CU_ASSERT_FATAL(len > 0 && (size_t)len <= 16);
+    memcpy(max_data, po->po_buf + po->po_used_size, len);
+    *max_data_len = len;
+    po->po_used_size += len;
+
+    len = xqc_gen_stream_frame(po, second->stream_id, 0, 1, data,
+                               XQC_TEST_SPLIT_0RTT_SECOND, &written);
+    CU_ASSERT_FATAL(len > 0 && written == XQC_TEST_SPLIT_0RTT_SECOND);
+    po->po_used_size += len;
+    return po;
+}
+
+/*
+ * po, a 0-RTT packet that went out in 1-RTT, is lost once the path MTU went
+ * down: the new packets carry the test data of first and second at their
+ * offsets, the FIN of second, and the MAX_DATA frame alone, as po did.
+ */
+static void
+xqc_test_split_check_0rtt_packet(xqc_connection_t *conn, xqc_packet_out_t *po,
+                                 xqc_stream_t *first, xqc_stream_t *second,
+                                 const unsigned char *max_data,
+                                 size_t               max_data_len)
+{
+    xqc_list_head_t *pos;
+    size_t           hdr_len = po->po_payload - po->po_buf;
+    int              others = 0;
+
+    xqc_test_split_send(conn, po, 1);
+    xqc_test_split_shrink(conn);
+    CU_ASSERT_FATAL(xqc_packet_out_exceeds_mss(conn, po));
+    xqc_test_split_detect_lost(conn, 10);
+    CU_ASSERT(po->po_flag & XQC_POF_SPLIT);
+
+    CU_ASSERT_EQUAL(
+        first->stream_unacked_pkt,
+        xqc_test_split_check_pieces(conn, first, XQC_TEST_SPLIT_0RTT_FIRST, 0));
+    CU_ASSERT_EQUAL(second->stream_unacked_pkt,
+                    xqc_test_split_check_pieces(conn, second,
+                                                XQC_TEST_SPLIT_0RTT_SECOND, 1));
+    xqc_list_for_each(pos, &conn->conn_send_queue->sndq_lost_packets)
+    {
+        xqc_packet_out_t *rest = xqc_list_entry(pos, xqc_packet_out_t, po_list);
+        if (rest->po_frame_types & XQC_FRAME_BIT_STREAM) {
+            continue;
+        }
+
+        CU_ASSERT_EQUAL(rest->po_frame_types, XQC_FRAME_BIT_MAX_DATA);
+        CU_ASSERT_EQUAL(rest->po_used_size, hdr_len + max_data_len);
+        CU_ASSERT_EQUAL(memcmp(rest->po_buf + hdr_len, max_data, max_data_len),
+                        0);
+        others++;
+    }
+    CU_ASSERT_EQUAL(others, 1);
+    CU_ASSERT_EQUAL(conn->conn_err, 0);
+}
+
+/*
+ * RFC 9000 Section 17.2.3: 0-RTT data still to send once the 1-RTT keys are
+ * there goes out in 1-RTT packets. xqc_convert_pkt_0rtt_2_1rtt() writes the
+ * shorter header and moves the frames up; the records of the STREAM frames
+ * move with them, which a split of the lost packet reads.
+ */
+void
+xqc_test_send_ctl_split_converted_0rtt_packet(void)
+{
+    xqc_connection_t *conn = xqc_test_split_conn();
+    CU_ASSERT_FATAL(conn != NULL);
+    xqc_stream_t *first = xqc_create_stream_with_conn(
+        conn, XQC_UNDEFINE_STREAM_ID, XQC_CLI_BID, NULL, NULL);
+    xqc_stream_t *second = xqc_create_stream_with_conn(
+        conn, XQC_UNDEFINE_STREAM_ID, XQC_CLI_BID, NULL, NULL);
+    CU_ASSERT_FATAL(first != NULL && second != NULL);
+    unsigned char max_data[16];
+    size_t        max_data_len;
+
+    xqc_packet_out_t *po = xqc_test_split_0rtt_packet(conn, first, second,
+                                                      max_data, &max_data_len);
+    unsigned int      long_hdr_len = po->po_payload - po->po_buf;
+    xqc_convert_pkt_0rtt_2_1rtt(conn, po);
+    CU_ASSERT_EQUAL(po->po_pkt.pkt_type, XQC_PTYPE_SHORT_HEADER);
+    CU_ASSERT((unsigned int)(po->po_payload - po->po_buf) < long_hdr_len);
+
+    xqc_test_split_check_0rtt_packet(conn, po, first, second, max_data,
+                                     max_data_len);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+/*
+ * RFC 9000 Section 17.2.5.2: after a Retry, the client sends its 0-RTT
+ * packets again with the Retry's Source Connection ID, a longer one here.
+ * xqc_conn_reassemble_packet() copies the frames behind the new header; the
+ * records of the STREAM frames follow them, through the conversion to 1-RTT
+ * and the split of the lost packet.
+ */
+void
+xqc_test_send_ctl_split_0rtt_packet_after_retry(void)
+{
+    xqc_connection_t *conn = xqc_test_split_conn();
+    CU_ASSERT_FATAL(conn != NULL);
+    xqc_send_queue_t *sq = conn->conn_send_queue;
+    xqc_stream_t     *first = xqc_create_stream_with_conn(
+        conn, XQC_UNDEFINE_STREAM_ID, XQC_CLI_BID, NULL, NULL);
+    xqc_stream_t *second = xqc_create_stream_with_conn(
+        conn, XQC_UNDEFINE_STREAM_ID, XQC_CLI_BID, NULL, NULL);
+    CU_ASSERT_FATAL(first != NULL && second != NULL);
+    unsigned char     max_data[16];
+    size_t            max_data_len;
+    xqc_cid_t         retry_scid;
+    xqc_list_head_t  *pos;
+    xqc_packet_out_t *po = NULL;
+
+    xqc_test_split_0rtt_packet(conn, first, second, max_data, &max_data_len);
+    memset(&retry_scid, 0, sizeof(retry_scid));
+    memset(retry_scid.cid_buf, 0x5c, XQC_MAX_CID_LEN);
+    retry_scid.cid_len = XQC_MAX_CID_LEN;
+    CU_ASSERT_FATAL(conn->dcid_set.current_dcid.cid_len < XQC_MAX_CID_LEN);
+    CU_ASSERT_FATAL(xqc_conn_on_recv_retry(conn, &retry_scid) == XQC_OK);
+
+    xqc_list_for_each(pos, &sq->sndq_send_packets)
+    {
+        xqc_packet_out_t *p = xqc_list_entry(pos, xqc_packet_out_t, po_list);
+        if (p->po_pkt.pkt_type == XQC_PTYPE_0RTT) {
+            CU_ASSERT_PTR_NULL(po);
+            po = p;
+        }
+    }
+    CU_ASSERT_PTR_NOT_NULL_FATAL(po);
+    CU_ASSERT(po->po_flag & XQC_POF_RESEND);
+
+    xqc_convert_pkt_0rtt_2_1rtt(conn, po);
+    xqc_test_split_check_0rtt_packet(conn, po, first, second, max_data,
+                                     max_data_len);
+
+    xqc_engine_destroy(conn->engine);
+}

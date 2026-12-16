@@ -155,5 +155,7 @@ void xqc_test_send_ctl_split_copy_not_acked(void);
 void xqc_test_send_ctl_pto_pings_when_none_fits(void);
 void xqc_test_send_ctl_pto_probes_packet_that_fits(void);
 void xqc_test_send_ctl_mss_follows_smallest_path(void);
+void xqc_test_send_ctl_split_converted_0rtt_packet(void);
+void xqc_test_send_ctl_split_0rtt_packet_after_retry(void);
 
 #endif

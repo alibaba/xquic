@@ -168,6 +168,9 @@ xqc_bool_t xqc_packet_out_can_pto_probe(xqc_packet_out_t *po, uint64_t path_id);
 
 void xqc_packet_out_remove_ack_frame(xqc_packet_out_t *po);
 
+void xqc_packet_out_move_frames(xqc_packet_out_t *po, unsigned int old_payload,
+                                unsigned int new_payload);
+
 xqc_bool_t xqc_packet_out_exceeds_mss(xqc_connection_t       *conn,
                                       const xqc_packet_out_t *po);
 

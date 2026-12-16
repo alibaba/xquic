@@ -623,6 +623,42 @@ class HarnessTest
     end
   end
 
+  def test_xqc_build_builds_in_its_build_directory_or_stops
+    Dir.mktmpdir("xqc-build") do |root|
+      FileUtils.cp(File.join(ROOT, "xqc_build.sh"), root)
+      kept = %w[include third_party].map { |dir| File.join(root, dir, "kept") }
+      kept.each do |path|
+        FileUtils.mkdir_p(File.dirname(path))
+        File.write(path, "")
+      end
+      # The cmake stub records where it runs and its source directory.
+      bin = File.join(root, "bin")
+      log = File.join(root, "cmake.log")
+      FileUtils.mkdir_p(bin)
+      File.write(File.join(bin, "cmake"), "#!/bin/sh\nfor src; do :; done\necho \"$PWD $src\" >> \"#{log}\"\n")
+      File.write(File.join(bin, "make"), "#!/bin/sh\nexit 0\n")
+      File.chmod(0o755, File.join(bin, "cmake"), File.join(bin, "make"))
+      env = {"PATH" => "#{bin}:#{ENV.fetch('PATH')}", "ANDROID_NDK" => root}
+      build = lambda do |build_dir|
+        Open3.capture2e(env, "bash", File.join(root, "xqc_build.sh"), "android", build_dir, "artifacts",
+                        File.join(root, "include"), "libssl.a;libcrypto.a", chdir: root)
+      end
+
+      # An absolute build directory, one cmake run for each Android ABI
+      output, status = build.call(File.join(root, "out"))
+      assert status.success?, output
+      assert_equal "#{File.join(root, 'out')} #{root}\n" * 2, File.read(log)
+      kept.each { |path| assert File.exist?(path), "#{path} deleted: #{output}" }
+
+      # A build directory that cannot be made and entered
+      File.delete(log)
+      output, status = build.call("missing/out")
+      assert_equal 1, status.exitstatus
+      refute File.exist?(log), output
+      kept.each { |path| assert File.exist?(path), "#{path} deleted: #{output}" }
+    end
+  end
+
   private
 
   def assert(condition, message = "Expected condition to be true")

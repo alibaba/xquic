@@ -734,6 +734,103 @@ xqc_test_aes_hp_mask_bounds(void)
 #endif
 }
 
+/* FIPS-197 Appendix C.1 (AES-128) and C.3 (AES-256) full 16-byte blocks */
+static const uint8_t fips197_aes128_block[16]
+    = {0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30,
+       0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a};
+
+static const uint8_t fips197_aes256_block[16]
+    = {0x8e, 0xa2, 0xb7, 0xca, 0x51, 0x67, 0x45, 0xbf,
+       0xea, 0xfc, 0x49, 0x90, 0x4b, 0x49, 0x60, 0x89};
+
+static void
+xqc_test_aes_hp_mask_lengths_one(uint32_t cipher_id, size_t keylen,
+                                 const uint8_t *expected_block)
+{
+    uint8_t plaintext[16];
+    uint8_t out[18];
+    uint8_t expected[16];
+    size_t  masklen;
+    size_t  len;
+    size_t  i;
+    void   *hp_ctx;
+
+    for (i = 0; i < sizeof(plaintext); i++) {
+        plaintext[i] = (uint8_t)(0x31 + i * 7);
+    }
+
+    xqc_engine_t *engine = test_create_engine();
+    CU_ASSERT_FATAL(engine != NULL);
+    xqc_crypto_t *crypto = xqc_crypto_create(cipher_id, engine->log);
+    CU_ASSERT_FATAL(crypto != NULL);
+    hp_ctx = xqc_hp_ctx_new(&crypto->hp_cipher, fips197_key);
+    CU_ASSERT_FATAL(hp_ctx != NULL);
+
+    /* verify 0..16 lengths with non-zero plaintext and canary bytes */
+    for (len = 0; len <= 16; len++) {
+        memset(out, 0xa5, sizeof(out));
+        masklen = 99;
+        for (i = 0; i < len; i++) {
+            expected[i] = expected_block[i] ^ plaintext[i];
+        }
+
+        CU_ASSERT(crypto->hp_cipher.hp_mask(&crypto->hp_cipher, hp_ctx, out + 1,
+                                            len, &masklen, plaintext, len,
+                                            fips197_key, keylen,
+                                            fips197_plaintext, 16)
+                  == XQC_OK);
+        CU_ASSERT(masklen == len);
+        CU_ASSERT(out[0] == 0xa5);
+        CU_ASSERT(out[len + 1] == 0xa5);
+        if (len > 0) {
+            CU_ASSERT(memcmp(out + 1, expected, len) == 0);
+        }
+    }
+
+    /* verify in-place (dest == plaintext) on the 5-byte fast path */
+    memcpy(out, plaintext, 5);
+    out[5] = 0x5a;
+    masklen = 0;
+    for (i = 0; i < 5; i++) {
+        expected[i] = expected_block[i] ^ plaintext[i];
+    }
+    CU_ASSERT(crypto->hp_cipher.hp_mask(&crypto->hp_cipher, hp_ctx, out, 5,
+                                        &masklen, out, 5, fips197_key, keylen,
+                                        fips197_plaintext, 16)
+              == XQC_OK);
+    CU_ASSERT(masklen == 5);
+    CU_ASSERT(memcmp(out, expected, 5) == 0);
+    CU_ASSERT(out[5] == 0x5a);
+
+    /* verify dest == sample aliasing on the 5-byte fast path */
+    memcpy(out, fips197_plaintext, 16);
+    masklen = 0;
+    CU_ASSERT(crypto->hp_cipher.hp_mask(&crypto->hp_cipher, hp_ctx, out, 5,
+                                        &masklen, plaintext, 5, fips197_key,
+                                        keylen, out, 16)
+              == XQC_OK);
+    CU_ASSERT(masklen == 5);
+    CU_ASSERT(memcmp(out, expected, 5) == 0);
+    CU_ASSERT(memcmp(out + 5, fips197_plaintext + 5, 11) == 0);
+
+    xqc_hp_ctx_free(hp_ctx);
+    xqc_crypto_destroy(crypto);
+    xqc_engine_destroy(engine);
+}
+
+/*
+ * Verify the 5-byte fast path and cold fallback across all 0..16 mask lengths,
+ * non-zero plaintext, canary boundaries, and in-place / sample aliasing.
+ */
+void
+xqc_test_crypto_aes_hp_mask_fast_path(void)
+{
+    xqc_test_aes_hp_mask_lengths_one(XQC_TLS13_AES_128_GCM_SHA256, 16,
+                                     fips197_aes128_block);
+    xqc_test_aes_hp_mask_lengths_one(XQC_TLS13_AES_256_GCM_SHA384, 32,
+                                     fips197_aes256_block);
+}
+
 void
 xqc_test_initial_salt_length()
 {
@@ -949,4 +1046,35 @@ xqc_test_aead_integrity_limit_conn_no_crypto()
     dropped_count = limit + 1;
     should_close = (cipher_id != 0 && dropped_count > limit);
     CU_ASSERT_EQUAL(should_close, XQC_TRUE);
+}
+
+/* RFC 9001 Appendix A.5: the nonce of packet 654360564 */
+void
+xqc_test_crypto_nonce(void)
+{
+    static const uint8_t iv[] = {0xe0, 0x45, 0x9b, 0x34, 0x74, 0xbd,
+                                 0xd0, 0xe4, 0x4a, 0x41, 0xc1, 0x44};
+    static const uint8_t nonce[] = {0xe0, 0x45, 0x9b, 0x34, 0x74, 0xbd,
+                                    0xd0, 0xe4, 0x6d, 0x41, 0x7e, 0xb0};
+    uint8_t              out[sizeof(iv)];
+
+    xqc_crypto_create_nonce(out, iv, sizeof(iv), 654360564, 0);
+    CU_ASSERT(memcmp(out, nonce, sizeof(nonce)) == 0);
+}
+
+/* the path id goes before the packet number, and only into a 96-bit IV */
+void
+xqc_test_crypto_nonce_path_id(void)
+{
+    static const uint8_t iv[12] = {0};
+    static const uint8_t nonce[] = {0x0a, 0x0b, 0x0c, 0x0d, 0x01, 0x02,
+                                    0x03, 0x04, 0x05, 0x06, 0x07, 0x08};
+    uint8_t              out[12];
+
+    xqc_crypto_create_nonce(out, iv, 12, 0x0102030405060708ULL, 0x0a0b0c0d);
+    CU_ASSERT(memcmp(out, nonce, 12) == 0);
+
+    /* an 8-byte IV, as the null AEAD has, takes the packet number only */
+    xqc_crypto_create_nonce(out, iv, 8, 0x0102030405060708ULL, 0x0a0b0c0d);
+    CU_ASSERT(memcmp(out, nonce + 4, 8) == 0);
 }

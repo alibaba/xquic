@@ -8,12 +8,6 @@ source "${ROOT_DIR}/tests/case_test/lib/common.sh"
 
 case_test_group "transport.multipath"
 
-case_test_group_setup()
-{
-    case_test_start_server ${SERVER_BIN} -l d -e -M > /dev/null
-    sleep 1
-}
-
 case_transport_multipath_MPNS_enable_multipath_negotiate()
 {
 case_test_start_server ${SERVER_BIN} -l d > /dev/null
@@ -433,6 +427,9 @@ fi
 
 case_transport_multipath_NAT_rebinding_path_1()
 {
+case_test_start_server ${SERVER_BIN} -l d -e -M > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 grep_err_log
 
 clear_log
@@ -540,6 +537,9 @@ fi
 
 case_transport_multipath_No_reinjection_for_normal_h3_ext_datagrams()
 {
+case_test_start_server ${SERVER_BIN} -l d -e -x 208 -Q 65535 -U 1 --dgram_qos 3 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 grep_err_log
 
 rm -rf tp_localhost test_session xqc_token
@@ -586,6 +586,9 @@ fi
 
 case_transport_multipath_MP_reinject_h3_ext_datagrams()
 {
+case_test_start_server ${SERVER_BIN} -l d -e -M -R 3 -Q 65535 -U 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 grep_err_log
 
 rm -rf tp_localhost test_session xqc_token
@@ -632,6 +635,9 @@ fi
 
 case_transport_multipath_MP_h3_ext_datagrams_redundancy()
 {
+case_test_start_server ${SERVER_BIN} -l d -e -M -x 208 -Q 65535 -U 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 grep_err_log
 
 rm -rf tp_localhost test_session xqc_token
@@ -678,6 +684,9 @@ fi
 
 case_transport_multipath_MP_no_reinjection_for_normal_h3_ext_datagrams()
 {
+case_test_start_server ${SERVER_BIN} -l d -e -M -x 208 -Q 65535 -U 1 --dgram_qos 3 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 grep_err_log
 
 rm -rf tp_localhost test_session xqc_token
@@ -727,6 +736,11 @@ fi
 
 case_transport_multipath_MP_datagram_PMTUD_0RTT()
 {
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l d -e -M -Q 65535 -U 1 --pmtud 1 -x 200 > svr_stdlog
+rm -f test_session tp_localhost xqc_token
+case_test_sudo ${CLIENT_BIN} -s 1024 -l d -t 1 -E -Q 65535 -U 1 -T 1 --pmtud 1 -M -i lo -i lo -1 > stdlog
+
 grep_err_log
 
 > svr_stdlog
@@ -749,6 +763,9 @@ fi
 
 case_transport_multipath_MP_h3_ext_datagram_PMTUD_1RTT()
 {
+case_test_start_server ${SERVER_BIN} -l d -e -M -Q 65535 -U 1 --pmtud 1 -x 200 > svr_stdlog
+rm -f test_session tp_localhost xqc_token
+
 grep_err_log
 
 rm -rf tp_localhost test_session xqc_token
@@ -772,6 +789,11 @@ fi
 
 case_transport_multipath_MP_h3_ext_datagram_PMTUD_0RTT()
 {
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l d -e -M -Q 65535 -U 1 --pmtud 1 -x 200 > svr_stdlog
+rm -f test_session tp_localhost xqc_token
+case_test_sudo ${CLIENT_BIN} -s 1024 -l d -t 1 -E -Q 65535 -U 1 -T 2 --pmtud 1 -M -i lo -i lo -1 > stdlog
+
 grep_err_log
 
 > svr_stdlog
@@ -822,6 +844,9 @@ rm -rf tp_localhost test_session xqc_token
 
 case_transport_multipath_freeze_path1()
 {
+case_test_start_server ${SERVER_BIN} -l d -e -M > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 rm -rf tp_localhost test_session xqc_token
 clear_log

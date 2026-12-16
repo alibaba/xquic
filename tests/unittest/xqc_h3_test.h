@@ -53,6 +53,9 @@ void xqc_test_h3_valid_headers_smoke();
 void xqc_test_h3_blocked_stream_reject_after_close();
 /* a stream blocked beyond the limit is destroyed, not leaked, on close */
 void xqc_test_h3_blocked_stream_limit_leak();
+/* RFC 9204 §2.1.2: a field section of no field line needs no insertion */
+void xqc_test_h3_prefix_only_section_rejected(void);
+void xqc_test_h3_blocked_section_decoded(void);
 void xqc_test_h3_qpack_duplicate_uses_excessive_load();
 void xqc_test_h3_frame_parse_error_uses_frame_error();
 void xqc_test_h3_control_frame_unexpected();

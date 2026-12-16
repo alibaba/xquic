@@ -1680,6 +1680,8 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_send_ctl_slow_start_cwnd_limited_near_4g",
                         xqc_test_send_ctl_slow_start_cwnd_limited_near_4g)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_schedule_bytes_above_4g",
+                        xqc_test_send_ctl_schedule_bytes_above_4g)
         /* RFC 9000 §6.2 Version Negotiation abort suite */
         || !CU_add_test(pSuite, "xqc_test_vn_abort_on_unsupported_version",
                         xqc_test_vn_abort_on_unsupported_version)

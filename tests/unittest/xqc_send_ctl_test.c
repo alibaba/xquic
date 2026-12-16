@@ -25,6 +25,7 @@
 #include "src/transport/xqc_frame_parser.h"
 #include "src/transport/xqc_recv_record.h"
 #include "src/congestion_control/xqc_sample.h"
+#include "src/transport/scheduler/xqc_scheduler_common.h"
 
 /*
  * Issue #599 regression test.
@@ -2212,5 +2213,54 @@ xqc_test_send_ctl_slow_start_cwnd_limited_near_4g(void)
     send_ctl->ctl_max_bytes_in_flight = (1U << 31) - 1;
     CU_ASSERT_FALSE(xqc_send_ctl_is_cwnd_limited(send_ctl));
 
+    xqc_engine_destroy(conn->engine);
+}
+
+/*
+ * The bytes scheduled on a path but not sent yet count against its window
+ * with the bytes in flight. With a window above 4 GiB, they can pass 2^32.
+ */
+void
+xqc_test_send_ctl_schedule_bytes_above_4g(void)
+{
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_FATAL(conn != NULL);
+
+    xqc_path_ctx_t   *path = conn->conn_initial_path;
+    xqc_send_ctl_t   *send_ctl = path->path_send_ctl;
+    unsigned          inflight = send_ctl->ctl_bytes_in_flight;
+    xqc_packet_out_t *po;
+    xqc_packet_out_t  next;
+
+    conn->conn_settings.so_sndbuf = 0;
+    xqc_test_send_ctl_cubic_above_4g(send_ctl);
+    send_ctl->ctl_bytes_in_flight = 0;
+
+    /* a 1200-byte STREAM packet scheduled across 2^32 bytes */
+    path->path_schedule_bytes = 4294966800U;
+    po = xqc_packet_out_get_and_insert_send(conn->conn_send_queue,
+                                            XQC_PTYPE_SHORT_HEADER);
+    CU_ASSERT_FATAL(po != NULL);
+    po->po_frame_types = XQC_FRAME_BIT_STREAM;
+    po->po_used_size = 1200;
+    CU_ASSERT_TRUE(xqc_scheduler_check_path_can_send(path, po, 1));
+    xqc_path_send_buffer_append(path, po,
+                                &path->path_schedule_buf[XQC_SEND_TYPE_NORMAL]);
+    CU_ASSERT_EQUAL(path->path_schedule_bytes, 4294968000ULL);
+
+    /* 300 bytes of the window are left: 300 more fit, 1200 do not */
+    memset(&next, 0, sizeof(next));
+    next.po_frame_types = XQC_FRAME_BIT_STREAM;
+    next.po_used_size = 300;
+    CU_ASSERT_TRUE(xqc_scheduler_check_path_can_send(path, &next, 1));
+    next.po_used_size = 1200;
+    CU_ASSERT_FALSE(xqc_scheduler_check_path_can_send(path, &next, 1));
+
+    xqc_path_send_buffer_remove(path, po);
+    CU_ASSERT_EQUAL(path->path_schedule_bytes, 4294966800U);
+    path->path_schedule_bytes = 0;
+    send_ctl->ctl_bytes_in_flight = inflight;
+    xqc_send_queue_insert_free(po, &conn->conn_send_queue->sndq_free_packets,
+                               conn->conn_send_queue);
     xqc_engine_destroy(conn->engine);
 }

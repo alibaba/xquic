@@ -425,7 +425,8 @@ xqc_send_ctl_info_circle_record(xqc_send_ctl_t *send_ctl)
  * generic and are designed to support different algorithms.
  */
 int
-xqc_send_ctl_can_send(xqc_send_ctl_t *send_ctl, xqc_packet_out_t *packet_out, uint32_t schedule_bytes)
+xqc_send_ctl_can_send(xqc_send_ctl_t *send_ctl, xqc_packet_out_t *packet_out,
+                      uint64_t schedule_bytes)
 {
     xqc_connection_t *conn = send_ctl->ctl_conn;
 
@@ -447,7 +448,7 @@ xqc_send_ctl_can_send(xqc_send_ctl_t *send_ctl, xqc_packet_out_t *packet_out, ui
     }
 
     xqc_conn_log(conn, XQC_LOG_DEBUG,
-                 "|path:%ui|can:%d|pkt_sz:%ud|schedule_bytes:%ud|inflight:%ud|"
+                 "|path:%ui|can:%d|pkt_sz:%ud|schedule_bytes:%ui|inflight:%ud|"
                  "cwnd:%ui|conn:%p|stream_id:%ui|stream_offset:%ui|",
                  send_ctl->ctl_path->path_id,
                  can, packet_out->po_used_size, schedule_bytes, send_ctl->ctl_bytes_in_flight,
@@ -457,8 +458,9 @@ xqc_send_ctl_can_send(xqc_send_ctl_t *send_ctl, xqc_packet_out_t *packet_out, ui
 }
 
 xqc_bool_t
-xqc_send_packet_cwnd_allows(xqc_send_ctl_t *send_ctl, 
-    xqc_packet_out_t *packet_out, uint32_t schedule_bytes, xqc_usec_t now)
+xqc_send_packet_cwnd_allows(xqc_send_ctl_t   *send_ctl,
+                            xqc_packet_out_t *packet_out,
+                            uint64_t schedule_bytes, xqc_usec_t now)
 {
     xqc_connection_t *conn = send_ctl->ctl_conn;
 

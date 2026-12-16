@@ -118,6 +118,20 @@ same shell before executing those shards. Shards that contain sudo commands
 are checked before scheduling starts, so missing credentials are reported as an
 environment failure instead of a mixed set of case-result failures.
 
+`test_client` and `test_server` ask for 1 MB UDP socket buffers, which Linux
+caps at `net.core.rmem_max` and `net.core.wmem_max`, 208 KB by default. The
+GitHub workflow raises both limits to 4 MB before the cases; do the same for a
+local run:
+
+```bash
+sudo sysctl -w net.core.rmem_max=4194304 net.core.wmem_max=4194304
+```
+
+With the default limits, an endpoint that falls behind a burst has datagrams
+dropped by the kernel (`ss -uamp` shows them in the socket's `d` counter).
+QUIC detects the loss, but it does not retransmit DATAGRAM frames, so a case
+that compares every DATAGRAM sent with its echo fails with `lost_cnt` above 0.
+
 For full-suite execution, use `bash scripts/case_test.sh --execution-plan` to
 confirm the current build-supported case count and `max_safe_jobs` before
 changing parallelism. The GitHub workflow uses the same native runner path as

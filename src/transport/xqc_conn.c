@@ -325,20 +325,12 @@ xqc_server_set_conn_settings(xqc_engine_t *engine, const xqc_conn_settings_t *se
     engine->default_conn_settings.reinj_ctl_callback = settings->reinj_ctl_callback;
     engine->default_conn_settings.mp_enable_reinjection = settings->mp_enable_reinjection;
 
-    if ((settings->extended_ack_features & XQC_ACK_EXT_FEATURE_BIT_RECV_TS) 
-        && !settings->enable_multipath)
-    {
-        /* 
-         * Bit 1 indicates whether Receive Timestamps are enabled.
-         * Currently, we only use receive_timestamps features, so set extended_ack_features = XQC_ACK_EXT_FEATURE_BIT_RECV_TS.
-         * 
-         * Besides, multipath-quic and ack_ext are incompatible right now, disable ack_ext when enable multipath.
-         * TODO: coordinate them in the future.
-         */
-        engine->default_conn_settings.extended_ack_features = XQC_ACK_EXT_FEATURE_BIT_RECV_TS;
-        engine->default_conn_settings.max_receive_timestamps_per_ack = settings->max_receive_timestamps_per_ack;
-        engine->default_conn_settings.receive_timestamps_exponent = settings->receive_timestamps_exponent;
-    }
+    engine->default_conn_settings.extended_ack_features
+        = settings->extended_ack_features & XQC_ACK_EXT_FEATURE_BIT_RECV_TS;
+    engine->default_conn_settings.max_receive_timestamps_per_ack
+        = settings->max_receive_timestamps_per_ack;
+    engine->default_conn_settings.receive_timestamps_exponent
+        = settings->receive_timestamps_exponent;
 
     if (settings->ack_frequency > 0) {
         engine->default_conn_settings.ack_frequency = settings->ack_frequency;
@@ -697,7 +689,7 @@ static void
 xqc_conn_set_ack_ext_local_settings(xqc_trans_settings_t *local_settings, const xqc_conn_settings_t *settings)
 {
     if (settings->extended_ack_features & XQC_ACK_EXT_FEATURE_BIT_RECV_TS) {
-        local_settings->extended_ack_features = 2;
+        local_settings->extended_ack_features = XQC_ACK_EXT_FEATURE_BIT_RECV_TS;
         /*
          * Clamp to the fixed report array capacity. The clamped value is
          * also what the local transport parameters advertise, so the
@@ -706,7 +698,9 @@ xqc_conn_set_ack_ext_local_settings(xqc_trans_settings_t *local_settings, const 
         local_settings->max_receive_timestamps_per_ack
             = xqc_min(settings->max_receive_timestamps_per_ack,
                       XQC_MAX_RECEIVE_TIMESTAMPS_PER_ACK);
-        local_settings->receive_timestamps_exponent = settings->receive_timestamps_exponent;
+        local_settings->receive_timestamps_exponent
+            = xqc_min(settings->receive_timestamps_exponent,
+                      XQC_MAX_RECEIVE_TIMESTAMPS_EXPONENT);
     }
 }
 
@@ -2124,6 +2118,20 @@ xqc_conn_schedule_packets(xqc_connection_t *conn,  xqc_list_head_t *head,
 
     xqc_list_for_each_safe(pos, next, head) {
         packet_out = xqc_list_entry(pos, xqc_packet_out_t, po_list);
+
+        /*
+         * A copy of a packet acknowledged since holds nothing left to
+         * deliver, wherever it is queued: a frozen path also returns its
+         * unsent copies to the normal send queue. Drop it before it takes
+         * congestion window from the packets after it, as the send loops
+         * would drop it unsent.
+         */
+        if (xqc_has_packet_number(&packet_out->po_pkt)
+            && xqc_send_ctl_indirectly_ack_or_drop_po(conn, packet_out))
+        {
+            continue;
+        }
+
         /* 1. 已设置特定路径发送的包，例如：PATH_CHALLENGE PATH_RESPONSE MP_ACK(原路径ACK) */
         if (xqc_packet_out_on_specific_path(conn, packet_out, &path)) {
             if (path == NULL) {
@@ -2221,8 +2229,8 @@ xqc_on_packets_send_burst(xqc_connection_t *conn, xqc_path_ctx_t *path, ssize_t 
 
         if (xqc_has_packet_number(&packet_out->po_pkt)) {
             /* count packets with pkt_num in the send control */
-            if (XQC_CAN_IN_FLIGHT(packet_out->po_frame_types 
-                && xqc_pacing_is_on(&send_ctl->ctl_pacing)))
+            if (XQC_CAN_IN_FLIGHT(packet_out->po_frame_types)
+                && xqc_pacing_is_on(&send_ctl->ctl_pacing))
             {
                 xqc_pacing_on_packet_sent(&send_ctl->ctl_pacing, packet_out->po_used_size);
             }
@@ -2876,9 +2884,60 @@ xqc_conn_schedule_end(xqc_connection_t *conn)
     }
 }
 
+static void
+xqc_conn_drop_obsolete_packets_in(xqc_connection_t *conn, xqc_list_head_t *head)
+{
+    xqc_list_head_t  *pos, *next;
+    xqc_packet_out_t *packet_out;
+
+    xqc_list_for_each_safe(pos, next, head)
+    {
+        packet_out = xqc_list_entry(pos, xqc_packet_out_t, po_list);
+        if (xqc_has_packet_number(&packet_out->po_pkt)) {
+            xqc_send_ctl_indirectly_ack_or_drop_po(conn, packet_out);
+        }
+    }
+}
+
+/*
+ * Drop the packets that a round could not send, left on their path, that
+ * an acknowledgment made useless since, such as a copy made for
+ * retransmission of a packet that was acknowledged after all, as the send
+ * loops would. They count against the congestion window of their path and
+ * would keep the data still to send from being scheduled, then be dropped
+ * unsent: a round could send nothing, with nothing in flight and no timer
+ * to start another one. xqc_conn_schedule_packets() drops the queued ones.
+ */
+static void
+xqc_conn_drop_obsolete_scheduled_packets(xqc_connection_t *conn)
+{
+    xqc_list_head_t *pos, *next;
+    xqc_path_ctx_t  *path;
+    int              send_type;
+
+    xqc_list_for_each_safe(pos, next, &conn->conn_paths_list)
+    {
+        path = xqc_list_entry(pos, xqc_path_ctx_t, path_list);
+
+        /*
+         * Only copies can become obsolete while waiting to be sent.
+         * Pacing can leave fresh packets here for many rounds.
+         */
+        if (path->path_schedule_copies == 0) {
+            continue;
+        }
+
+        for (send_type = 0; send_type < XQC_SEND_TYPE_N; send_type++) {
+            xqc_conn_drop_obsolete_packets_in(
+                conn, &path->path_schedule_buf[send_type]);
+        }
+    }
+}
+
 void
 xqc_conn_schedule_packets_to_paths(xqc_connection_t *conn)
 {
+    xqc_conn_drop_obsolete_scheduled_packets(conn);
     xqc_conn_schedule_start(conn);
 
     /* do neither CC nor Pacing */
@@ -3292,6 +3351,33 @@ end:
     return XQC_OK;
 }
 
+/*
+ * Without a linger_timeout of its own, a linger close gives up after 3*PTO
+ * without an acknowledgment of new packets, not 3*PTO after xqc_conn_close():
+ * the data queued then can take longer than that to be sent and acknowledged.
+ * The wait is only extended, also when the PTO got shorter.
+ */
+void
+xqc_conn_extend_linger_close(xqc_connection_t *conn, xqc_usec_t now)
+{
+    xqc_timer_manager_t *timer_manager = &conn->conn_timer_manager;
+    xqc_usec_t           timeout;
+
+    if (!(conn->conn_flag & XQC_CONN_FLAG_LINGER_CLOSING)
+        || conn->conn_settings.linger.linger_timeout)
+    {
+        return;
+    }
+
+    timeout = 3 * xqc_conn_get_max_pto(conn);
+    if (!xqc_timer_is_set(timer_manager, XQC_TIMER_LINGER_CLOSE)
+        || now + timeout
+               > timer_manager->timer[XQC_TIMER_LINGER_CLOSE].expire_time)
+    {
+        xqc_timer_set(timer_manager, XQC_TIMER_LINGER_CLOSE, now, timeout);
+    }
+}
+
 xqc_int_t
 xqc_conn_close_with_error(xqc_connection_t *conn, uint64_t err_code)
 {
@@ -3494,8 +3580,7 @@ xqc_conn_send_version_negotiation(xqc_connection_t *c)
     *p++ = (1 << 7);
 
     /* version */
-    *(uint32_t *)p = 0;
-    p += sizeof(uint32_t);
+    p = xqc_put_uint32be(p, 0);
 
     /* dcid len */
     *p = c->dcid_set.current_dcid.cid_len;
@@ -3519,8 +3604,7 @@ xqc_conn_send_version_negotiation(xqc_connection_t *c)
     unsigned char *end = packet_out->po_buf + packet_out->po_buf_size;
     for (size_t i = 0; i < version_count; ++i) {
         if (p + sizeof(uint32_t) <= end) {
-            *(uint32_t*)p = htonl(version_list[i]);
-            p += sizeof(uint32_t);
+            p = xqc_put_uint32be(p, version_list[i]);
 
         } else {
             break;
@@ -4027,13 +4111,12 @@ xqc_conn_check_token(xqc_connection_t *conn, const unsigned char *enc_data, unsi
     struct sockaddr *sa = (struct sockaddr *)conn->peer_addr;
     const unsigned char *pos = token;
     if (*pos++ & 0x80) {
-        struct in6_addr *in6 = (struct in6_addr *)pos;
         struct sockaddr_in6 *sa6 = (struct sockaddr_in6 *)sa;
         if (token_len != 21) {
             xqc_log(conn->log, XQC_LOG_ERROR, "|token_len error|token_len:%ui|", token_len);
             return XQC_ERROR;
         }
-        if (memcmp(&sa6->sin6_addr, in6, sizeof(struct in6_addr)) != 0) {
+        if (memcmp(&sa6->sin6_addr, pos, sizeof(struct in6_addr)) != 0) {
             xqc_log(conn->log, XQC_LOG_WARN, "|ipv6 not match|");
             return XQC_ERROR;
         }
@@ -4058,16 +4141,17 @@ xqc_conn_check_token(xqc_connection_t *conn, const unsigned char *enc_data, unsi
     }
 
     /* check token lifetime */
-    uint32_t *expire = (uint32_t *)pos;
-    *expire = ntohl(*expire);
+    uint32_t expire = xqc_parse_uint32(pos);
     uint64_t now = xqc_monotonic_timestamp() / 1000000;
-    if (*expire < now) {
-        xqc_log(conn->log, XQC_LOG_INFO, "|token_expire|expire:%ud|now:%ui|", *expire, now);
+    if (expire < now) {
+        xqc_log(conn->log, XQC_LOG_INFO, "|token_expire|expire:%ud|now:%ui|",
+                expire, now);
         return XQC_ERROR;
 
-    } else if (*expire - now <= XQC_TOKEN_UPDATE_DELTA) {
-        xqc_log(conn->log, XQC_LOG_DEBUG, "|new token|expire:%ud|now:%ui|delta:%ud|",
-                *expire, now, XQC_TOKEN_UPDATE_DELTA);
+    } else if (expire - now <= XQC_TOKEN_UPDATE_DELTA) {
+        xqc_log(conn->log, XQC_LOG_DEBUG,
+                "|new token|expire:%ud|now:%ui|delta:%ud|", expire, now,
+                XQC_TOKEN_UPDATE_DELTA);
         conn->conn_flag |= XQC_CONN_FLAG_UPDATE_NEW_TOKEN;
     }
 
@@ -4923,15 +5007,21 @@ xqc_conn_record_single(xqc_connection_t *c, xqc_packet_in_t *packet_in)
     xqc_pkt_num_space_t pns = packet_in->pi_pkt.pkt_pns;
     xqc_packet_number_t pkt_num = packet_in->pi_pkt.pkt_num;
 
-    /* only recording the receive timestamp of pkt in app data space */
-    if ((c->conn_settings.extended_ack_features & XQC_ACK_EXT_FEATURE_BIT_RECV_TS)
-        && pns == XQC_PNS_APP_DATA)
-    {
-        xqc_recv_timestamps_info_add_pkt(path->recv_ts_info, pkt_num, packet_in->pkt_recv_time);
-    }
-
     range_status = xqc_recv_record_add(&pn_ctl->ctl_recv_record[pns], pkt_num);
     if (range_status == XQC_PKTRANGE_OK) {
+        if (c->conn_settings.extended_ack_features && path->recv_ts_info
+            && pns == XQC_PNS_APP_DATA)
+        {
+            if (c->remote_settings.max_receive_timestamps_per_ack) {
+                xqc_recv_timestamps_info_push(path->recv_ts_info, pkt_num,
+                                              packet_in->pkt_recv_time);
+
+            } else {
+                xqc_recv_timestamps_info_add_pkt(path->recv_ts_info, pkt_num,
+                                                 packet_in->pkt_recv_time);
+            }
+        }
+
         /*
          * RFC 9000 Section 13.2.5: the ACK Delay counts from the receipt of
          * the packet with the largest packet number, the Largest
@@ -6167,7 +6257,10 @@ xqc_conn_get_local_transport_params(xqc_connection_t *conn, xqc_transport_params
     xqc_memcpy(params->conn_options, settings->conn_options, 
                sizeof(uint32_t) * settings->conn_option_num);
 
+    /* Offering multipath does not rule out a legacy single-path peer. */
     params->extended_ack_features = settings->extended_ack_features;
+    params->legacy_max_timestamps = settings->max_receive_timestamps_per_ack;
+    params->legacy_ts_exponent = settings->receive_timestamps_exponent;
     params->max_receive_timestamps_per_ack = settings->max_receive_timestamps_per_ack;
     params->receive_timestamps_exponent = settings->receive_timestamps_exponent;
 
@@ -6480,17 +6573,6 @@ xqc_conn_tls_transport_params_cb(const uint8_t *tp, size_t len, void *user_data)
             "|1RTT_transport_params|max_datagram_frame_size:%ui|",
             conn->remote_settings.max_datagram_frame_size);
 
-    if ((conn->local_settings.extended_ack_features & XQC_ACK_EXT_FEATURE_BIT_RECV_TS)
-            && (conn->remote_settings.extended_ack_features & XQC_ACK_EXT_FEATURE_BIT_RECV_TS)
-            && conn->remote_settings.max_receive_timestamps_per_ack > 0)
-    {
-        conn->conn_settings.extended_ack_features = 2;
-        conn->conn_settings.max_receive_timestamps_per_ack =
-            conn->remote_settings.max_receive_timestamps_per_ack;
-        conn->conn_settings.receive_timestamps_exponent =
-            conn->remote_settings.receive_timestamps_exponent;
-    }
-
     /* save no crypto flag */
     if (params.no_crypto == 1) {
         conn->remote_settings.no_crypto = 1;
@@ -6550,6 +6632,28 @@ xqc_conn_tls_transport_params_cb(const uint8_t *tp, size_t len, void *user_data)
                 "|enable multipath error|ret:%d|", ret);
         XQC_CONN_ERR(conn, TRA_INTERNAL_ERROR);
         return;
+    }
+
+    /*
+     * draft-ietf-quic-receive-ts-04, Sections 5 and 6. The peer requests
+     * reports independently of our receive limit. Legacy ACK_EXTENDED has
+     * no path ID, so only fall back after negotiating a single path.
+     */
+    if (conn->local_settings.extended_ack_features) {
+        uint64_t limit = params.max_receive_timestamps_per_ack;
+        uint64_t exponent = params.receive_timestamps_exponent;
+        if (!limit && conn->enable_multipath == XQC_CONN_MP_DISABLED
+            && (params.extended_ack_features & XQC_ACK_EXT_FEATURE_BIT_RECV_TS))
+        {
+            limit = params.legacy_max_timestamps;
+            exponent = params.legacy_ts_exponent;
+        }
+
+        conn->conn_settings.extended_ack_features
+            = limit ? XQC_ACK_EXT_FEATURE_BIT_RECV_TS : 0;
+        conn->conn_settings.max_receive_timestamps_per_ack
+            = xqc_min(limit, XQC_MAX_RECEIVE_TIMESTAMPS_PER_ACK);
+        conn->conn_settings.receive_timestamps_exponent = exponent;
     }
 
     /* must be called after xqc_conn_try_to_enable_multipath */

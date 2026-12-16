@@ -1214,6 +1214,10 @@ main(int argc, char *argv[])
                         xqc_test_ecn_validation_acked_again)
         || !CU_add_test(pSuite, "xqc_test_ecn_ce_congestion_event",
                         xqc_test_ecn_ce_congestion_event)
+        || !CU_add_test(pSuite, "xqc_test_ecn_rebinding_validation_fails",
+                        xqc_test_ecn_rebinding_validation_fails)
+        || !CU_add_test(pSuite, "xqc_test_ecn_rebinding_revalidates",
+                        xqc_test_ecn_rebinding_revalidates)
         || !CU_add_test(pSuite, "xqc_test_new_conn_id_zero_len_cid",
                         xqc_test_new_conn_id_zero_len_cid)
         || !CU_add_test(pSuite, "xqc_test_gen_new_conn_id_frame_min_cid",

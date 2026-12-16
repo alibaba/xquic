@@ -15,5 +15,7 @@ void xqc_test_ecn_validation(void);
 void xqc_test_ecn_validation_on_ack(void);
 void xqc_test_ecn_validation_acked_again(void);
 void xqc_test_ecn_ce_congestion_event(void);
+void xqc_test_ecn_rebinding_validation_fails(void);
+void xqc_test_ecn_rebinding_revalidates(void);
 
 #endif /* XQC_ECN_TEST_H */

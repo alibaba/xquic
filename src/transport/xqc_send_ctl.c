@@ -1613,6 +1613,27 @@ xqc_send_ctl_ecn_on_write(xqc_send_ctl_t *send_ctl)
     return send_ctl->ctl_ecn_last_write;
 }
 
+/*
+ * The path goes to a new peer IP address, another network path, whose ECN
+ * is validated again (RFC 9000 Section 13.4.2): its first datagrams are
+ * marked, as on a path that has not been validated, and the ACK frames
+ * validate them. The ECN Counts acknowledged so far stay the reference of
+ * the next ACK frames, as they are cumulative per packet number space
+ * (Section 19.3.2).
+ */
+void
+xqc_send_ctl_ecn_restart(xqc_send_ctl_t *send_ctl)
+{
+    if (send_ctl->ctl_ecn_state == XQC_ECN_STATE_NONE) {
+        return;
+    }
+
+    send_ctl->ctl_ecn_state = XQC_ECN_STATE_TESTING;
+    send_ctl->ctl_ecn_testing_sent = 0;
+    xqc_log(send_ctl->ctl_conn->log, XQC_LOG_DEBUG,
+            "|ECN testing again|path:%ui|", send_ctl->ctl_path->path_id);
+}
+
 static void
 xqc_send_ctl_ecn_fail(xqc_send_ctl_t *send_ctl, const char *reason)
 {

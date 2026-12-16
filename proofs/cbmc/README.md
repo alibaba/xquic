@@ -19,8 +19,9 @@ fails when a bound is too small.
 
 ## Running
 
-CBMC 6.11 (`cbmc`, `goto-cc`, `goto-instrument` on `PATH`) and the OpenSSL
-headers are needed. From the repository root:
+CBMC 6.11 (`cbmc`, `goto-cc`, `goto-instrument` on `PATH`), the OpenSSL
+headers and, for the proof on a 32-bit target, the 32-bit C library headers
+(`gcc-multilib` on Ubuntu) are needed. From the repository root:
 
 ```bash
 proofs/cbmc/ci.sh                                 # proofs.list

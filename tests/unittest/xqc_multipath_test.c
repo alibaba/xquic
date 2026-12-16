@@ -12,9 +12,11 @@
 #include "src/transport/xqc_frame.h"
 #include "src/transport/xqc_multipath.h"
 #include "src/transport/xqc_packet_out.h"
+#include "src/transport/xqc_send_ctl.h"
 #include "src/transport/xqc_send_queue.h"
 #include "xqc_common_test.h"
 #include "xqc_random_test.h"
+#include "xqc_test_clock.h"
 
 /* the highest path ID of the test connection */
 #define XQC_TEST_MP_MAX_PATH_ID 1
@@ -615,4 +617,278 @@ xqc_test_multipath_ping_at_round_end_conn_closing(void)
 
     xqc_test_mp_round_end_conn = NULL;
     xqc_test_pair_destroy(pair);
+}
+
+/* the datagrams that ep wrote on path_id are lost */
+static void
+xqc_test_multipath_lose(xqc_test_endpoint_t *ep, uint64_t path_id)
+{
+    size_t i, kept = 0;
+
+    for (i = 0; i < ep->out_cnt; i++) {
+        if (ep->out[i].path_id == path_id) {
+            continue;
+        }
+        if (kept != i) {
+            ep->out[kept] = ep->out[i];
+        }
+        kept++;
+    }
+    ep->out_cnt = kept;
+}
+
+/*
+ * Both sides of the test pair run their timers on the virtual clock, a
+ * millisecond at a time, and exchange their datagrams, but those of
+ * lost_path, until the clock reads until.
+ */
+static void
+xqc_test_multipath_run_until(xqc_test_pair_t *pair, xqc_usec_t until,
+                             uint64_t lost_path)
+{
+    int round;
+
+    while (xqc_test_clock_now() < until) {
+        xqc_test_clock_advance(xqc_min(1000, until - xqc_test_clock_now()));
+        xqc_engine_main_logic(pair->client.engine);
+        xqc_engine_main_logic(pair->server.engine);
+        for (round = 0; round < 32; round++) {
+            xqc_test_multipath_lose(&pair->client, lost_path);
+            xqc_test_multipath_lose(&pair->server, lost_path);
+            if (pair->client.out_cnt == 0 && pair->server.out_cnt == 0) {
+                break;
+            }
+            xqc_test_pair_deliver(&pair->client, &pair->server);
+            xqc_test_pair_deliver(&pair->server, &pair->client);
+        }
+    }
+}
+
+/*
+ * Path 1 of the test pair, which the client creates and starts validating
+ * on the virtual clock: the datagrams of path 1 are lost, its
+ * PATH_CHALLENGE first. deadline is when the client gives the validation
+ * up (RFC 9000 Section 8.2.4).
+ */
+static uint64_t
+xqc_test_multipath_pair_lost_path(xqc_test_pair_t *pair, xqc_usec_t *deadline)
+{
+    xqc_connection_t *conn = pair->client.conn;
+    xqc_path_ctx_t   *path;
+    xqc_timer_t      *timer;
+    uint64_t          path_id;
+
+    CU_ASSERT_FATAL(xqc_conn_create_path(pair->client.engine,
+                                         &conn->scid_set.user_scid, &path_id,
+                                         XQC_APP_PATH_STATUS_AVAILABLE)
+                    == XQC_OK);
+    xqc_engine_main_logic(pair->client.engine);
+    xqc_test_multipath_lose(&pair->client, path_id);
+    path = xqc_conn_find_path_by_path_id(conn, path_id);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(path);
+    CU_ASSERT_FATAL(path->path_state == XQC_PATH_STATE_VALIDATING);
+    timer = &path->path_send_ctl->path_timer_manager.timer[XQC_TIMER_PATH_IDLE];
+    CU_ASSERT_FATAL(timer->timer_is_set);
+    *deadline = timer->expire_time;
+    return path_id;
+}
+
+/*
+ * The client runs its timers on the virtual clock, a millisecond at a
+ * time, without receiving anything, until its connection is destroyed,
+ * at the end of its closing or draining period: end, which is after the
+ * validation deadline of path_id. It sends nothing, and path_id stays as
+ * it was, VALIDATING.
+ */
+static void
+xqc_test_multipath_client_ends(xqc_test_pair_t *pair, uint64_t path_id,
+                               xqc_usec_t deadline)
+{
+    xqc_connection_t *conn = pair->client.conn;
+    xqc_path_ctx_t   *path = xqc_conn_find_path_by_path_id(conn, path_id);
+    xqc_usec_t        end;
+
+    end = conn->conn_timer_manager.timer[XQC_TIMER_CONN_DRAINING].expire_time;
+    CU_ASSERT_FATAL(deadline < end);
+
+    while (pair->client.conn != NULL && xqc_test_clock_now() <= end + 1000) {
+        xqc_test_clock_advance(1000);
+        xqc_engine_main_logic(pair->client.engine);
+        CU_ASSERT_EQUAL(pair->client.out_cnt, 0);
+        pair->client.out_cnt = 0;
+        if (pair->client.conn != NULL) {
+            CU_ASSERT_EQUAL(path->path_state, XQC_PATH_STATE_VALIDATING);
+        }
+    }
+    CU_ASSERT_PTR_NULL(pair->client.conn);
+}
+
+/*
+ * RFC 9000 Section 10.2.2: "An endpoint that is draining MUST NOT send any
+ * packets." The server closes the connection a millisecond before the
+ * validation deadline of path 1 of the client, whose datagrams are lost:
+ * the client drains past that deadline, and neither abandons path 1 nor
+ * sends anything more, PATH_ABANDON included, until its draining period
+ * ends.
+ */
+void
+xqc_test_multipath_draining_keeps_validating_path(void)
+{
+    xqc_test_pair_t *pair;
+    xqc_usec_t       deadline;
+    uint64_t         path_id;
+
+    xqc_test_clock_start();
+    pair = xqc_test_multipath_pair();
+    path_id = xqc_test_multipath_pair_lost_path(pair, &deadline);
+    xqc_test_multipath_run_until(pair, deadline - 1000, path_id);
+
+    /*
+     * The CONNECTION_CLOSE of the server reaches the client, which answers
+     * with the single packet containing a CONNECTION_CLOSE that RFC 9000
+     * Section 10.2.2 allows before entering the draining state.
+     */
+    CU_ASSERT(xqc_conn_close(pair->server.engine,
+                             &pair->server.conn->scid_set.user_scid)
+              == XQC_OK);
+    xqc_engine_main_logic(pair->server.engine);
+    CU_ASSERT_EQUAL(pair->server.out_cnt, 1);
+    xqc_test_pair_deliver(&pair->server, &pair->client);
+    CU_ASSERT_FATAL(pair->client.conn->conn_state == XQC_CONN_STATE_DRAINING);
+    CU_ASSERT_EQUAL(pair->client.conn->conn_close_count, 1);
+    CU_ASSERT_EQUAL(pair->client.out_cnt, 1);
+    pair->client.out_cnt = 0;
+
+    xqc_test_multipath_client_ends(pair, path_id, deadline);
+
+    xqc_test_pair_destroy(pair);
+    xqc_test_clock_stop();
+}
+
+/*
+ * RFC 9000 Section 10.2.1: a closing endpoint sends only CONNECTION_CLOSE.
+ * The client closes the connection a millisecond before the validation
+ * deadline of its path 1, whose datagrams are lost: past that deadline, it
+ * sends nothing but the CONNECTION_CLOSE of the close, and does not abandon
+ * path 1, until its closing period ends.
+ */
+void
+xqc_test_multipath_closing_keeps_validating_path(void)
+{
+    xqc_test_pair_t  *pair;
+    xqc_connection_t *client;
+    xqc_usec_t        deadline;
+    uint64_t          path_id;
+
+    xqc_test_clock_start();
+    pair = xqc_test_multipath_pair();
+    client = pair->client.conn;
+    path_id = xqc_test_multipath_pair_lost_path(pair, &deadline);
+    xqc_test_multipath_run_until(pair, deadline - 1000, path_id);
+
+    CU_ASSERT(xqc_conn_close(pair->client.engine, &client->scid_set.user_scid)
+              == XQC_OK);
+    xqc_engine_main_logic(pair->client.engine);
+    CU_ASSERT_FATAL(client->conn_state == XQC_CONN_STATE_CLOSING);
+    CU_ASSERT_EQUAL(pair->client.out_cnt, 1);
+    pair->client.out_cnt = 0;
+
+    xqc_test_multipath_client_ends(pair, path_id, deadline);
+
+    xqc_test_pair_destroy(pair);
+    xqc_test_clock_stop();
+}
+
+/*
+ * On an open connection, the validation deadline of path 1, whose
+ * datagrams are lost, abandons the path (RFC 9000 Section 8.2.4): the
+ * client sends its PATH_ABANDON.
+ */
+void
+xqc_test_multipath_validation_deadline_abandons(void)
+{
+    xqc_test_pair_t *pair;
+    xqc_path_ctx_t  *path;
+    xqc_usec_t       deadline;
+    uint64_t         path_id;
+
+    xqc_test_clock_start();
+    pair = xqc_test_multipath_pair();
+    path_id = xqc_test_multipath_pair_lost_path(pair, &deadline);
+    path = xqc_conn_find_path_by_path_id(pair->client.conn, path_id);
+    xqc_test_multipath_run_until(pair, deadline - 1000, path_id);
+    CU_ASSERT_FATAL(path->path_state == XQC_PATH_STATE_VALIDATING);
+
+    xqc_test_clock_set(deadline);
+    xqc_engine_main_logic(pair->client.engine);
+    CU_ASSERT(path->path_state >= XQC_PATH_STATE_CLOSING);
+    CU_ASSERT(pair->client.out_cnt >= 1);
+
+    xqc_test_pair_destroy(pair);
+    xqc_test_clock_stop();
+}
+
+/* the server sends a PING on path_id, which the client receives */
+static void
+xqc_test_multipath_server_ping(xqc_test_pair_t *pair, uint64_t path_id)
+{
+    xqc_connection_t *server = pair->server.conn;
+
+    CU_ASSERT_FATAL(xqc_path_send_ping_to_probe(
+                        xqc_conn_find_path_by_path_id(server, path_id),
+                        XQC_PNS_APP_DATA, XQC_PATH_SPECIFIED_BY_PTO)
+                    == XQC_OK);
+    CU_ASSERT(
+        xqc_conn_continue_send(pair->server.engine, &server->scid_set.user_scid)
+        == XQC_OK);
+    CU_ASSERT_FATAL(pair->server.out_cnt >= 1);
+    xqc_test_pair_deliver(&pair->server, &pair->client);
+}
+
+/*
+ * A packet that the client receives on its path 1 restarts the idle timer
+ * of the path while the connection is open. Once the client closes the
+ * connection, its paths have no idle timer, and a packet received on path
+ * 1 restarts none, as it does not restart the idle timer of the connection
+ * (RFC 9000 Section 10.1): the closing period ends the connection.
+ */
+void
+xqc_test_multipath_closing_path_idle_stopped(void)
+{
+    xqc_test_pair_t  *pair;
+    xqc_connection_t *client;
+    xqc_path_ctx_t   *path;
+    xqc_timer_t      *idle;
+    xqc_usec_t        expire;
+    uint64_t          path_id;
+
+    xqc_test_clock_start();
+    pair = xqc_test_multipath_pair();
+    client = pair->client.conn;
+    path_id = xqc_test_multipath_pair_add_path(pair);
+    path = xqc_conn_find_path_by_path_id(client, path_id);
+    idle = &path->path_send_ctl->path_timer_manager.timer[XQC_TIMER_PATH_IDLE];
+    CU_ASSERT_FATAL(idle->timer_is_set);
+
+    /* open: a packet on path 1 restarts its idle timer */
+    expire = idle->expire_time;
+    xqc_test_clock_advance(10000);
+    xqc_test_multipath_server_ping(pair, path_id);
+    CU_ASSERT(idle->timer_is_set);
+    CU_ASSERT_EQUAL(idle->expire_time, expire + 10000);
+    pair->client.out_cnt = 0;
+
+    /* closing: the close stops it, and a packet on path 1 restarts none */
+    CU_ASSERT(xqc_conn_close(pair->client.engine, &client->scid_set.user_scid)
+              == XQC_OK);
+    xqc_engine_main_logic(pair->client.engine);
+    CU_ASSERT_FATAL(client->conn_state == XQC_CONN_STATE_CLOSING);
+    CU_ASSERT(!idle->timer_is_set);
+    pair->client.out_cnt = 0;
+    xqc_test_clock_advance(1000);
+    xqc_test_multipath_server_ping(pair, path_id);
+    CU_ASSERT(!idle->timer_is_set);
+
+    xqc_test_pair_destroy(pair);
+    xqc_test_clock_stop();
 }

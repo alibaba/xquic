@@ -78,6 +78,14 @@ printf_null(const char *format, ...)
 #define XQC_MAX_LOG_LEN 2048
 
 #define XQC_TEST_CASE_MP_FROZEN_UNNEGOTIATED 1302
+/*
+ * the datagrams of path 1 are lost, so that its validation never completes,
+ * and the client closes the connection a set time after creating the path:
+ * before the validation deadline, which then falls in the closing period
+ * (1306), or after it (1307)
+ */
+#define XQC_TEST_CASE_MP_CLOSE_BEFORE_PATH_DEADLINE 1306
+#define XQC_TEST_CASE_MP_CLOSE_AFTER_PATH_DEADLINE 1307
 /* XQ-02: sparse STREAM frame aggregation cases (transport.stream) */
 #define XQC_TEST_CASE_CONN_STREAM_FRAME_FLOOD 737
 #define XQC_TEST_CASE_CONN_STREAM_FRAME_SPARSE 738
@@ -266,6 +274,8 @@ typedef struct user_conn_s {
     /* 用于路径增删debug */
     struct event       *ev_path;
     struct event       *ev_epoch;
+    /* the close of cases 1306 and 1307 */
+    struct event       *ev_close;
 
     struct event       *ev_request;
 
@@ -1240,6 +1250,14 @@ end:
     return ret;
 }
 
+/* cases 1306 and 1307: path 1 loses its datagrams */
+static int
+xqc_client_lost_path_case(void)
+{
+    return g_test_case == XQC_TEST_CASE_MP_CLOSE_BEFORE_PATH_DEADLINE
+           || g_test_case == XQC_TEST_CASE_MP_CLOSE_AFTER_PATH_DEADLINE;
+}
+
 ssize_t 
 xqc_client_write_socket(const unsigned char *buf, size_t size,
     const struct sockaddr *peer_addr, socklen_t peer_addrlen, void *user)
@@ -1458,6 +1476,10 @@ xqc_client_write_socket_ex(uint64_t path_id,
 
     /* cases 804-805 */
     if (xqc_client_mtu_dropped(buf, size)) {
+        return size;
+    }
+
+    if (xqc_client_lost_path_case() && path_id != XQC_INITIAL_PATH_ID) {
         return size;
     }
 
@@ -5788,6 +5810,18 @@ xqc_client_cert_verify(const unsigned char *certs[],
     return 0;
 }
 
+/* cases 1306 and 1307: the client closes the connection */
+static void
+xqc_client_close_callback(int fd, short what, void *arg)
+{
+    user_conn_t *user_conn = (user_conn_t *)arg;
+
+    printf("[case-%d]|close|\n", g_test_case);
+    if (xqc_conn_close(ctx.engine, &user_conn->cid) != XQC_OK) {
+        printf("xqc_conn_close error\n");
+    }
+}
+
 static void
 xqc_client_ready_to_create_path(const xqc_cid_t *cid, 
     void *conn_user_data)
@@ -5844,7 +5878,24 @@ xqc_client_ready_to_create_path(const xqc_cid_t *cid,
             xqc_client_set_path_debug_timer(user_conn);
 
         }
-        
+
+        /*
+         * cases 1306 and 1307: the close comes 3.5 s or 7.5 s after path 1
+         * is created, whose validation deadline is 5.25 s after it with the
+         * max_ack_delay of 1 s of the server
+         */
+        if (xqc_client_lost_path_case() && user_conn->ev_close == NULL) {
+            struct timeval tv;
+            tv.tv_sec
+                = g_test_case == XQC_TEST_CASE_MP_CLOSE_BEFORE_PATH_DEADLINE
+                      ? 3
+                      : 7;
+            tv.tv_usec = 500000;
+            user_conn->ev_close
+                = event_new(eb, -1, 0, xqc_client_close_callback, user_conn);
+            event_add(user_conn->ev_close, &tv);
+        }
+
     } else {
         xqc_client_set_path_debug_timer(user_conn);
     }
@@ -7453,6 +7504,9 @@ skip_data:
     }
     if (user_conn->ev_path) {
         event_free(user_conn->ev_path);
+    }
+    if (user_conn->ev_close) {
+        event_free(user_conn->ev_close);
     }
     if (user_conn->ev_request) {
         event_free(user_conn->ev_request);

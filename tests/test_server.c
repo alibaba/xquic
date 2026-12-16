@@ -1172,6 +1172,20 @@ xqc_server_h3_conn_create_notify(xqc_h3_conn_t *h3_conn, const xqc_cid_t *cid, v
         }
     }
 
+    /*
+     * cases 1306 and 1307: a max_ack_delay of 1 s puts the PTO of the
+     * client above 1 s, and its initial PTO at 1.75 s: its closing period
+     * of three PTOs lasts about 3 s, and the validation deadline of a new
+     * path, three initial PTOs, comes 5.25 s after its PATH_CHALLENGE
+     */
+    if (g_test_case == 1306 || g_test_case == 1307) {
+        xqc_connection_t *conn = xqc_h3_conn_get_xqc_conn(h3_conn);
+        if (conn != NULL) {
+            conn->local_settings.max_ack_delay = 1000;
+            conn->conn_flag |= XQC_CONN_FLAG_LOCAL_TP_UPDATED;
+        }
+    }
+
     /* RFC 9000 Section 18.2: max_ack_delay must be less than 2^14. */
     if (g_test_case == 713 || g_test_case == 714) {
         xqc_connection_t *conn = xqc_h3_conn_get_xqc_conn(h3_conn);

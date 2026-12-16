@@ -15,5 +15,9 @@ void xqc_test_multipath_close_path_at_round_end_sent(void);
 void xqc_test_multipath_close_path_at_round_end_closing(void);
 void xqc_test_multipath_ping_at_round_end_sent(void);
 void xqc_test_multipath_ping_at_round_end_conn_closing(void);
+void xqc_test_multipath_draining_keeps_validating_path(void);
+void xqc_test_multipath_closing_keeps_validating_path(void);
+void xqc_test_multipath_validation_deadline_abandons(void);
+void xqc_test_multipath_closing_path_idle_stopped(void);
 
 #endif

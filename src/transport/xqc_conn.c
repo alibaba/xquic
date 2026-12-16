@@ -3424,9 +3424,16 @@ xqc_conn_shutdown(xqc_connection_t *conn)
 
     xqc_send_queue_drop_packets(conn);
 
+    /*
+     * RFC 9000 Section 10.2: a closing connection sends only
+     * CONNECTION_CLOSE, and a draining one nothing. The path timers that
+     * send, probe or abandon a path stop with the connection, the idle
+     * timer and the validation deadline included; the draining timer of
+     * a path that was being abandoned still closes it.
+     */
     xqc_list_for_each_safe(pos, next, &conn->conn_paths_list) {
         path = xqc_list_entry(pos, xqc_path_ctx_t, path_list);
-        for (int i = 0; i <= XQC_TIMER_LOSS_DETECTION; i++) {
+        for (int i = 0; i < XQC_TIMER_PATH_DRAINING; i++) {
             xqc_timer_unset(&path->path_send_ctl->path_timer_manager, i);
         }
     }
@@ -5404,9 +5411,14 @@ xqc_conn_process_packet_recved_path(xqc_connection_t *conn, xqc_cid_t *scid,
      * RFC 9000 Section 8.2.4: retain the abandonment deadline armed when
      * PATH_CHALLENGE is sent. Unrelated packets must not extend validation.
      * A matching PATH_RESPONSE changes the path to ACTIVE before this point,
-     * so the ordinary idle timeout is then restarted below.
+     * so the ordinary idle timeout is then restarted below. A closing or
+     * draining connection ends with its own timer: a packet does not
+     * restart the idle timer of its path, which xqc_conn_shutdown()
+     * stopped, as it does not restart the idle timer of the connection.
      */
-    if (path->path_state != XQC_PATH_STATE_VALIDATING) {
+    if (path->path_state != XQC_PATH_STATE_VALIDATING
+        && conn->conn_state < XQC_CONN_STATE_CLOSING)
+    {
         xqc_timer_set(&path->path_send_ctl->path_timer_manager,
                       XQC_TIMER_PATH_IDLE, recv_time,
                       xqc_path_get_idle_timeout(path) * 1000);

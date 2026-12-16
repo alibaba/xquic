@@ -38,7 +38,9 @@ tests/case_test/lib/architecture_check.rb "$(pwd)" --all
 
 The architecture check verifies unique native ownership, runner syntax,
 parallel scheduling, stable shard ports and work directories, and failed-case
-reporting.
+reporting. Where `timeout` is not installed, as on stock macOS, shards run
+without a time limit, and the check skips the self-tests of the shard timeout
+with a message.
 
 ## Selected Execution
 
@@ -103,7 +105,9 @@ Shard observability is controlled by environment variables:
   for the server after SIGTERM; default `10`, `0` waits without a limit. A
   server that still runs then gets SIGKILL, the shard log records
   `server-stop-timeout` from stderr, and the case that started the server
-  fails, or the running case for a server that no case started.
+  fails, or the running case for a server that no case started. With neither,
+  as for the server of `case_test_group_setup` stopped in the runner's EXIT
+  trap, the shard fails.
 - `CASE_TEST_CASE_TIMEOUT`: per-case timeout in seconds; default `0`
   disables it. When it fires, the shard log records the active case as
   `case-timeout`, terminates that case's subprocess tree, and reports the case
@@ -113,6 +117,20 @@ Some cases require sudo for client-side network setup. Run `sudo -v` in the
 same shell before executing those shards. Shards that contain sudo commands
 are checked before scheduling starts, so missing credentials are reported as an
 environment failure instead of a mixed set of case-result failures.
+
+`test_client` and `test_server` ask for 1 MB UDP socket buffers, which Linux
+caps at `net.core.rmem_max` and `net.core.wmem_max`, 208 KB by default. The
+GitHub workflow raises both limits to 4 MB before the cases; do the same for a
+local run:
+
+```bash
+sudo sysctl -w net.core.rmem_max=4194304 net.core.wmem_max=4194304
+```
+
+With the default limits, an endpoint that falls behind a burst has datagrams
+dropped by the kernel (`ss -uamp` shows them in the socket's `d` counter).
+QUIC detects the loss, but it does not retransmit DATAGRAM frames, so a case
+that compares every DATAGRAM sent with its echo fails with `lost_cnt` above 0.
 
 For full-suite execution, use `bash scripts/case_test.sh --execution-plan` to
 confirm the current build-supported case count and `max_safe_jobs` before
@@ -290,6 +308,10 @@ When a server callback can run after the client process exits, use
 `case_test_wait_for_log <file> <pattern> [attempts] [interval]` for a bounded
 wait instead of a fixed sleep. Redirect server stdout to `svr_stdlog` when the
 case needs that output so the per-case snapshot preserves the asserted log.
+When a case asserts that the server stops by itself, call
+`case_test_wait_for_server_exit [attempts] [interval]`: it returns the exit
+status of the server, or 124 after killing a server that still runs once the
+bounded wait is over.
 
 Endpoint logs preserve binary payload bytes, including embedded NULs. Use
 `grep -a` when extracting or filtering `clog` and `slog`, including downstream
@@ -320,6 +342,11 @@ server prints it. In an AddressSanitizer build that uses the shared ASan
 runtime, GCC's default, the library that `stdbuf` preloads comes before that
 runtime, and the server aborts at startup. The architecture check rejects
 `stdbuf` in group runners.
+
+A runner that starts another server itself, such as `demo_server`, records it
+with `case_test_record_server "$!"`: `case_test_stop_server` then stops it, and
+a stop timeout fails the case that started it. The architecture check rejects
+assignments to `CASE_TEST_SERVER_PID` in group runners.
 
 ### Add A New FEC Endpoint Case
 

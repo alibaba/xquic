@@ -117,6 +117,13 @@ add_executable(test_transport_recv
 target_link_libraries(test_transport_recv ${APP_DEPEND_LIBS})
 target_link_libraries(test_client ${APP_DEPEND_LIBS})
 
+### deterministic in-process transfer benchmark, see scripts/perf_bench.sh ###
+if(NOT CMAKE_SYSTEM_NAME MATCHES "Windows")
+    add_executable(xqc_bench bench/xqc_bench.c)
+    target_link_libraries(xqc_bench xquic-static ${SSL_LIB_PATH}
+        m dl stdc++ pthread)
+endif()
+
 
 # build run_tests
 if(HAVE_CUNIT)
@@ -168,6 +175,7 @@ if(HAVE_CUNIT)
         ${UNIT_TEST_DIR}/xqc_ack_with_timestamp_test.c
         ${UNIT_TEST_DIR}/xqc_crypto_frame_test.c
         ${UNIT_TEST_DIR}/xqc_send_ctl_test.c
+        ${UNIT_TEST_DIR}/xqc_multipath_test.c
         ${UNIT_TEST_DIR}/xqc_vn_test.c
         ${UNIT_TEST_DIR}/xqc_frame_type_bit_test.c
         ${UNIT_TEST_DIR}/xqc_flow_ctl_test.c
@@ -200,6 +208,10 @@ if(HAVE_CUNIT)
         )
     endif()
 
+    if(XQC_ENABLE_MOQ)
+        list(APPEND test_SOURCES ${UNIT_TEST_DIR}/xqc_moq_test.c)
+    endif()
+
     if(XQC_ENABLE_FEC)
         set(
             test_SOURCES
@@ -225,6 +237,10 @@ if(HAVE_CUNIT)
         target_compile_definitions(run_tests PRIVATE XQC_TEST_ALLOC_WRAP)
         target_link_libraries(run_tests
             "-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free")
+    endif()
+
+    if(XQC_ENABLE_MOQ)
+        target_compile_definitions(run_tests PRIVATE XQC_TEST_MOQ)
     endif()
 
     target_include_directories(run_tests

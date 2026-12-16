@@ -77,9 +77,12 @@ case_test_enter_work_dir()
 # limit), such as one stuck in its signal handler, gets SIGKILL instead of
 # holding the runner and its shard for ever. The timeout fails the case that
 # started the server, or the running case for a server that no case started,
-# and is reported on stderr, which the redirections of the cases keep. The
-# stop returns 1 only when the case that it fails is running: later cases
-# and the EXIT traps, which stop the servers that earlier cases left, go on.
+# and is reported on stderr, which the redirections of the cases keep. With
+# neither, as for the server of case_test_group_setup in the EXIT trap, the
+# report has an empty case, and goes to CASE_TEST_SHARD_FAILURE_FILE as well,
+# from which runner.sh fails the shard. The stop returns 1 only when the case
+# that it fails is running: later cases and the EXIT traps, which stop the
+# servers that earlier cases left, go on.
 case_test_stop_server()
 {
     local pid="${CASE_TEST_SERVER_PID:-}"
@@ -87,6 +90,8 @@ case_test_stop_server()
     local timeout_s="${CASE_TEST_SERVER_STOP_TIMEOUT:-10}"
     local deadline_pid=""
     local deadline_status=0
+    local server_status=0
+    local report
 
     if [[ -z "${pid}" ]]; then
         return 0
@@ -112,22 +117,31 @@ case_test_stop_server()
         deadline_pid="$!"
     fi
 
-    wait "${pid}" 2> /dev/null || true
+    wait "${pid}" 2> /dev/null || server_status="$?"
 
     if [[ -z "${deadline_pid}" ]]; then
         return 0
     fi
     kill "${deadline_pid}" 2> /dev/null || true
     wait "${deadline_pid}" 2> /dev/null || deadline_status="$?"
-    if [[ "${deadline_status}" -ne 124 ]]; then
+    # The deadline can expire after the server has exited, when this shell
+    # does not run in between: only a server that the SIGKILL of the deadline
+    # ended (128 + 9) timed out.
+    if [[ "${deadline_status}" -ne 124 || "${server_status}" -ne 137 ]]; then
         return 0
     fi
 
     if [[ -z "${owner}" ]]; then
         owner="${CASE_TEST_RUNNING_CASE:-}"
     fi
-    echo "[case-test] server-stop-timeout group=${CASE_TEST_GROUP:-} case=${owner} pid=${pid} limit=${timeout_s}s" >&2
+    report="server-stop-timeout group=${CASE_TEST_GROUP:-} case=${owner} pid=${pid} limit=${timeout_s}s"
+    echo "[case-test] ${report}" >&2
     if [[ -z "${owner}" ]]; then
+        # The output of the server can leave a line open in the shard log:
+        # the shard fails from a file of its own.
+        if [[ -n "${CASE_TEST_SHARD_FAILURE_FILE:-}" ]]; then
+            printf '%s\n' "${report}" >> "${CASE_TEST_SHARD_FAILURE_FILE}"
+        fi
         return 0
     fi
     if [[ -n "${CASE_TEST_EVENT_FILE:-}" ]]; then
@@ -214,7 +228,30 @@ case_test_case_watchdog_start()
     fi
 
     (
-        sleep "${timeout_s}"
+        # The sleep runs in the background so that the TERM of
+        # case_test_case_watchdog_stop() can end it too: left running, it
+        # would keep the inherited descriptors open until the timeout. It
+        # gets KILL, not TERM: before bash 5.2, a child forked a moment ago
+        # could catch a TERM with the trap it inherited and still exec.
+        cancel_sleep()
+        {
+            trap '' TERM
+            kill -KILL "${sleep_pid}" 2> /dev/null || true
+            wait "${sleep_pid}" 2> /dev/null || true
+            exit 0
+        }
+
+        # Remember an early TERM until we have the child's PID.
+        cancel_pending=0
+        trap 'cancel_pending=1' TERM
+        sleep "${timeout_s}" &
+        sleep_pid="$!"
+        trap cancel_sleep TERM
+        if [[ "${cancel_pending}" -eq 1 ]]; then
+            cancel_sleep
+        fi
+        wait "${sleep_pid}"
+        trap 'exit 0' TERM
         if kill -0 "${owner_pid}" 2> /dev/null; then
             echo "[case-test] case-timeout group=${CASE_TEST_GROUP:-} case=${name} id=${id} elapsed=${timeout_s}s"
             if [[ -n "${CASE_TEST_EVENT_FILE:-}" ]]; then
@@ -464,9 +501,44 @@ case_test_start_server()
 {
     case_test_stop_server
     "$@" &
-    CASE_TEST_SERVER_PID="$!"
-    CASE_TEST_SERVER_OWNER="${CASE_TEST_RUNNING_CASE:-}"
+    case_test_record_server "$!"
     sleep "${CASE_TEST_SERVER_WAIT:-1}"
+}
+
+# Record the server that runs with PID $1 as the one that case_test_stop_server
+# stops, owned by the running case, whose result a stop timeout fails. A runner
+# that starts a server itself, not with case_test_start_server, records it so.
+case_test_record_server()
+{
+    CASE_TEST_SERVER_PID="$1"
+    CASE_TEST_SERVER_OWNER="${CASE_TEST_RUNNING_CASE:-}"
+}
+
+# Wait for the server to exit on its own: return its exit status, or 124 after
+# killing it when it still runs after attempts * interval seconds.
+case_test_wait_for_server_exit()
+{
+    local attempts="${1:-50}"
+    local interval="${2:-0.1}"
+    local attempt=0
+    local status
+
+    while [[ "${attempt}" -lt "${attempts}" ]]; do
+        if ! kill -0 "${CASE_TEST_SERVER_PID}" 2> /dev/null; then
+            wait "${CASE_TEST_SERVER_PID}" 2> /dev/null
+            status="$?"
+            CASE_TEST_SERVER_PID=""
+            return "${status}"
+        fi
+
+        sleep "${interval}"
+        attempt=$((attempt + 1))
+    done
+
+    kill -KILL "${CASE_TEST_SERVER_PID}" 2> /dev/null || true
+    wait "${CASE_TEST_SERVER_PID}" 2> /dev/null || true
+    CASE_TEST_SERVER_PID=""
+    return 124
 }
 
 case_test_wait_for_log()

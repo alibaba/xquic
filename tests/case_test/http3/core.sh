@@ -172,6 +172,9 @@ fi
 
 case_http3_core_header_data_header()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 grep_err_log
 
 clear_log
@@ -190,6 +193,9 @@ fi
 
 case_http3_core_header_data_fin()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 grep_err_log
 
 
@@ -210,6 +216,9 @@ fi
 
 case_http3_core_header_data_immediate_fin()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 grep_err_log
 
 
@@ -230,6 +239,9 @@ fi
 
 case_http3_core_header_fin()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 grep_err_log
 
 
@@ -276,6 +288,9 @@ fi
 
 case_http3_core_forbidden_header_e2e()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 
 
@@ -396,6 +411,9 @@ fi
 
 case_http3_core_header_size_constraints()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 grep_err_log
 
 clear_log
@@ -412,6 +430,9 @@ fi
 
 case_http3_core_no_h3_init_settings_cb()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 grep_err_log|grep -a -v xqc_h3_stream_send_headers
 
 
@@ -432,6 +453,9 @@ fi
 
 case_http3_core_set_h3_init_settings_cb()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "set h3 init settings callback ...\c"

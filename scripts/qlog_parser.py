@@ -98,7 +98,9 @@ def parse_line(line):
     else:
         return None, event_scid
     
-    if matches[1] in ["packet_sent", "packet_received", "mtu_updated", "datagrams_sent", "datagrams_received", "packets_acked"]:
+    if matches[1] in ["packet_sent", "packet_received", "datagrams_sent", "datagrams_received", "packets_acked"]:
+        event["path"] = get_path_id(line)
+    elif matches[1] == "mtu_updated" and "|path_id:" in line:
         event["path"] = get_path_id(line)
     
     if matches[1] == "packet_sent" or matches[1] == "packet_received":
@@ -750,7 +752,7 @@ def parse_rec_parameters_set(line):
             continue
         if item[0] == "scid":
             event_scid = item[1]
-        else:
+        elif item[0] not in ("mp_ready", "event_path_id"):
             data[item[0]] = int(item[1])
     return (data, event_scid)
 
@@ -943,6 +945,8 @@ def parse_http_frame_parsed(line):
 def main():
     global last_scid_
     parser = argparse.ArgumentParser()
+    parser.add_argument("--schema", choices=("0.4", "multipath-00"),
+                        default="0.4", help="qlog output schema")
     parser.add_argument("--clog", help="xquic client log file")
     parser.add_argument("--slog", help="xquic server log file")
     parser.add_argument("--qlog_path", help="output json file, endswith .json", default="demo_qlog.json")
@@ -959,6 +963,13 @@ def main():
     if (args.qlog_path is not None) and (not args.qlog_path.endswith(".json")):
         print(f"Error: The qlog_path should endswith .json.")
         sys.exit(1)
+
+    if args.schema == "multipath-00":
+        from qlog_multipath import export
+        data = export(args.clog, args.slog)
+        with open(args.qlog_path, "w", encoding="utf-8") as output:
+            json.dump(data, output, indent=4)
+        return
 
     data = { "qlog_version": "0.4",
         "qlog_format": "JSON",

@@ -86,6 +86,7 @@ typedef struct xqc_gp_timer_s {
 typedef struct xqc_timer_manager_s {
     xqc_timer_t                 timer[XQC_TIMER_N];
     xqc_log_t                  *log;
+    uint64_t                    path_id;
     /* general purpose timer */
     xqc_list_head_t             gp_timer_list;
     xqc_gp_timer_id_t           next_gp_timer_id;

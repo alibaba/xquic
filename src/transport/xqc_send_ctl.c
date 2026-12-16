@@ -158,6 +158,7 @@ xqc_send_ctl_create(xqc_path_ctx_t *path)
     send_ctl->ctl_last_inflight_pkt_sent_time = 0;
 
     xqc_timer_init(&send_ctl->path_timer_manager, conn->log, send_ctl);
+    send_ctl->path_timer_manager.path_id = path->path_id;
     xqc_timer_set(&send_ctl->path_timer_manager, XQC_TIMER_PATH_IDLE,
                   xqc_monotonic_timestamp(), xqc_path_get_idle_timeout(path) * 1000);
 
@@ -244,6 +245,7 @@ xqc_send_ctl_reset(xqc_send_ctl_t *send_ctl)
     send_ctl->ctl_last_inflight_pkt_sent_time = 0;
 
     xqc_timer_init(&send_ctl->path_timer_manager, conn->log, send_ctl);
+    send_ctl->path_timer_manager.path_id = path->path_id;
     xqc_timer_set(&send_ctl->path_timer_manager, XQC_TIMER_PATH_IDLE,
                   xqc_monotonic_timestamp(), xqc_path_get_idle_timeout(path) * 1000);
 
@@ -716,13 +718,17 @@ xqc_send_ctl_on_packet_sent(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc_
             {
 
                 send_ctl->ctl_cong_callback->xqc_cong_ctl_restart_from_idle(send_ctl->ctl_cong, send_ctl->ctl_delivered);
-                xqc_log_event(send_ctl->ctl_conn->log, REC_CONGESTION_STATE_UPDATED, "restart");
+                xqc_log_event(send_ctl->ctl_conn->log,
+                              REC_CONGESTION_STATE_UPDATED, send_ctl,
+                              "restart");
             }
 
             if (!send_ctl->ctl_cong_callback->xqc_cong_ctl_init_bbr) {
                 xqc_log(send_ctl->ctl_conn->log, XQC_LOG_DEBUG, "|Restart from idle|");
                 send_ctl->ctl_cong_callback->xqc_cong_ctl_restart_from_idle(send_ctl->ctl_cong, send_ctl->ctl_last_inflight_pkt_sent_time);
-                xqc_log_event(send_ctl->ctl_conn->log, REC_CONGESTION_STATE_UPDATED, "restart");
+                xqc_log_event(send_ctl->ctl_conn->log,
+                              REC_CONGESTION_STATE_UPDATED, send_ctl,
+                              "restart");
             }
         }
 
@@ -977,6 +983,10 @@ xqc_send_ctl_on_ack_received(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc
                 xqc_datagram_notify_ack(conn, packet_out);
             }
 
+            /* QUIC qlog events-14 Section 5.9 counts only new ACKs. */
+            if (!packet_out->po_acked) {
+                xqc_log_event(conn->log, TRA_PACKET_ACKED, packet_out);
+            }
             xqc_send_ctl_on_packet_acked(send_ctl, packet_out, ack_recv_time, 1);
             
             if (packet_out->po_used_size > conn->max_acked_po_size) {

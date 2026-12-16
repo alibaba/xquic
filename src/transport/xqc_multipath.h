@@ -161,6 +161,11 @@ struct xqc_path_ctx_s {
     uint64_t                app_path_status_send_seq_num;
     uint64_t                app_path_status_recv_seq_num;
 
+    /* Last advertised preferences, independent of scheduler state. */
+    uint8_t                 qlog_created;
+    uint8_t                 qlog_local_status;
+    uint8_t                 qlog_remote_status;
+
     xqc_usec_t              last_app_path_status_changed_time;
 
     /* Path cc & ack tracking */
@@ -273,6 +278,9 @@ void xqc_set_path_state(xqc_path_ctx_t *path, xqc_path_state_t state);
 
 /* path state: "ACTIVE" -> "CLOSING" */
 xqc_int_t xqc_path_immediate_close(xqc_path_ctx_t *path);
+
+xqc_int_t xqc_path_abandon(xqc_path_ctx_t *path, xqc_bool_t local,
+                           uint64_t error_code);
 
 /* path state: "ACTIVE/CLOSING/DRAINING" -> "CLOSED" */
 xqc_int_t xqc_path_closed(xqc_path_ctx_t *path);

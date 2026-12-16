@@ -70,4 +70,28 @@ with `--slog`, or both as shown below.
 python ../scripts/qlog_parser.py --clog clog --slog slog --qlog_path demo_qlog.json
 ```
 
+### Export multipath qlog
+
+The default export keeps the qlog 0.4 format. For the packet and path events
+in [draft-huitema-quic-qlog-multipath-00 §§3–7](https://datatracker.ietf.org/doc/html/draft-huitema-quic-qlog-multipath-00#section-3),
+capture a fresh log with event logging enabled. Use Base for path changes
+and Extra for individual acknowledgments. From the build directory, run
+
+```sh
+python3 ../scripts/qlog_parser.py --clog clog --slog slog \
+    --schema multipath-00 --qlog_path multipath.json
+```
+
+Either input can be omitted. Each endpoint and connection has a separate
+trace in the qlog main-15 JSON file. Check `quic:parameters_set` for each
+side's advertised `initial_max_path_id`. After negotiation, use the event's
+top-level `path_id` together with the packet number and sending endpoint.
+Path 0 is valid. A missing ID can indicate an earlier handshake packet,
+a connection-wide update or a log without negotiation evidence.
+
+The export includes path creation, abandonment and preference changes,
+packet events and path-specific recovery updates. Frame details and
+retransmission markers are outside this export. For HTTP/3 and QPACK
+events, use the default format.
+
 

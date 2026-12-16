@@ -58,6 +58,9 @@ typedef enum {
     CON_SPIN_BIM_UPDATED,
     CON_CONNECTION_STATE_UPDATED,
     CON_PATH_ASSIGNED,
+    CON_PATH_CREATED,
+    CON_PATH_ABANDONED,
+    CON_PATH_STATUS_UPDATED,
     CON_MTU_UPDATED,
 
 
@@ -69,12 +72,14 @@ typedef enum {
     TRA_VERSION_INFORMATION,
     TRA_ALPN_INFORMATION,
     TRA_PARAMETERS_SET,
+    TRA_PARAMETERS_ADVERTISED,
     TRA_PARAMETERS_RESTORED,
     TRA_PACKET_SENT,
     TRA_PACKET_RECEIVED,
     TRA_PACKET_DROPPED,
     TRA_PACKET_BUFFERED,
     TRA_PACKETS_ACKED,
+    TRA_PACKET_ACKED,
     TRA_DATAGRAMS_SENT,
     TRA_DATAGRAMS_RECEIVED,
     TRA_DATAGRAM_DROPPED,
@@ -131,6 +136,11 @@ typedef struct xqc_log_s {
     xqc_engine_t                   *engine;
     xqc_log_callbacks_t            *log_callbacks;
     void                           *user_data;
+
+    uint64_t encoded_max_path_id;
+    uint8_t  tp_sent;
+    uint8_t  tp_received;
+    uint8_t  mp_ready;
 } xqc_log_t;
 
 static inline xqc_log_t *
@@ -145,6 +155,10 @@ xqc_log_init(xqc_log_level_t log_level, xqc_flag_t log_event, qlog_event_importa
     log->log_level = log_level;
     log->user_data = user_data;
     log->scid = NULL;
+    log->encoded_max_path_id = XQC_UNKNOWN_PATH_ID;
+    log->tp_sent = 0;
+    log->tp_received = 0;
+    log->mp_ready = 0;
     log->log_event = log_event;
     log->log_timestamp = log_timestamp;
     log->log_level_name = log_level_name;
@@ -187,6 +201,9 @@ xqc_log_implement(xqc_log_t *log, xqc_log_type_t type, const char *func, const c
 
 void
 xqc_qlog_implement(xqc_log_t *log, xqc_log_type_t type, const char *func, const char *fmt, ...);
+
+void xqc_qlog_path(xqc_log_t *log, xqc_log_type_t type, const char *func,
+                   uint64_t path_id, const char *fmt, ...);
 
 #ifndef XQC_DISABLE_LOG
     #ifndef XQC_ONLY_ERROR_LOG

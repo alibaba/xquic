@@ -679,9 +679,16 @@ modules:
     paths:
       - src/common/*
       - src/common/utils/*
+      - scripts/qlog_parser.py
+      - scripts/qlog_multipath.py
+      - tests/test_qlog_multipath.py
     references:
       - harness/spec/architecture.md
+      - harness/spec/multipath-qlog.md
     update_when:
+      multipath_qlog_changed:
+        - harness/spec/multipath-qlog.md
+        - docs/Features.md
       utility_semantics_changed:
         - harness/spec/architecture.md
         - harness/routing.yml

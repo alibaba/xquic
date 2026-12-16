@@ -717,6 +717,12 @@ xqc_set_path_state(xqc_path_ctx_t *path, xqc_path_state_t dst_state)
 xqc_int_t
 xqc_path_immediate_close(xqc_path_ctx_t *path)
 {
+    return xqc_path_abandon(path, XQC_LOG_LOCAL_EVENT, 0);
+}
+
+xqc_int_t
+xqc_path_abandon(xqc_path_ctx_t *path, xqc_bool_t local, uint64_t error_code)
+{
     if (path->path_state >= XQC_PATH_STATE_CLOSING) {
         return XQC_OK;
     }
@@ -730,6 +736,8 @@ xqc_path_immediate_close(xqc_path_ctx_t *path)
     }
 
     xqc_set_path_state(path, XQC_PATH_STATE_CLOSING);
+    xqc_log_event(conn->log, CON_PATH_ABANDONED, path->path_id, local,
+                  error_code);
 
     /* 将已经在该路径发送的 unack packets 移到 lost queue 进行重传 */
     xqc_path_move_unack_packets_from_conn(path, conn);
@@ -1058,6 +1066,11 @@ xqc_conn_create_path_inner(xqc_connection_t *conn,
         return NULL;
     }
     xqc_log_event(conn->log, CON_PATH_ASSIGNED, path, conn);
+    if (path_id != XQC_INITIAL_PATH_ID
+        && conn->conn_type == XQC_CONN_TYPE_CLIENT)
+    {
+        xqc_log_event(conn->log, CON_PATH_CREATED, path);
+    }
     return path;
 }
 
@@ -1488,6 +1501,7 @@ xqc_conn_server_init_path_addr(xqc_connection_t *conn, uint64_t path_id,
                 return ret;
             }
         }
+        xqc_log_event(conn->log, CON_PATH_CREATED, path);
     }
     
     xqc_log(conn->engine->log, XQC_LOG_STATS, "|path:%ui|%s|", path_id, xqc_path_addr_str(path));

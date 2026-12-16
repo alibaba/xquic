@@ -1422,6 +1422,22 @@ xqc_crypto_stream_send(xqc_stream_t *stream,
                 stream->stream_send_offset += send_data_written;
                 packet_out->po_used_size += n_written;
 
+#ifdef XQC_ENABLE_EVENT_LOG
+                /*
+                 * The local transport parameters travel with ClientHello
+                 * or EncryptedExtensions. Wait for the socket write of
+                 * the final fragment before logging the advertisement.
+                 */
+                if (offset == buf->data_len && send_data_num == buf->data_len
+                    && ((c->conn_type == XQC_CONN_TYPE_CLIENT
+                         && pkt_type == XQC_PTYPE_INIT)
+                        || (c->conn_type == XQC_CONN_TYPE_SERVER
+                            && pkt_type == XQC_PTYPE_HSK)))
+                {
+                    packet_out->po_flag |= XQC_POF_QLOG_PARAMS_ON_SEND;
+                }
+#endif
+
                 xqc_usec_t now = xqc_monotonic_timestamp();
                 packet_out->po_sent_time = now;
                 xqc_long_packet_update_length(packet_out);

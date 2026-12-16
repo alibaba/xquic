@@ -82,6 +82,9 @@ xqc_qlog_event_2_level(xqc_log_type_t type)
     case CON_SPIN_BIM_UPDATED:
     case CON_CONNECTION_STATE_UPDATED:
     case CON_PATH_ASSIGNED:
+    case CON_PATH_CREATED:
+    case CON_PATH_ABANDONED:
+    case CON_PATH_STATUS_UPDATED:
         return EVENT_IMPORTANCE_BASE;
 
     case CON_MTU_UPDATED:
@@ -90,6 +93,7 @@ xqc_qlog_event_2_level(xqc_log_type_t type)
     case TRA_VERSION_INFORMATION:
     case TRA_ALPN_INFORMATION:
     case TRA_PARAMETERS_SET:
+    case TRA_PARAMETERS_ADVERTISED:
         return EVENT_IMPORTANCE_CORE;
 
     case TRA_PARAMETERS_RESTORED:
@@ -104,6 +108,7 @@ xqc_qlog_event_2_level(xqc_log_type_t type)
         return EVENT_IMPORTANCE_BASE;
 
     case TRA_PACKETS_ACKED:
+    case TRA_PACKET_ACKED:
     case TRA_DATAGRAM_DROPPED:
     case TRA_DATAGRAMS_SENT:
     case TRA_DATAGRAMS_RECEIVED:
@@ -180,6 +185,7 @@ qlog_importance_2_log_level(xqc_log_type_t type){
     case HTTP_FRAME_PARSED:
     case HTTP_FRAME_CREATED:
     case TRA_PACKETS_ACKED:
+    case TRA_PACKET_ACKED:
     case TRA_DATAGRAM_DROPPED:
     case TRA_DATAGRAMS_SENT:
     case TRA_DATAGRAMS_RECEIVED:
@@ -258,6 +264,12 @@ xqc_log_type_str(xqc_log_type_t type)
             [GEN_STATS]                         = "stats",
             [GEN_INFO]                          = "info",
             [GEN_DEBUG]                         = "debug",
+
+        [CON_PATH_CREATED] = "path_created",
+        [CON_PATH_ABANDONED] = "path_abandoned",
+        [CON_PATH_STATUS_UPDATED] = "path_status_updated",
+        [TRA_PARAMETERS_ADVERTISED] = "parameters_advertised",
+        [TRA_PACKET_ACKED] = "packet_acked",
     };
     return event_type2str[type];
 }
@@ -323,8 +335,33 @@ xqc_log_implement(xqc_log_t *log, xqc_log_type_t type, const char *func, const c
     /* if didn't set log callback, just return */
 }
 
+static void xqc_qlog_write(xqc_log_t *log, xqc_log_type_t type,
+                           const char *func, uint64_t path_id, const char *fmt,
+                           va_list args);
+
 void
-xqc_qlog_implement(xqc_log_t *log, xqc_log_type_t type, const char *func, const char *fmt, ...)
+xqc_qlog_implement(xqc_log_t *log, xqc_log_type_t type, const char *func,
+                   const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    xqc_qlog_write(log, type, func, XQC_UNKNOWN_PATH_ID, fmt, args);
+    va_end(args);
+}
+
+void
+xqc_qlog_path(xqc_log_t *log, xqc_log_type_t type, const char *func,
+              uint64_t path_id, const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    xqc_qlog_write(log, type, func, path_id, fmt, args);
+    va_end(args);
+}
+
+static void
+xqc_qlog_write(xqc_log_t *log, xqc_log_type_t type, const char *func,
+               uint64_t path_id, const char *fmt, va_list args)
 {
     /* do nothing if switch is off */
     if (log_disable) {
@@ -368,11 +405,11 @@ xqc_qlog_implement(xqc_log_t *log, xqc_log_type_t type, const char *func, const 
         p = xqc_sprintf(p, last, "|%s", func);
     }
 
-    /* log */
-    va_list args;
-    va_start(args, fmt);
+    /* draft-huitema-quic-qlog-multipath-00 Section 6. */
+    if (log->mp_ready && path_id <= XQC_MAX_UINT32_VALUE) {
+        p = xqc_sprintf(p, last, "|mp_ready:1|event_path_id:%ui", path_id);
+    }
     p = xqc_vsprintf(p, last, fmt, args);
-    va_end(args);
 
     if (p + 1 < last) {
         /* may use printf("%s") outside, add '\0' and don't count into size */

@@ -1671,6 +1671,9 @@ xqc_write_path_challenge_frame_to_packet(xqc_connection_t *conn,
                     path->app_path_status, 
                     xqc_frame_type_2_str(conn->engine, packet_out->po_frame_types));
             packet_out->po_used_size += ret;
+            xqc_log_event(conn->log, CON_PATH_STATUS_UPDATED, path,
+                          XQC_LOG_LOCAL_EVENT, path->app_path_status,
+                          path->app_path_status_send_seq_num);
         }        
     }
 
@@ -1950,6 +1953,8 @@ xqc_write_path_status_frame_to_packet(xqc_connection_t *conn, xqc_path_ctx_t *pa
     packet_out->po_used_size += ret;
     xqc_send_queue_move_to_high_pri(&packet_out->po_list, conn->conn_send_queue);
 
+    xqc_log_event(conn->log, CON_PATH_STATUS_UPDATED, path, XQC_LOG_LOCAL_EVENT,
+                  path->app_path_status, path->app_path_status_send_seq_num);
     xqc_log(conn->log, XQC_LOG_DEBUG, "|status=%d|", path->app_path_status);
 
     return XQC_OK;

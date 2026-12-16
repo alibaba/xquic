@@ -450,6 +450,8 @@ main(int argc, char *argv[])
                         xqc_test_engine_keys_configured_reset_key)
         || !CU_add_test(pSuite, "xqc_test_engine_keys_random_token_key",
                         xqc_test_engine_keys_random_token_key)
+        || !CU_add_test(pSuite, "xqc_test_engine_keys_server_without_config",
+                        xqc_test_engine_keys_server_without_config)
         || !CU_add_test(pSuite, "xqc_test_engine_keys_public_token_key_refused",
                         xqc_test_engine_keys_public_token_key_refused)
         || !CU_add_test(pSuite, "xqc_test_engine_drop_small_initial",

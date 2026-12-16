@@ -20,6 +20,9 @@
 /* the token key that an engine used when its config set none */
 #define XQC_TEST_PUBLIC_TOKEN_KEY "xquic token key"
 
+/* the length of a stateless reset key that an engine makes up */
+#define XQC_TEST_RANDOM_RESET_KEY_LEN 32
+
 /* defined in xqc_engine.c: the secret of a token key */
 void xqc_engine_initial_token_secret(unsigned char *src, uint16_t src_len,
                                      unsigned char *dst);
@@ -223,6 +226,47 @@ xqc_test_engine_keys_random_token_key(void)
     xqc_engine_destroy(conn1->engine);
     xqc_engine_destroy(conn2->engine);
     xqc_test_clock_stop();
+}
+
+/*
+ * A server engine created without a config (engine_config NULL) makes up
+ * its stateless reset key and the secrets of its token keys too, rather than
+ * keeping the all-zero secrets of an engine that no config set, with which
+ * anyone can make the address validation tokens it accepts. Two such engines
+ * have different ones.
+ */
+void
+xqc_test_engine_keys_server_without_config(void)
+{
+    static const unsigned char zero[XQC_TOKEN_SECRET_LEN] = {0};
+    xqc_engine_t              *engine1 = test_create_engine_server();
+    xqc_engine_t              *engine2 = test_create_engine_server();
+
+    CU_ASSERT_FATAL(engine1 != NULL && engine2 != NULL);
+    CU_ASSERT(engine1->eng_type == XQC_ENGINE_SERVER);
+    CU_ASSERT(engine1->config->reset_token_keylen
+              == XQC_TEST_RANDOM_RESET_KEY_LEN);
+    CU_ASSERT(xqc_test_keys_drawn(engine1, engine1->config->reset_token_key,
+                                  XQC_TEST_RANDOM_RESET_KEY_LEN));
+    CU_ASSERT(memcmp(engine1->config->reset_token_key,
+                     engine2->config->reset_token_key,
+                     XQC_TEST_RANDOM_RESET_KEY_LEN)
+              != 0);
+
+    for (int i = 0; i < XQC_TOKEN_MAX_KEY_VERSION; i++) {
+        CU_ASSERT(memcmp(engine1->token_secret_list[i], zero, sizeof(zero))
+                  != 0);
+        CU_ASSERT(xqc_test_keys_drawn(engine1, engine1->token_secret_list[i],
+                                      XQC_TOKEN_SECRET_LEN));
+        CU_ASSERT(xqc_test_keys_drawn(engine2, engine2->token_secret_list[i],
+                                      XQC_TOKEN_SECRET_LEN));
+        CU_ASSERT(memcmp(engine1->token_secret_list[i],
+                         engine2->token_secret_list[i], XQC_TOKEN_SECRET_LEN)
+                  != 0);
+    }
+
+    xqc_engine_destroy(engine1);
+    xqc_engine_destroy(engine2);
 }
 
 /*

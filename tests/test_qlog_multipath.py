@@ -2,7 +2,8 @@
 
 import json
 from pathlib import Path
-import subprocess
+# Exercise the repository's CLI with the current Python interpreter.
+import subprocess  # nosec B404
 import sys
 import tempfile
 import unittest
@@ -34,7 +35,9 @@ class MultipathExport(unittest.TestCase):
                     args.extend(["--" + flag, str(source)])
             if not legacy:
                 args.extend(["--schema", "multipath-00"])
-            result = subprocess.run(args, capture_output=True, text=True, check=True)
+            # Fixtures supply file contents only. No shell or user-supplied arguments.
+            result = subprocess.run(  # nosec B603
+                args, capture_output=True, text=True, check=True)
             self.errors = result.stderr
             return json.loads(output.read_text(encoding="utf-8"))
 

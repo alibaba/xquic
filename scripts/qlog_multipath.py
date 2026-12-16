@@ -60,36 +60,50 @@ def packet_data(name, fields):
     return kind, {"header": header}
 
 
-def state_data(name, fields):
-    data = {}
-    if name in ("parameters_set", "path_abandoned", "path_status_updated"):
-        data["initiator"] = choice(fields, "initiator", ("local", "remote"))
-
+def multipath_state_data(name, fields):
+    if name == "path_created":
+        return {}
+    data = {"initiator": choice(fields, "initiator", ("local", "remote"))}
     if name == "parameters_set" and "initial_max_path_id" in fields:
         data["initial_max_path_id"] = number(fields, "initial_max_path_id", 32)
     elif name == "path_abandoned" and "error_code" in fields:
         data["error_code"] = number(fields, "error_code")
     elif name == "path_status_updated":
-        for key in ("new", "old"):
-            if key == "new" or key in fields:
-                data[key] = choice(fields, key, ("available", "backup"))
+        preferences = ("available", "backup")
+        data["new"] = choice(fields, "new", preferences)
+        if "old" in fields:
+            data["old"] = choice(fields, "old", preferences)
         if "sequence_number" in fields:
             data["sequence_number"] = number(fields, "sequence_number")
-    elif name == "recovery_parameters_set":
+    return data
+
+
+def recovery_metrics(fields):
+    data = {}
+    for key, target in (("cwnd", "congestion_window"),
+                        ("inflight", "bytes_in_flight")):
+        if key in fields:
+            data[target] = number(fields, key, 64)
+    for key, target in (("srtt", "smoothed_rtt"), ("latest_rtt", "latest_rtt"),
+                        ("ctl_rttvar", "rtt_variance"), ("min_rtt", "min_rtt")):
+        if key in fields:
+            data[target] = number(fields, key, 64) / 1000
+    if "pto_count" in fields:
+        data["pto_count"] = number(fields, "pto_count", 16)
+    return data
+
+
+def state_data(name, fields):
+    if name in PATHS or name == "parameters_set":
+        return multipath_state_data(name, fields)
+    if name == "recovery_metrics_updated":
+        return recovery_metrics(fields)
+
+    data = {}
+    if name == "recovery_parameters_set":
         data["timer_granularity"] = number(fields, "timer_granularity", 16)
         if "initial_rtt" in fields:
             data["initial_rtt"] = number(fields, "initial_rtt", 64)
-    elif name == "recovery_metrics_updated":
-        for key, target in (("cwnd", "congestion_window"),
-                            ("inflight", "bytes_in_flight")):
-            if key in fields:
-                data[target] = number(fields, key, 64)
-        for key, target in (("srtt", "smoothed_rtt"), ("latest_rtt", "latest_rtt"),
-                            ("ctl_rttvar", "rtt_variance"), ("min_rtt", "min_rtt")):
-            if key in fields:
-                data[target] = number(fields, key, 64) / 1000
-        if "pto_count" in fields:
-            data["pto_count"] = number(fields, "pto_count", 16)
     elif name == "congestion_state_updated":
         data["new"] = fields["new_state"]
     elif name == "timer_updated":

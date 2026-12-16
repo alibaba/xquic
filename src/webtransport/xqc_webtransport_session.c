@@ -3,6 +3,7 @@
  */
 #include "src/webtransport/xqc_webtransport_session.h"
 #include "src/webtransport/xqc_webtransport_conn.h"
+#include "src/webtransport/xqc_webtransport_dgram.h"
 #include "src/webtransport/xqc_webtransport_stream.h"
 #include "src/webtransport/xqc_webtransport_request_adapter.h"
 #include "src/http3/xqc_h3_conn.h"
@@ -162,7 +163,22 @@ xqc_wt_session_is_writable(xqc_wt_session_t *session)
 const xqc_webtransport_stream_callbacks_t *
 xqc_wt_session_get_stream_callbacks(xqc_wt_session_t *session)
 {
-    return &session->wt_conn->ctx->stream_cbs;
+    return session->binding ? &session->binding->stream_cbs
+                            : &session->wt_conn->ctx->stream_cbs;
+}
+
+const xqc_webtransport_dgram_callbacks_t *
+xqc_wt_session_get_dgram_callbacks(xqc_wt_session_t *session)
+{
+    return session->binding ? &session->binding->dgram_cbs
+                            : &session->wt_conn->ctx->dgram_cbs;
+}
+
+void *
+xqc_wt_session_get_binding_user_data(xqc_wt_session_t *session)
+{
+    return session->binding ? session->binding_data
+                            : xqc_wt_session_get_callback_user_data(session);
 }
 
 void *
@@ -170,6 +186,22 @@ xqc_wt_session_get_callback_user_data(xqc_wt_session_t *session)
 {
     xqc_h3_conn_t *h3c = xqc_wt_session_get_h3_conn(session);
     return h3c ? xqc_h3_conn_get_user_data(h3c) : NULL;
+}
+
+xqc_int_t
+xqc_wt_session_set_user_data(xqc_wt_session_t *session, void *user_data)
+{
+    if (!session) {
+        return -XQC_EPARAM;
+    }
+    session->user_data = user_data;
+    return XQC_OK;
+}
+
+void *
+xqc_wt_session_get_user_data(xqc_wt_session_t *session)
+{
+    return session ? session->user_data : NULL;
 }
 
 void
@@ -182,9 +214,10 @@ xqc_wt_session_notify_closed(xqc_wt_session_t *session)
     session->close_notified = XQC_TRUE;
     xqc_wt_session_close_streams(session);
     xqc_wt_ctx_t *ctx = session->wt_conn->ctx;
-    if ((session->open || session->client)
+    if ((session->upper_layer_exists || session->client)
         && ctx->session_cbs.webtransport_session_close_notify)
     {
+        session->upper_layer_exists = XQC_FALSE;
         ctx->session_cbs.webtransport_session_close_notify(
             session, NULL, &session->wt_conn->cid,
             xqc_wt_session_get_callback_user_data(session));
@@ -204,6 +237,13 @@ xqc_wt_session_destroy(xqc_wt_session_t *session)
     xqc_wt_conn_unregister_session(session->wt_conn, session->session_id);
     xqc_free(session->client_authority);
     xqc_free(session->client_protocols);
+    if (session->client_headers) {
+        /* Free each combined name/value block once, via its name pointer. */
+        for (size_t i = 0; i < session->client_headers->count; i++) {
+            xqc_free(session->client_headers->fields[i].name.iov_base);
+        }
+        xqc_free(session->client_headers);
+    }
     xqc_free(session->application_protocol);
     xqc_free(session);
 }
@@ -243,10 +283,17 @@ xqc_wt_session_flush(xqc_wt_session_t *session)
         return session->send_len ? -XQC_ESTATE : XQC_OK;
     }
     for (;;) {
-        if (session->send_offset == session->send_len && !session->send_fin
-            && !xqc_wt_session_prepare_flow_credit(session))
-        {
-            return XQC_OK;
+        if (session->send_offset == session->send_len && !session->send_fin) {
+            if (!session->closed && session->binding
+                && session->binding->writable)
+            {
+                session->binding->writable(session, session->binding_data);
+            }
+            if (session->closed
+                || !xqc_wt_session_prepare_flow_credit(session))
+            {
+                return XQC_OK;
+            }
         }
         ssize_t sent = xqc_h3_request_send_body(
             session->request, session->send_buf + session->send_offset,
@@ -263,6 +310,9 @@ xqc_wt_session_flush(xqc_wt_session_t *session)
         session->send_len = 0;
         session->send_fin = XQC_FALSE;
         if (fin) {
+            if (!session->peer_closed) {
+                xqc_wt_session_close_streams(session);
+            }
             return XQC_OK;
         }
     }
@@ -375,7 +425,10 @@ xqc_wt_session_close_with_error(xqc_wt_session_t *session,
     if (session->send_len) {
         return -XQC_EAGAIN;
     }
-    /* draft-ietf-webtrans-http3-16 Section 6: CLOSE capsule then FIN. */
+    /*
+     * Draft-07 §5 and draft-16 §6: put CLOSE and FIN on the CONNECT
+     * before sending SESSION_GONE on associated streams.
+     */
     session->close_error = error;
     if (reason_len) {
         memcpy(session->close_reason, reason, reason_len);
@@ -392,8 +445,12 @@ xqc_wt_session_close_with_error(xqc_wt_session_t *session,
     session->send_len = n + reason_len;
     session->send_fin = XQC_TRUE;
     session->closed = XQC_TRUE;
-    xqc_wt_session_close_streams(session);
-    return xqc_wt_session_flush(session);
+    xqc_wt_dgram_purge(session);
+    xqc_int_t ret = xqc_wt_session_flush(session);
+    if (ret < 0) {
+        xqc_wt_session_close_streams(session);
+    }
+    return ret;
 }
 
 xqc_int_t
@@ -413,6 +470,11 @@ xqc_wt_session_drain(xqc_wt_session_t *session)
     }
     if (session->send_len) {
         return -XQC_EAGAIN;
+    }
+    if (xqc_wt_conn_is_draft2(session->wt_conn)) {
+        /* Draft-02 Section 5 defines only the CLOSE capsule. */
+        session->draining = XQC_TRUE;
+        return XQC_OK;
     }
     size_t n = xqc_wt_put_varint(
         XQC_WT_DRAIN_CAPSULE, session->send_buf, sizeof(session->send_buf));

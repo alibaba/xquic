@@ -5503,40 +5503,37 @@ xqc_client_close_wait_rttvar_drop(user_conn_t *user_conn)
 
 /*
  * With -n, each further request starts from the close notification of the
- * previous one. xquic delivers it at the stream_close_time that it saved when
- * both directions of the stream were done, 3 * PTO later
- * (xqc_stream_maybe_need_close()), and sends nothing meanwhile, so that wait
- * is not idle time. While requests remain, count the idle time from the
- * latest saved deadline: the PTO can decrease after a deadline is saved, so
- * it cannot be recomputed here. A connection that stays silent is still
- * closed one idle timeout after that deadline. In this client, both
- * stream_close_time and g_last_sock_op_time come from xqc_now().
+ * previous one. xquic delivers it when its STREAM_CLOSE timer expires, at the
+ * stream_close_time that it saved when both directions of the stream were
+ * done, 3 * PTO later (xqc_stream_maybe_need_close()), and sends nothing
+ * meanwhile, so that wait is not idle time. While requests remain, count the
+ * idle time from the timer's deadline when it is later than the last socket
+ * operation: the PTO can decrease after a deadline is saved, so it cannot be
+ * recomputed here. A connection that stays silent is still closed one idle
+ * timeout after that deadline. In this client, both the timer's expire_time
+ * and g_last_sock_op_time come from xqc_now().
  */
 static xqc_usec_t
 xqc_client_idle_start(user_conn_t *user_conn)
 {
     xqc_connection_t *conn;
-    xqc_stream_t     *stream;
-    xqc_list_head_t  *pos;
-    xqc_usec_t        start;
+    xqc_timer_t      *timer;
 
-    start = g_last_sock_op_time;
     if (g_req_cnt >= g_req_max) {
-        return start;
+        return g_last_sock_op_time;
     }
 
     conn = xqc_client_find_conn(user_conn);
     if (conn == NULL) {
-        return start;
+        return g_last_sock_op_time;
     }
 
-    xqc_list_for_each(pos, &conn->conn_closing_streams)
-    {
-        stream = xqc_list_entry(pos, xqc_stream_t, closing_stream_list);
-        start = xqc_max(start, stream->stream_close_time);
+    timer = &conn->conn_timer_manager.timer[XQC_TIMER_STREAM_CLOSE];
+    if (!timer->timer_is_set || timer->expire_time <= g_last_sock_op_time) {
+        return g_last_sock_op_time;
     }
 
-    return start;
+    return timer->expire_time;
 }
 
 static void

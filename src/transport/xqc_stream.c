@@ -690,6 +690,12 @@ xqc_create_stream_with_conn(xqc_connection_t *conn, xqc_stream_id_t stream_id,
     return stream;
 
 error:
+    /*
+     * The application learns of a stream from stream_create_notify or from
+     * the stream returned, and of neither here: its close callback must not
+     * run on the user data that the caller still owns, or on NULL.
+     */
+    stream->stream_flag |= XQC_STREAM_FLAG_DISCARDED;
 
     if (stream_id == XQC_UNDEFINE_STREAM_ID) {
         xqc_destroy_unannounced_stream(stream);

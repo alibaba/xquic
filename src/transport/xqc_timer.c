@@ -135,7 +135,7 @@ xqc_timer_path_mtu_validation_timeout(xqc_timer_type_t type, xqc_usec_t now,
 {
     xqc_send_ctl_t *send_ctl = (xqc_send_ctl_t *)user_data;
 
-    xqc_path_mtu_validation_timeout(send_ctl->ctl_path);
+    xqc_path_mtu_validation_timeout(send_ctl->ctl_path, now);
 }
 
 void

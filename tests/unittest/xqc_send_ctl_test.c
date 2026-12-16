@@ -615,28 +615,67 @@ xqc_test_new_path_mtu_validation(void)
         xqc_test_new_path_remove(path);
     }
 
-    /* no PATH_RESPONSE to the expanded PATH_CHALLENGE in time */
+    /*
+     * no PATH_RESPONSE to the expanded PATH_CHALLENGE in time: the path is
+     * challenged again, with the same data, for another validation time,
+     * XQC_PATH_MTU_MAX_PROBE_RETRIES times, and then the server stops using
+     * it
+     */
     path = xqc_test_new_path_validating(conn, XQC_TRUE, first);
     timer = &path->path_send_ctl->path_timer_manager
                  .timer[XQC_TIMER_PATH_MTU_VALIDATION];
     CU_ASSERT_FALSE(xqc_test_path_response_ignored(conn, first));
     CU_ASSERT_EQUAL(path->path_mtu_state, XQC_PATH_MTU_VALIDATING);
     CU_ASSERT_EQUAL(conn->active_path_count, 2);
-    expiry = timer->expire_time;
+    xqc_memcpy(second, path->path_challenge_data, sizeof(second));
 
-    xqc_test_clock_set(expiry - 1);
-    xqc_timer_expire(&path->path_send_ctl->path_timer_manager,
-                     xqc_test_clock_now());
-    CU_ASSERT_EQUAL(path->path_mtu_state, XQC_PATH_MTU_VALIDATING);
-    CU_ASSERT_EQUAL(path->path_state, XQC_PATH_STATE_ACTIVE);
+    for (int retry = 1; retry <= XQC_PATH_MTU_MAX_PROBE_RETRIES; retry++) {
+        expiry = timer->expire_time;
+        queued = xqc_test_queued_path_challenges(conn);
 
-    xqc_test_clock_set(expiry);
+        xqc_test_clock_set(expiry - 1);
+        xqc_timer_expire(&path->path_send_ctl->path_timer_manager,
+                         xqc_test_clock_now());
+        CU_ASSERT_EQUAL(path->path_mtu_probe_retries, retry - 1);
+        CU_ASSERT_EQUAL(xqc_test_queued_path_challenges(conn), queued);
+
+        xqc_test_clock_set(expiry);
+        xqc_timer_expire(&path->path_send_ctl->path_timer_manager,
+                         xqc_test_clock_now());
+        CU_ASSERT_EQUAL(path->path_mtu_state, XQC_PATH_MTU_VALIDATING);
+        CU_ASSERT_EQUAL(path->path_state, XQC_PATH_STATE_ACTIVE);
+        CU_ASSERT_EQUAL(path->path_mtu_probe_retries, retry);
+        CU_ASSERT_EQUAL(xqc_test_queued_path_challenges(conn), queued + 1);
+        CU_ASSERT(memcmp(path->path_challenge_data, second, sizeof(second))
+                  == 0);
+        CU_ASSERT(timer->timer_is_set);
+        CU_ASSERT_EQUAL(timer->expire_time,
+                        expiry + xqc_path_get_validation_timeout(path));
+    }
+
+    xqc_test_clock_set(timer->expire_time);
     xqc_timer_expire(&path->path_send_ctl->path_timer_manager,
                      xqc_test_clock_now());
     CU_ASSERT_EQUAL(path->path_mtu_state, XQC_PATH_MTU_UNVALIDATED);
     CU_ASSERT_EQUAL(path->path_state, XQC_PATH_STATE_CLOSING);
     CU_ASSERT_EQUAL(xqc_test_queued_frames(conn, XQC_FRAME_BIT_PATH_ABANDON),
                     1);
+    xqc_test_new_path_remove(path);
+
+    /* a PATH_RESPONSE after the path is challenged again validates its MTU */
+    path = xqc_test_new_path_validating(conn, XQC_TRUE, first);
+    timer = &path->path_send_ctl->path_timer_manager
+                 .timer[XQC_TIMER_PATH_MTU_VALIDATION];
+    CU_ASSERT_FALSE(xqc_test_path_response_ignored(conn, first));
+    xqc_memcpy(second, path->path_challenge_data, sizeof(second));
+    xqc_test_clock_set(timer->expire_time);
+    xqc_timer_expire(&path->path_send_ctl->path_timer_manager,
+                     xqc_test_clock_now());
+    CU_ASSERT_EQUAL(path->path_mtu_probe_retries, 1);
+    CU_ASSERT_FALSE(xqc_test_path_response_ignored(conn, second));
+    CU_ASSERT_EQUAL(path->path_mtu_state, XQC_PATH_MTU_VALIDATED);
+    CU_ASSERT_FALSE(timer->timer_is_set);
+    CU_ASSERT_EQUAL(path->path_state, XQC_PATH_STATE_ACTIVE);
     xqc_test_new_path_remove(path);
 
     xqc_engine_destroy(conn->engine);

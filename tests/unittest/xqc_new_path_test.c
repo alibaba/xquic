@@ -643,8 +643,10 @@ xqc_test_np_drop_challenge_ack_and_mtu(xqc_test_np_t *t, xqc_bool_t from_server,
  * RFC 9000 Sections 8.2.3, 8.2.4 and 14: no PATH_RESPONSE comes back to the
  * expanded PATH_CHALLENGE that follows the validation of path 1 by an
  * unexpanded one, as on a path whose MTU is under 1200 bytes. The server
- * does not validate the path MTU, and once the time of a path validation
- * has run out, it abandons the path, which the client closes too.
+ * does not validate the path MTU: each time the time of a path validation,
+ * 2.325 s here, runs out, it challenges the path again, and once it has done
+ * so XQC_PATH_MTU_MAX_PROBE_RETRIES times, it abandons the path, which the
+ * client closes too.
  */
 void
 xqc_test_new_path_mtu_probe_lost(void)
@@ -661,16 +663,88 @@ xqc_test_new_path_mtu_probe_lost(void)
     CU_ASSERT(t->short_budget > 0);
     CU_ASSERT(t->server_validated);
     CU_ASSERT(!t->amplified);
+
+    /* still in use, challenged again */
+    server_path = xqc_test_np_path(t->server_conn);
+    CU_ASSERT(server_path != NULL
+              && server_path->path_mtu_state == XQC_PATH_MTU_VALIDATING
+              && server_path->path_mtu_probe_retries >= 1
+              && server_path->path_state == XQC_PATH_STATE_ACTIVE);
+
+    xqc_test_np_run(t, g_np_now + 7000000);
+
     /* the first PATH_CHALLENGE, and the expanded ones after it */
-    CU_ASSERT(t->server_dropped >= 2);
+    CU_ASSERT(t->server_dropped >= 2 + XQC_PATH_MTU_MAX_PROBE_RETRIES);
 
     server_path = xqc_test_np_path(t->server_conn);
     client_path = xqc_test_np_path(t->client_conn);
     CU_ASSERT(server_path != NULL
               && server_path->path_mtu_state == XQC_PATH_MTU_UNVALIDATED
+              && server_path->path_mtu_probe_retries
+                     == XQC_PATH_MTU_MAX_PROBE_RETRIES
               && server_path->path_state >= XQC_PATH_STATE_CLOSING);
     CU_ASSERT(client_path != NULL
               && client_path->path_state >= XQC_PATH_STATE_CLOSING);
+
+    xqc_test_np_close(t);
+}
+
+/*
+ * The losses of xqc_test_np_drop_challenge_and_ack(), and those of the
+ * client's datagrams of 1200 bytes or more on path 1, its PATH_RESPONSE among
+ * them, while the server validates the path MTU with its first expanded
+ * PATH_CHALLENGE, which arrives and is acknowledged
+ */
+static xqc_bool_t
+xqc_test_np_drop_first_mtu_response(xqc_test_np_t *t, xqc_bool_t from_server,
+                                    size_t len)
+{
+    xqc_path_ctx_t *path = xqc_test_np_path(t->server_conn);
+
+    if (!from_server && len >= XQC_QUIC_MIN_MSS && path != NULL
+        && path->path_mtu_state == XQC_PATH_MTU_VALIDATING
+        && path->path_mtu_probe_retries == 0)
+    {
+        return XQC_TRUE;
+    }
+
+    return xqc_test_np_drop_challenge_and_ack(t, from_server, len);
+}
+
+/*
+ * RFC 9000 Sections 8.2.3 and 8.2.4: the client's PATH_RESPONSE to the
+ * expanded PATH_CHALLENGE that follows the validation of path 1 by an
+ * unexpanded one is lost, while that PATH_CHALLENGE arrived and was
+ * acknowledged, so that no copy of it is in flight to be sent again. When the
+ * time of the path validation runs out, the server challenges the path
+ * again, and the PATH_RESPONSE to that one validates the path MTU: the path
+ * stays in use.
+ */
+void
+xqc_test_new_path_mtu_response_lost(void)
+{
+    xqc_test_np_t  *t = xqc_test_np_open(xqc_test_np_drop_first_mtu_response);
+    xqc_path_ctx_t *client_path, *server_path;
+
+    if (t == NULL) {
+        return;
+    }
+
+    xqc_test_np_run(t, g_np_now + 5000000);
+
+    CU_ASSERT(t->server_validated);
+    CU_ASSERT(!t->amplified);
+    /* the client's first unexpanded datagram, and its PATH_RESPONSE */
+    CU_ASSERT(t->client_dropped >= 2);
+
+    server_path = xqc_test_np_path(t->server_conn);
+    client_path = xqc_test_np_path(t->client_conn);
+    CU_ASSERT(server_path != NULL
+              && server_path->path_mtu_state == XQC_PATH_MTU_VALIDATED
+              && server_path->path_mtu_probe_retries == 1
+              && server_path->path_state == XQC_PATH_STATE_ACTIVE);
+    CU_ASSERT(client_path != NULL
+              && client_path->path_state == XQC_PATH_STATE_ACTIVE);
 
     xqc_test_np_close(t);
 }

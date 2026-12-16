@@ -108,6 +108,12 @@ typedef enum {
     XQC_PATH_MTU_VALIDATED,
 } xqc_path_mtu_state_t;
 
+/*
+ * the expanded PATH_CHALLENGE frames that a path sends again when the time
+ * of a path validation runs out, as for the MTU of a NAT rebinding
+ */
+#define XQC_PATH_MTU_MAX_PROBE_RETRIES XQC_REBINDING_MAX_MTU_PROBE_RETRIES
+
 typedef struct {
     /* Path lifetime statistics are preserved when a candidate is cleared. */
     uint32_t              count;
@@ -217,6 +223,7 @@ struct xqc_path_ctx_s {
      */
     xqc_bool_t           path_challenge_unpadded;
     xqc_path_mtu_state_t path_mtu_state;
+    uint32_t             path_mtu_probe_retries;
 
     /* 
      * Record pkt receive timestamp info. Null if local 
@@ -331,7 +338,7 @@ xqc_bool_t xqc_path_on_response(xqc_path_ctx_t      *path,
 
 void xqc_path_validate(xqc_path_ctx_t *path);
 
-void xqc_path_mtu_validation_timeout(xqc_path_ctx_t *path);
+void xqc_path_mtu_validation_timeout(xqc_path_ctx_t *path, xqc_usec_t now);
 
 xqc_int_t xqc_conn_is_current_mp_version_supported(xqc_multipath_version_t mp_version);
 

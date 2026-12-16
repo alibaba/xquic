@@ -235,23 +235,48 @@ xqc_path_challenge_mtu(xqc_path_ctx_t *path)
 }
 
 /*
- * The time of the validation of the path MTU ran out with no PATH_RESPONSE
- * to the expanded PATH_CHALLENGE: the path is taken not to carry datagrams
- * of 1200 bytes, and the endpoint stops using it (RFC 9000 Section 14), as
- * for a failed path validation, but for the only active path of the
- * connection.
+ * The time of a validation of the path MTU ran out with no PATH_RESPONSE to
+ * the expanded PATH_CHALLENGE. Its datagram may have arrived and only the
+ * PATH_RESPONSE been lost, which leaves no PATH_CHALLENGE in flight to send
+ * again, so, as for the MTU of a NAT rebinding, the path is challenged again,
+ * up to XQC_PATH_MTU_MAX_PROBE_RETRIES times, with the same data: a late
+ * PATH_RESPONSE to an earlier copy still validates the path MTU. After that,
+ * the path is taken not to carry datagrams of 1200 bytes, and the endpoint
+ * stops using it (RFC 9000 Section 14), as for a failed path validation, but
+ * for the only active path of the connection.
  */
 void
-xqc_path_mtu_validation_timeout(xqc_path_ctx_t *path)
+xqc_path_mtu_validation_timeout(xqc_path_ctx_t *path, xqc_usec_t now)
 {
     xqc_connection_t *conn = path->parent_conn;
+    xqc_int_t         ret;
 
     if (path->path_mtu_state != XQC_PATH_MTU_VALIDATING) {
         return;
     }
 
+    if (path->path_state == XQC_PATH_STATE_ACTIVE
+        && path->path_mtu_probe_retries < XQC_PATH_MTU_MAX_PROBE_RETRIES)
+    {
+        path->path_mtu_probe_retries++;
+        xqc_timer_set(&path->path_send_ctl->path_timer_manager,
+                      XQC_TIMER_PATH_MTU_VALIDATION, now,
+                      xqc_path_get_validation_timeout(path));
+        ret = xqc_write_path_challenge_frame_to_packet(conn, path, XQC_FALSE);
+        if (ret != XQC_OK) {
+            xqc_log(conn->log, XQC_LOG_ERROR,
+                    "|path MTU challenge error|path:%ui|ret:%d|", path->path_id,
+                    ret);
+        }
+
+        xqc_log(conn->log, XQC_LOG_DEBUG,
+                "|path MTU challenge again|path:%ui|retries:%ud|",
+                path->path_id, path->path_mtu_probe_retries);
+        return;
+    }
+
     path->path_mtu_state = XQC_PATH_MTU_UNVALIDATED;
-    xqc_log(conn->log, XQC_LOG_ERROR,
+    xqc_log(conn->log, XQC_LOG_INFO,
             "|path MTU validation failed|path:%ui|state:%d|"
             "active_path_count:%ud|",
             path->path_id, path->path_state, conn->active_path_count);

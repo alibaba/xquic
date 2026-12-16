@@ -77,6 +77,38 @@ typedef struct xqc_pn_ctl_s {
 
 } xqc_pn_ctl_t;
 
+/*
+ * RFC 9002 Section 5.1 takes an RTT sample from the send time of an ACK
+ * frame's Largest Acknowledged once that packet number is newly
+ * acknowledged. A packet on the unacked list holds both for its own packet
+ * number. A record holds them for a packet number whose packet is not on
+ * the list: a packet that is not ack-eliciting, from the time it is sent,
+ * and an ack-eliciting packet released from the list before its own packet
+ * number was acknowledged, such as an original whose last copy was
+ * acknowledged. A path keeps its last XQC_RELEASED_PN_N records; the packet
+ * numbers of the records overwritten have no send time any more. Neither do
+ * those of the records dropped as lost once XQC_RELEASED_PN_MAX_MISSES ACK
+ * frames left them out between their smallest and largest acknowledged
+ * packet numbers, as each frame would check them again.
+ */
+#define XQC_RELEASED_PN_N 16
+#define XQC_RELEASED_PN_MAX_MISSES 3
+
+typedef enum {
+    XQC_RELEASED_PN_USED = 1 << 0,
+    XQC_RELEASED_PN_ACK_ELICITING = 1 << 1,
+    XQC_RELEASED_PN_IGNORE_RTT = 1 << 2, /* a PMTUD probe */
+    XQC_RELEASED_PN_ACKED = 1 << 3,
+} xqc_released_pn_flag_t;
+
+typedef struct xqc_released_pn_s {
+    xqc_packet_number_t pkt_num;
+    xqc_usec_t          sent_time;
+    uint8_t             pns;
+    uint8_t             flags;
+    uint8_t             misses;
+} xqc_released_pn_t;
+
 typedef struct xqc_send_ctl_s {
     xqc_connection_t            *ctl_conn;
     xqc_path_ctx_t              *ctl_path;
@@ -86,6 +118,12 @@ typedef struct xqc_send_ctl_s {
 
     /* sending time of largest packet */
     xqc_usec_t                  ctl_largest_acked_sent_time[XQC_PNS_N];
+
+    /* a ring of the records of xqc_released_pn_t, the oldest one next */
+    xqc_released_pn_t           ctl_released_pns[XQC_RELEASED_PN_N];
+    uint32_t                    ctl_released_pn_next;
+    /* the number of records of each space not acknowledged yet */
+    uint32_t                    ctl_released_pn_unacked[XQC_PNS_N];
 
     /* largest packet number of the received packets in packet_in */
     xqc_packet_number_t         ctl_largest_received[XQC_PNS_N];
@@ -244,6 +282,9 @@ void xqc_send_ctl_decrease_inflight(xqc_connection_t *conn, xqc_packet_out_t *pa
 void xqc_send_ctl_on_pns_discard(xqc_send_ctl_t *send_ctl, xqc_pkt_num_space_t pns);
 
 void xqc_send_ctl_on_packet_sent(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc_packet_out_t *packet_out, xqc_usec_t now);
+
+void xqc_send_ctl_on_unacked_released(xqc_connection_t *conn,
+                                      xqc_packet_out_t *packet_out);
 
 int xqc_send_ctl_on_ack_received (xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc_send_queue_t *send_queue, xqc_ack_info_t *const ack_info, xqc_usec_t ack_recv_time, xqc_bool_t ack_on_same_path);
 

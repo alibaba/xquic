@@ -1,286 +1,49 @@
 # Harness Decision Records
 
-Record only decisions with ongoing harness impact.
+## ADR-H001: Public harness and optional private context
 
-## ADR-H001: Split Harness Docs by Public/Private and Common/Custom
+Repository instructions are shared across contributors and tools. Keep the
+public harness portable and put optional environment material in ignored
+`harness/private/`. The [context rules](../development/coding.md#public-and-private-context) define
+the current boundaries.
 
-Status: Accepted
+## ADR-H002: Select context by task and path
 
-Date: 2026-07-29
+Duplicating procedures across startup, prose maps, and scripts increased
+drift. Keep startup short and maintain the machine route in
+[routing.yml](../routing.yml). Use task and path selection to disclose
+required documents, references, and skill triggers progressively.
 
-Context:
-- The harness must support reusable open-source guidance and repository-specific
-  XQUIC guidance.
-- Some environments may need private adapters or runbooks that should not be
-  committed.
-- Agents need a stable way to decide whether a rule is reusable, project
-  specific, or private.
+## ADR-H003: Keep resumable evidence independent of builds
 
-Decision:
-- Use `harness/docs/README.md` to explain the four-quadrant model:
-  public common, public custom, private common, and private custom.
-- Keep committed `harness/` public/open by default.
-- Keep closed-source content under ignored `harness/private/`.
-- Keep routing data in `harness/spec/harness-manifest.yml`.
+Build cleanup can discard compiler and test outputs while work is still
+active. Save task state or review evidence needed after cleanup using the
+[local state contract](../config/run-state.md). Promote verified reusable
+conclusions to their owning source.
 
-Consequences:
-- Agents can extend the harness without mixing private context into public docs.
-- New reusable skills should live under `harness/skills/`.
-- New XQUIC-specific facts should live under `harness/spec/` or the manifest.
-- Private assumptions must be optional unless explicitly supplied by the user.
+## ADR-H004: Keep Git and PR skills purpose-bound
 
-Update triggers:
-- Revisit if the repository adopts a different public/private split or if
-  private content must be packaged separately.
+Branch publication, PR formatting, readiness review, comment fixes, and CI
+diagnosis interact with different inputs and permissions. Keep their triggers
+separate. The [delivery gate](../development/delivery.md) owns PR requirements.
 
-Evidence:
-- `harness/README.md`
-- `harness/docs/README.md`
-- `harness/spec/harness-behavior.md`
-- `harness/spec/harness-manifest.yml`
-- `harness/scripts/xqc_harness_check.sh`
+## ADR-H005: Assign authority by document meaning
 
-## ADR-H002: Use Five Harness Loading Layers
+Audience and load order can change independently of authority. A module
+contract needs one owner even when referenced by several tasks. Keep
+accepted rationale here and link the applicable rule in the
+[documentation authority guide](../development/coding.md#authority).
 
-Status: Accepted
+## ADR-H006: Derive contributor configuration from Git
 
-Date: 2026-07-30
+Remote names, writable forks, usernames, and workspace locations vary.
+Infer them from current Git state and the request. A public repository
+identifier can identify upstream evidence; it does not choose where to push.
+The [safe-push skill](../skills/xquic-safe-push/SKILL.md) owns the operation.
 
-Context:
-- Agents need a small always-injected prompt plus enough structure to fetch
-  detailed context only when a task needs it.
-- Repeating task procedures in root docs, explanatory docs, skills, and
-  scripts makes the harness harder to update safely.
-- Machine-readable routing must be separated from explanatory rationale.
+## ADR-H007: Route endpoint cases through native groups
 
-Decision:
-- Keep `AGENTS.md` as the strong injection layer.
-- Put detailed workflows in on-demand pipelines, skills, and specs.
-- Keep path, module, docs, tests, feature flags, and validation routing in the
-  manifest as the machine mapping layer.
-- Keep durable explanations in `harness/docs/`, design rationale in
-  `harness/decisions/`, and avoid duplicating procedural workflows.
-- Enforce reference consistency through `harness/scripts/xqc_harness_check.sh`.
-
-Consequences:
-- Root prompt size stays bounded.
-- Agents can load narrow context for the current task.
-- Harness edits must update both references and self-checks when the layer
-  contract changes.
-
-Evidence:
-- `AGENTS.md`
-- `harness/docs/README.md`
-- `harness/spec/harness-behavior.md`
-- `harness/spec/doc-style.md`
-- `harness/spec/run-artifacts.md`
-- `harness/spec/harness-manifest.yml`
-- `harness/scripts/xqc_harness_check.sh`
-
-## ADR-H003: Keep Runtime Evidence Outside Durable Docs
-
-Status: Accepted
-
-Date: 2026-07-30
-
-Context:
-- Long tasks and failed validation often need command logs, detection output,
-  hypotheses, and final evidence that should not be committed as docs.
-- Previous ad hoc locations made it hard for another agent to resume from the
-  same evidence chain.
-
-Decision:
-- Use ignored `build/harness/runs/<task-id>/` as the task-local run evidence
-  directory.
-- Create the directory directly when durable task-local evidence is needed.
-- Keep OpenSpec proposal, design, tasks, and requirement deltas in
-  `openspec/` while the task is being reviewed or implemented.
-- Before a code PR for the implemented result, fold durable conclusions into
-  `harness/spec/`, `harness/docs/`, `harness/decisions/`, and machine
-  manifests; do not commit completed task checklists as the lasting harness.
-
-Consequences:
-- Durable docs stay concise.
-- Validation logs and failed-test analysis have a predictable place.
-- Agents can resume a task by reading the same evidence files.
-
-Evidence:
-- `harness/spec/run-artifacts.md`
-- `harness/spec/openspec.md`
-
-## ADR-H004: Keep Git And PR Skills Purpose-Bound
-
-Status: Accepted
-
-Date: 2026-07-30
-
-Context:
-- A single Git workflow skill duplicated branch, commit, PR, and push rules
-  already present in `CONTRIBUTING.md`, PR specs, and narrower skills.
-- Chaining issue, Git, PR formatting, pre-review, comments, and CI
-  skills into one mandatory path reduces agent autonomy and creates redundant
-  update points.
-- The general PR review trigger overlapped the code-PR pre-review gate, while
-  the pre-review skill has the stricter XQUIC-specific report and fail-closed
-  output needed before ready-for-review state.
-
-Decision:
-- Remove the standalone Git workflow skill.
-- Remove the general `gh-pr-review` skill and keep `xquic-pr-pre-review` as the
-  code-PR review gate.
-- Keep `gh-address-comments` as the post-review comment-fix entry point.
-- Keep shared contribution rules in `CONTRIBUTING.md` and PR specs.
-- Keep `xquic-safe-push` limited to local Git scope, commit, branch target, and
-  push safety.
-- Keep `xquic-pr-formatting` limited to PR body content and draft/review state
-  checks.
-- Select PR, comment-fix, CI, and Git skills by task purpose rather than by a
-  fixed skill chain.
-
-Consequences:
-- Agents can choose only the skill that matches the active task, without a
-  second general PR-review trigger competing with the stricter pre-review gate.
-- Git/PR policy changes have fewer sources to update.
-- Code-PR pre-review remains a state gate before moving a draft code PR to
-  review, not a universal PR-workflow chain step.
-
-Evidence:
-- `harness/skills/xquic-pr-pre-review/SKILL.md`
-- `harness/skills/gh-address-comments/SKILL.md`
-- `harness/skills/xquic-safe-push/SKILL.md`
-- `harness/skills/xquic-pr-formatting/SKILL.md`
-- `harness/spec/pull-requests.md`
-- `harness/pipelines/dev-pipeline.md`
-
-## ADR-H005: Classify Documents By Authority Rather Than Audience
-
-Status: Accepted
-
-Date: 2026-08-03
-
-Context:
-
-- An `ai_docs` category described a consumer while `spec` described an
-  authority level, so the two categories were not mutually exclusive.
-- The explanation layer contained behavior specifications and procedural
-  change instructions, making it unclear which files could define
-  requirements.
-- The repository needs paths whose semantic role remains stable for both human
-  and agent consumers.
-
-Decision:
-
-- Keep normative requirements and contracts under `harness/spec/`.
-- Keep informative maps and maintenance guidance under `harness/docs/`.
-- Keep design rationale under `harness/decisions/`.
-- Treat audience and loading strategy as independent from document authority.
-- Declare document roles in the manifest and validate the directory contract
-  in the harness self-check.
-
-Consequences:
-
-- A file's directory identifies whether it can define requirements.
-- Informative documents and ADRs link to specifications instead of creating
-  independent constraints.
-- The same source can serve maintainers, contributors, and agents without an
-  audience-specific duplicate.
-
-Evidence:
-
-- `harness/spec/harness-behavior.md`
-- `harness/spec/harness-manifest.yml`
-- `harness/docs/README.md`
-- `harness/scripts/harness_manifest_check.rb`
-- `harness/scripts/xqc_harness_check.sh`
-
-## ADR-H006: Keep Public Skills Free Of Contributor Configuration
-
-Status: Accepted
-
-Date: 2026-08-03
-
-Context:
-
-- A public push skill embedded one contributor's fork URL and treated local
-  remote names as stable repository identities.
-- Remote aliases, writable forks, usernames, and worktree locations vary by
-  contributor and machine.
-- Executing a hard-coded remote setup can publish to the wrong repository or
-  mutate a contributor's Git configuration unexpectedly.
-
-Decision:
-
-- Public skills derive remote names, push URLs, and workspace locations from
-  the current repository and explicit user request.
-- Public skills do not embed contributor usernames, personal fork URLs, or
-  user-specific absolute home paths.
-- Push workflows inspect configured remotes and do not create, rename, or
-  repoint them without an explicit request.
-- Harness self-checks reject hard-coded Git remote URLs in public skills and
-  user-specific absolute home paths in committed harness content.
-
-Consequences:
-
-- The same public skill works for maintainers and fork-based contributors.
-- Local Git configuration remains user-owned instead of being silently
-  rewritten by a repository instruction.
-- Canonical public project URLs remain available where repository identity is
-  part of the documentation rather than an operational default.
-
-Evidence:
-
-- `harness/skills/xquic-safe-push/SKILL.md`
-- `harness/spec/harness-behavior.md`
-- `harness/scripts/xqc_harness_check.sh`
-
-## ADR-H007: Route Endpoint Cases Through Native Groups
-
-Status: Accepted
-
-Date: 2026-08-06
-
-Context:
-
-- Agents need to identify relevant endpoint cases from changed source paths
-  without running the full suite during ordinary iteration.
-- Endpoint cases need stable group ownership so parallel execution can isolate
-  ports, work directories, logs, and failure evidence.
-
-Decision:
-
-- Keep `scripts/case_test.sh` as the public endpoint case-test entry point.
-- Add `case_test/manifest.yml` for endpoint case group metadata.
-- Keep the manifest group-level only: source paths, module labels, feature
-  labels, runner paths, execution state, and stable port offsets.
-- Register endpoint cases in their owning group script with `case_test_case`.
-  The manifest does not carry per-case registrations.
-- Add selected execution and parallel scheduling for groups marked
-  `execution: implemented`.
-- Give each shard a stable manifest-owned port offset and an isolated work
-  directory. Use PID cleanup for shards instead of global process termination;
-  keep build-generated certificates as read-only shared inputs.
-
-Consequences:
-
-- Changed paths can be mapped to endpoint case groups without reading a
-  monolithic case script.
-- The harness check can detect stale runner paths, unknown modules, unknown
-  features, duplicate group IDs, duplicate port offsets, repeated native case
-  owners, missing runner registrations, and invalid selected execution states.
-- Selector output is discovery evidence, not a passing endpoint test result.
-  Selected execution evidence requires actually running the owning shard.
-- Full-suite parallel requests fail closed while executable shards are
-  incomplete. Once the execution plan has no missing cases, each unique case is
-  executed by exactly one shard.
-- Pending module runners fail clearly when invoked directly.
-- New cases can be added by appending one native registration block to the
-  owning module script.
-
-Evidence:
-
-- `case_test/manifest.yml`
-- `case_test/<module>/`
-- `scripts/case_test.sh`
-- `harness/spec/validation.md`
-- `harness/spec/harness-manifest.yml`
-- `harness/scripts/harness_manifest_check.rb`
+Native groups own registration, stable ports and work directories. This
+supports parallel operation with per-case evidence and avoids a second
+case registry. [Endpoint operations](../../tests/case_test/README.md) explain
+discovery, selected execution, and failure reporting.

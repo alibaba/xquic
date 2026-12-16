@@ -30,9 +30,12 @@ void xqc_test_h3_registered_settings(void);
 void xqc_test_h3_registered_settings_errors(void);
 void xqc_test_h3_settings_validation_log(void);
 void xqc_test_h3_settings_validation_log_errors(void);
+void xqc_test_h3_stream_send_buf_error_log(void);
 void xqc_test_h3_frame_created_log_headers(void);
 void xqc_test_h3_frame_created_log_no_headers(void);
 void xqc_test_h3_frame_created_log_truncated(void);
+/* RFC 9218 Section 4: a Priority field value is the bytes given */
+void xqc_test_h3_parse_priority_bounds(void);
 void xqc_test_h3_peer_settings_batch(void);
 void xqc_test_h3_settings_frame_boundaries(void);
 void xqc_test_h3_settings_fragmented(void);
@@ -52,6 +55,8 @@ void xqc_test_h3_headers_capacity_uses_internal_error();
 void xqc_test_h3_valid_headers_smoke();
 /* transport stream closed while QPACK-blocked, then oversized HEADERS rejected */
 void xqc_test_h3_blocked_stream_reject_after_close();
+/* a stream blocked beyond the limit is destroyed, not leaked, on close */
+void xqc_test_h3_blocked_stream_limit_leak();
 void xqc_test_h3_qpack_duplicate_uses_excessive_load();
 void xqc_test_h3_frame_parse_error_uses_frame_error();
 void xqc_test_h3_control_frame_unexpected();
@@ -89,5 +94,17 @@ void xqc_test_h3_pseudo_header_after_regular_rejected();
 
 /* RFC 9114 §4.1: final empty DATA ends the message */
 void xqc_test_h3_empty_data_fin();
+
+/* xqc_h3_request_create() failures, made through xqc_alloc_wrap.h */
+#ifdef XQC_TEST_ALLOC_WRAP
+void xqc_test_h3_request_create_alloc_failures(void);
+void xqc_test_h3_request_create_failure_keeps_stream_id(void);
+#endif
+
+/* stream IDs of xqc_h3_ext_bytestream_create() failures */
+void xqc_test_h3_ext_bytestream_refused_keeps_stream_id(void);
+#ifdef XQC_TEST_ALLOC_WRAP
+void xqc_test_h3_ext_bytestream_create_failure_keeps_stream_id(void);
+#endif
 
 #endif //XQUIC_XQC_H3_TEST_H

@@ -209,11 +209,16 @@ xqc_h3_ext_bytestream_create(xqc_engine_t *engine,
 
     h3_conn = (xqc_h3_conn_t*)stream->stream_conn->proto_data;
 
+    /*
+     * Until the byte stream is created, nothing was sent on the stream and
+     * the application does not know it: a failure destroys the stream and
+     * leaves its stream ID to the next stream.
+     */
     if (!(h3_conn->flags & XQC_H3_CONN_FLAG_EXT_ENABLED)) {
         // it is safe to destroy the stream here, as it is not notified to upper layer.
         /* no byte stream uses the stream xqc_stream_create() counted */
         stream->stream_conn->cli_bidi_streams--;
-        xqc_destroy_stream(stream);
+        xqc_destroy_unannounced_stream(stream);
         xqc_log(engine->log, XQC_LOG_ERROR, "|try to create bytestream while it is disabled on the connection|");
         return NULL;
     }
@@ -223,7 +228,7 @@ xqc_h3_ext_bytestream_create(xqc_engine_t *engine,
         // it is safe to destroy the stream here, as it is not notified to upper layer.
         /* no byte stream uses the stream xqc_stream_create() counted */
         stream->stream_conn->cli_bidi_streams--;
-        xqc_destroy_stream(stream);
+        xqc_destroy_unannounced_stream(stream);
         xqc_log(engine->log, XQC_LOG_ERROR, "|xqc_h3_stream_create error|");
         return NULL;
     }
@@ -233,7 +238,7 @@ xqc_h3_ext_bytestream_create(xqc_engine_t *engine,
         // it is safe to destroy the stream here, as it is not notified to upper layer.
         /* no byte stream uses the stream xqc_stream_create() counted */
         stream->stream_conn->cli_bidi_streams--;
-        xqc_destroy_stream(stream);
+        xqc_destroy_unannounced_stream(stream);
         // the h3_stream will be destroyed in the close_notify triggered by xqc_destroy_stream
         xqc_log(engine->log, XQC_LOG_ERROR, "|xqc_h3_ext_bytestream_create_inner error|");
         return NULL;
@@ -246,7 +251,7 @@ xqc_h3_ext_bytestream_create(xqc_engine_t *engine,
         // it is safe to destroy the stream here, as it is not notified to upper layer.
         /* no byte stream uses the stream xqc_stream_create() counted */
         stream->stream_conn->cli_bidi_streams--;
-        xqc_destroy_stream(stream);
+        xqc_destroy_unannounced_stream(stream);
         // the h3_stream will be destroyed in the close_notify triggered by xqc_destroy_stream
         // the h3_ext_bytestream will be destroyed when h3_stream is destroyed
         xqc_log(engine->log, XQC_LOG_ERROR, "|send bidi_stream_type frame error|");
@@ -674,6 +679,8 @@ xqc_h3_ext_bytestream_notify_read(xqc_h3_ext_bytestream_t *bs)
                                                            buf->end_time - buf->start_time);
                 }
 
+                /* the application has read the message in the callback */
+                xqc_var_buf_free(merged_buf);
                 
                 bs->bytes_rcvd += data_sz;
                 xqc_log(bs->h3_stream->h3c->log, XQC_LOG_DEBUG, 

@@ -3,9 +3,11 @@
  */
 
 #include <CUnit/CUnit.h>
+#include <arpa/inet.h>
 
 #include <xquic/xquic.h>
 #include <xquic/xqc_http3.h>
+#include "src/common/xqc_memory_pool.h"
 #include "xqc_common_test.h"
 #include "src/common/xqc_object_manager.h"
 #include "src/common/xqc_rbtree.h"
@@ -14,6 +16,8 @@
 #include "src/transport/xqc_conn.h"
 #include "src/transport/xqc_multipath.h"
 #include "src/transport/xqc_send_ctl.h"
+#include "src/transport/xqc_stream.h"
+#include "src/transport/xqc_frame.h"
 #include "src/congestion_control/xqc_bbr_common.h"
 
 
@@ -211,13 +215,11 @@ xqc_test_connection_closed_log_with_error(void)
 }
 
 /*
- * Fill the stack below the caller with non-zero bytes, so that a formatter
- * called next finds them, not a zero left there by chance, if it reads its
- * buffer past what it wrote.
+ * Fill the stack below the caller with non-zero bytes, so that a function
+ * called next finds them, not a zero left there by chance, if it reads a
+ * buffer past what it wrote or a variable it never set.
  */
-static void xqc_test_dirty_stack(void) __attribute__((noinline));
-
-static void
+void
 xqc_test_dirty_stack(void)
 {
     volatile unsigned char  stack[XQC_MAX_LOG_LEN * 4];
@@ -292,6 +294,216 @@ xqc_test_alpn_information_log_truncated(void)
         }
     }
     CU_ASSERT(i == capture.size);
+}
+
+/* a log that writes every qlog event into capture */
+static void
+xqc_test_qlog_init(xqc_log_t *log, xqc_log_callbacks_t *callbacks,
+    xqc_test_log_capture_t *capture)
+{
+    memset(log, 0, sizeof(*log));
+    memset(callbacks, 0, sizeof(*callbacks));
+    memset(capture, 0, sizeof(*capture));
+    callbacks->xqc_qlog_event_write = xqc_test_qlog_write;
+    log->log_event = 1;
+    log->qlog_importance = EVENT_IMPORTANCE_EXTRA;
+    log->log_callbacks = callbacks;
+    log->user_data = capture;
+}
+
+/*
+ * The packet numbers, stream IDs and transport parameters of these events
+ * are 64-bit values: each is printed in full, here above 32 bits.
+ */
+void
+xqc_test_packets_acked_log(void)
+{
+    xqc_test_log_capture_t  capture;
+    xqc_log_callbacks_t     callbacks;
+    xqc_log_t               log;
+    xqc_packet_in_t         packet_in = {0};
+
+    xqc_test_qlog_init(&log, &callbacks, &capture);
+    packet_in.pi_pkt.pkt_pns = XQC_PNS_APP_DATA;
+
+    xqc_log_TRA_PACKETS_ACKED_callback(&log, "xqc_test", &packet_in,
+                                       0x100000005ULL, 0x100000001ULL, 7);
+
+    CU_ASSERT_STRING_EQUAL(capture.buf,
+        "|xqc_test|pkt_space:2|high:4294967301|low:4294967297|path_id:7|");
+}
+
+void
+xqc_test_stream_state_updated_log(void)
+{
+    xqc_test_log_capture_t  capture;
+    xqc_log_callbacks_t     callbacks;
+    xqc_log_t               log;
+    xqc_stream_t            stream = {0};
+
+    xqc_test_qlog_init(&log, &callbacks, &capture);
+    stream.stream_id = 0x100000004ULL;
+    stream.stream_state_send = XQC_SEND_STREAM_ST_SEND;
+    stream.stream_state_recv = XQC_RECV_STREAM_ST_RECV;
+
+    xqc_log_TRA_STREAM_STATE_UPDATED_callback(&log, "xqc_test", &stream,
+        XQC_LOG_STREAM_SEND, XQC_SEND_STREAM_ST_DATA_SENT);
+    CU_ASSERT_STRING_EQUAL(capture.buf,
+        "|xqc_test|stream_id:4294967300|send_stream|old:1|new:2|");
+
+    xqc_log_TRA_STREAM_STATE_UPDATED_callback(&log, "xqc_test", &stream,
+        XQC_LOG_STREAM_RECV, XQC_RECV_STREAM_ST_SIZE_KNOWN);
+    CU_ASSERT_STRING_EQUAL(capture.buf,
+        "|xqc_test|stream_id:4294967300|recv_stream|old:0|new:1|");
+}
+
+void
+xqc_test_parameters_set_log(void)
+{
+    xqc_test_log_capture_t  capture;
+    xqc_log_callbacks_t     callbacks;
+    xqc_log_t               log;
+    xqc_connection_t        conn = {0};
+
+    xqc_test_qlog_init(&log, &callbacks, &capture);
+    conn.local_settings.disable_active_migration = 1;
+    conn.local_settings.max_idle_timeout = 0x100000000ULL + 30000000;
+    conn.local_settings.max_udp_payload_size = 1500;
+    conn.local_settings.active_connection_id_limit = 8;
+    conn.local_settings.max_data = 0x200000000ULL;
+    conn.remote_settings.max_idle_timeout = 30000000;
+    conn.remote_settings.max_udp_payload_size = 0x100000000ULL + 1350;
+    conn.remote_settings.active_connection_id_limit = 0x100000002ULL;
+    conn.remote_settings.max_data = 16 * 1024 * 1024;
+
+    xqc_log_TRA_PARAMETERS_SET_callback(&log, "xqc_test", &conn,
+                                        XQC_LOG_LOCAL_EVENT);
+    CU_ASSERT_STRING_EQUAL(capture.buf,
+        "|xqc_test|local|migration:1|max_idle_timeout:4324967296|"
+        "max_udp_payload_size:1500|active_connection_id_limit:8|"
+        "max_data:8589934592|");
+
+    xqc_log_TRA_PARAMETERS_SET_callback(&log, "xqc_test", &conn,
+                                        XQC_LOG_REMOTE_EVENT);
+    CU_ASSERT_STRING_EQUAL(capture.buf,
+        "|xqc_test|remote|migration:0|max_idle_timeout:30000000|"
+        "max_udp_payload_size:4294968646|"
+        "active_connection_id_limit:4294967298|max_data:16777216|");
+}
+
+/* The packet number comes before a string: on a 32-bit target a 32-bit
+   conversion of it moved the string's pointer onto another argument. */
+void
+xqc_test_packet_lost_log(void)
+{
+    xqc_test_log_capture_t  capture;
+    xqc_log_callbacks_t     callbacks;
+    xqc_log_t               log;
+    xqc_packet_out_t        packet_out = {0};
+    xqc_engine_t           *engine;
+
+    /* the event writes the frame types into the engine's buffer */
+    engine = xqc_calloc(1, sizeof(xqc_engine_t));
+    CU_ASSERT_FATAL(engine != NULL);
+    xqc_test_qlog_init(&log, &callbacks, &capture);
+    log.engine = engine;
+    packet_out.po_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    packet_out.po_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+    packet_out.po_pkt.pkt_num = 0x100000009ULL;
+    packet_out.po_sent_time = 0x10000000aULL;
+    packet_out.po_frame_types = XQC_FRAME_BIT_PING;
+    packet_out.po_path_id = 1;
+
+    xqc_log_REC_PACKET_LOST_callback(&log, "xqc_test", &packet_out,
+                                     0x10000000bULL, 0x10000000cULL,
+                                     0x10000000dULL);
+    CU_ASSERT_STRING_EQUAL(capture.buf,
+        "|xqc_test|pkt_pns:2|pkt_type:4|pkt_num:4294967305|"
+        "lost_pn:4294967307|po_sent_time:4294967306|"
+        "lost_send_time:4294967308|loss_delay:4294967309|frame:PING |"
+        "repair:0|path_id:1|");
+
+    xqc_free(engine);
+}
+
+/* an IPv6 socket address, port 4433, of the address written as text */
+static void
+xqc_test_addr_str_sockaddr_in6(struct sockaddr_in6 *sa6, const char *text)
+{
+    memset(sa6, 0, sizeof(*sa6));
+    sa6->sin6_family = AF_INET6;
+    sa6->sin6_port = htons(4433);
+    CU_ASSERT_FATAL(inet_pton(AF_INET6, text, &sa6->sin6_addr) == 1);
+}
+
+/*
+ * The local and peer address strings of the logs show each address in full.
+ * The text of an IPv6 address takes up to 39 characters, more than the size
+ * of the struct sockaddr_in6 that comes with it.
+ */
+void
+xqc_test_addr_str_full_address(void)
+{
+    static const char    local6[] = "fd12:3456:789a:bcde:f012:3456:789a:bcde";
+    static const char    peer6[] = "2001:db8:aaaa:bbbb:cccc:dddd:eeee:ffff";
+    static const char    peer4[] = "192.168.100.200";
+    struct sockaddr_in6  local_sa6, peer_sa6;
+    struct sockaddr_in   peer_sa4;
+    xqc_engine_t        *engine;
+    char                *local, *peer;
+
+    engine = xqc_calloc(1, sizeof(xqc_engine_t));
+    CU_ASSERT_FATAL(engine != NULL);
+
+    /* both for one log line, each in its own buffer */
+    xqc_test_addr_str_sockaddr_in6(&local_sa6, local6);
+    xqc_test_addr_str_sockaddr_in6(&peer_sa6, peer6);
+    local = xqc_local_addr_str(engine, (struct sockaddr *)&local_sa6,
+                               sizeof(local_sa6));
+    peer = xqc_peer_addr_str(engine, (struct sockaddr *)&peer_sa6,
+                             sizeof(peer_sa6));
+    CU_ASSERT_STRING_EQUAL(local, local6);
+    CU_ASSERT_STRING_EQUAL(peer, peer6);
+
+    memset(&peer_sa4, 0, sizeof(peer_sa4));
+    peer_sa4.sin_family = AF_INET;
+    peer_sa4.sin_port = htons(4433);
+    CU_ASSERT_FATAL(inet_pton(AF_INET, peer4, &peer_sa4.sin_addr) == 1);
+    peer = xqc_peer_addr_str(engine, (struct sockaddr *)&peer_sa4,
+                             sizeof(peer_sa4));
+    CU_ASSERT_STRING_EQUAL(peer, peer4);
+
+    xqc_free(engine);
+}
+
+/*
+ * An address that is missing, or neither IPv4 nor IPv6, gives an empty
+ * string in place of the previous one.
+ */
+void
+xqc_test_addr_str_no_address(void)
+{
+    static const char    text[] = "2001:db8::1";
+    struct sockaddr_in6  sa6;
+    struct sockaddr     *sa = (struct sockaddr *)&sa6;
+    xqc_engine_t        *engine;
+
+    engine = xqc_calloc(1, sizeof(xqc_engine_t));
+    CU_ASSERT_FATAL(engine != NULL);
+    xqc_test_addr_str_sockaddr_in6(&sa6, text);
+
+    CU_ASSERT_STRING_EQUAL(xqc_local_addr_str(engine, sa, sizeof(sa6)), text);
+    CU_ASSERT_STRING_EQUAL(xqc_local_addr_str(engine, sa, 0), "");
+    CU_ASSERT_STRING_EQUAL(xqc_peer_addr_str(engine, sa, sizeof(sa6)), text);
+    CU_ASSERT_STRING_EQUAL(xqc_peer_addr_str(engine, NULL, sizeof(sa6)), "");
+
+    CU_ASSERT_STRING_EQUAL(xqc_local_addr_str(engine, sa, sizeof(sa6)), text);
+    CU_ASSERT_STRING_EQUAL(xqc_peer_addr_str(engine, sa, sizeof(sa6)), text);
+    sa6.sin6_family = AF_UNSPEC;
+    CU_ASSERT_STRING_EQUAL(xqc_local_addr_str(engine, sa, sizeof(sa6)), "");
+    CU_ASSERT_STRING_EQUAL(xqc_peer_addr_str(engine, sa, sizeof(sa6)), "");
+
+    xqc_free(engine);
 }
 
 static inline void
@@ -456,9 +668,52 @@ xqc_test_common()
     xqc_fifo_release(&fifo);
 }
 
+void
+xqc_test_memory_pool_large_alignment(void)
+{
+#ifdef XQC_PROTECT_POOL_MEM
+    xqc_memory_pool_t *pool = xqc_create_pool(8192, XQC_FALSE);
+#else
+    xqc_memory_pool_t *pool = xqc_create_pool(8192);
+#endif
+    CU_ASSERT_PTR_NOT_NULL(pool);
+    if (pool == NULL) {
+        return;
+    }
+
+    void *allocation = xqc_palloc(pool, XQC_MAX_MALLOC_FROM_POOL);
+    CU_ASSERT_PTR_NOT_NULL(allocation);
+    if (allocation != NULL) {
+        CU_ASSERT_EQUAL((uintptr_t)allocation % XQC_ALIGNMENT, 0);
+        ((unsigned char *)allocation)[XQC_MAX_MALLOC_FROM_POOL - 1] = 0x5a;
+    }
+
+    CU_ASSERT_PTR_NULL(xqc_palloc(pool, SIZE_MAX));
+    xqc_destroy_pool(pool);
+
+#if defined(XQC_PROTECT_POOL_MEM) && !defined(XQC_SYS_WINDOWS)
+    pool = xqc_create_pool(8192, XQC_TRUE);
+    CU_ASSERT_PTR_NOT_NULL(pool);
+    if (pool == NULL) {
+        return;
+    }
+
+    allocation = xqc_palloc(pool, XQC_MAX_MALLOC_FROM_POOL);
+    CU_ASSERT_PTR_NOT_NULL(allocation);
+    if (allocation != NULL) {
+        CU_ASSERT_EQUAL((uintptr_t)allocation % XQC_ALIGNMENT, 0);
+        ((unsigned char *)allocation)[XQC_MAX_MALLOC_FROM_POOL - 1] = 0x5a;
+    }
+
+    const size_t overhead = sizeof(xqc_memory_large_t) + XQC_ALIGNMENT - 1;
+    CU_ASSERT_PTR_NULL(xqc_palloc(pool, SIZE_MAX - overhead));
+    xqc_destroy_pool(pool);
+#endif
+}
+
 
 #define def_engine_ssl_config   \
-xqc_engine_ssl_config_t  engine_ssl_config;             \
+xqc_engine_ssl_config_t  engine_ssl_config = {0};       \
 engine_ssl_config.private_key_file = "./server.key";    \
 engine_ssl_config.cert_file = "./server.crt";           \
 engine_ssl_config.ciphers = XQC_TLS_CIPHERS;            \
@@ -643,4 +898,282 @@ xqc_test_murmur_hash2_high_bytes(void)
 
     CU_ASSERT_EQUAL(xqc_murmur_hash2(all, 4), 0x14acb3daU);
     CU_ASSERT_EQUAL(xqc_murmur_hash2(high, 4), 0x26de7447U);
+}
+
+/*
+ * "%*s" takes a length and a pointer, and an empty string may come with a
+ * NULL pointer, which must not reach memcpy().
+ */
+void
+xqc_test_sprintf_counted_string(void)
+{
+    unsigned char  buf[16];
+    unsigned char *end;
+
+    end = xqc_sprintf(buf, buf + sizeof(buf), "[%*s]",
+                      (size_t) 0, (unsigned char *) NULL);
+    CU_ASSERT(end - buf == 2 && memcmp(buf, "[]", 2) == 0);
+
+    end = xqc_sprintf(buf, buf + sizeof(buf), "[%*s]",
+                      (size_t) 3, (unsigned char *) "abcdef");
+    CU_ASSERT(end - buf == 5 && memcmp(buf, "[abc]", 5) == 0);
+
+    /* abnormal: a string longer than the buffer is cut at its end */
+    end = xqc_sprintf(buf, buf + 4, "[%*s]",
+                      (size_t) 6, (unsigned char *) "abcdef");
+    CU_ASSERT(end - buf == 4 && memcmp(buf, "[abc", 4) == 0);
+}
+
+/* the ports of the two sides of a test pair, on the loopback address */
+#define XQC_TEST_PAIR_CLIENT_PORT 5555
+#define XQC_TEST_PAIR_SERVER_PORT 4433
+/* the delivery rounds after which an exchange gives up */
+#define XQC_TEST_PAIR_MAX_ROUNDS 32
+
+static ssize_t
+xqc_test_pair_write_ex(uint64_t path_id, const unsigned char *buf, size_t size,
+                       const struct sockaddr *peer_addr, socklen_t peer_addrlen,
+                       void *conn_user_data)
+{
+    xqc_test_endpoint_t *ep = conn_user_data;
+    xqc_test_dgram_t    *dgram;
+
+    if (ep->out_cnt == XQC_TEST_PAIR_MAX_DGRAMS || size > sizeof(dgram->buf)) {
+        CU_FAIL("a datagram of the test pair was dropped");
+        return size;
+    }
+
+    dgram = &ep->out[ep->out_cnt++];
+    memcpy(dgram->buf, buf, size);
+    dgram->len = size;
+    dgram->path_id = path_id;
+    return size;
+}
+
+static ssize_t
+xqc_test_pair_write(const unsigned char *buf, size_t size,
+                    const struct sockaddr *peer_addr, socklen_t peer_addrlen,
+                    void *conn_user_data)
+{
+    return xqc_test_pair_write_ex(XQC_INITIAL_PATH_ID, buf, size, peer_addr,
+                                  peer_addrlen, conn_user_data);
+}
+
+static void
+xqc_test_pair_set_event_timer(xqc_usec_t wake_after, void *engine_user_data)
+{
+    xqc_test_endpoint_t *ep = engine_user_data;
+
+    ep->wake_after = wake_after;
+}
+
+static int
+xqc_test_pair_accept(xqc_engine_t *engine, xqc_connection_t *conn,
+                     const xqc_cid_t *cid, void *user_data)
+{
+    return 0;
+}
+
+static void
+xqc_test_pair_save_token(const unsigned char *token, uint32_t token_len,
+                         void *conn_user_data)
+{
+}
+
+static void
+xqc_test_pair_save_session(const char *data, size_t data_len,
+                           void *conn_user_data)
+{
+}
+
+static int
+xqc_test_pair_conn_create(xqc_connection_t *conn, const xqc_cid_t *cid,
+                          void *user_data, void *conn_proto_data)
+{
+    xqc_test_endpoint_t *ep = user_data;
+
+    ep->conn = conn;
+    return 0;
+}
+
+static int
+xqc_test_pair_conn_close(xqc_connection_t *conn, const xqc_cid_t *cid,
+                         void *user_data, void *conn_proto_data)
+{
+    xqc_test_endpoint_t *ep = user_data;
+
+    if (ep->on_close != NULL) {
+        ep->on_close(ep);
+    }
+    ep->conn = NULL;
+    return 0;
+}
+
+static void
+xqc_test_pair_ping_acked(xqc_connection_t *conn, const xqc_cid_t *cid,
+                         void *ping_user_data, void *conn_user_data,
+                         void *conn_proto_data)
+{
+    xqc_test_endpoint_t *ep = conn_user_data;
+
+    ep->ping_acked = ping_user_data;
+}
+
+static xqc_engine_t *
+xqc_test_pair_engine(xqc_engine_type_t type, xqc_test_endpoint_t *ep)
+{
+    def_engine_ssl_config;
+    xqc_engine_callback_t callback = {
+        .log_callbacks = xqc_null_log_cb,
+        .set_event_timer = xqc_test_pair_set_event_timer,
+    };
+    xqc_transport_callbacks_t tcbs = {
+        .server_accept = xqc_test_pair_accept,
+        .write_socket = xqc_test_pair_write,
+        .write_socket_ex = xqc_test_pair_write_ex,
+        .save_token = xqc_test_pair_save_token,
+        .save_session_cb = xqc_test_pair_save_session,
+    };
+    xqc_app_proto_callbacks_t transport_cbs = {
+        .conn_cbs = {
+            .conn_create_notify = xqc_test_pair_conn_create,
+            .conn_close_notify = xqc_test_pair_conn_close,
+            .conn_ping_acked = xqc_test_pair_ping_acked,
+        },
+    };
+    xqc_engine_t *engine;
+
+    engine = xqc_engine_create(type, NULL, &engine_ssl_config, &callback, &tcbs,
+                               ep);
+    if (engine != NULL
+        && xqc_engine_register_alpn(engine, "transport", 9, &transport_cbs,
+                                    NULL)
+               != XQC_OK)
+    {
+        xqc_engine_destroy(engine);
+        engine = NULL;
+    }
+    return engine;
+}
+
+static void
+xqc_test_pair_addr(struct sockaddr_in *addr, uint16_t port)
+{
+    memset(addr, 0, sizeof(*addr));
+    addr->sin_family = AF_INET;
+    addr->sin_port = htons(port);
+    addr->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+}
+
+/*
+ * A client and a server engine connected in memory with settings, both
+ * done with the handshake, or NULL. Their engine timers never fire: a test
+ * runs an engine when it wants to, and moves the datagrams itself.
+ */
+xqc_test_pair_t *
+xqc_test_pair_connect(const xqc_conn_settings_t *settings)
+{
+    xqc_test_pair_t      *pair;
+    xqc_conn_ssl_config_t conn_ssl_config;
+    const xqc_cid_t      *cid;
+
+    pair = xqc_calloc(1, sizeof(xqc_test_pair_t));
+    if (pair == NULL) {
+        return NULL;
+    }
+
+    xqc_test_pair_addr(&pair->client.addr, XQC_TEST_PAIR_CLIENT_PORT);
+    xqc_test_pair_addr(&pair->server.addr, XQC_TEST_PAIR_SERVER_PORT);
+    pair->client.engine
+        = xqc_test_pair_engine(XQC_ENGINE_CLIENT, &pair->client);
+    pair->server.engine
+        = xqc_test_pair_engine(XQC_ENGINE_SERVER, &pair->server);
+    if (pair->client.engine == NULL || pair->server.engine == NULL) {
+        goto fail;
+    }
+    xqc_server_set_conn_settings(pair->server.engine, settings);
+
+    memset(&conn_ssl_config, 0, sizeof(conn_ssl_config));
+    cid = xqc_connect(pair->client.engine, settings, NULL, 0, "", 0,
+                      &conn_ssl_config, (struct sockaddr *)&pair->server.addr,
+                      sizeof(pair->server.addr), "transport", &pair->client);
+    if (cid == NULL) {
+        goto fail;
+    }
+
+    xqc_test_pair_exchange(pair);
+    if (pair->client.conn == NULL || pair->server.conn == NULL
+        || !(pair->client.conn->conn_flag & XQC_CONN_FLAG_HANDSHAKE_CONFIRMED)
+        || !(pair->server.conn->conn_flag & XQC_CONN_FLAG_HANDSHAKE_CONFIRMED))
+    {
+        goto fail;
+    }
+    return pair;
+
+fail:
+    xqc_test_pair_destroy(pair);
+    return NULL;
+}
+
+/* to receives the datagrams that from has written since its last delivery */
+void
+xqc_test_pair_deliver(xqc_test_endpoint_t *from, xqc_test_endpoint_t *to)
+{
+    size_t             cnt = from->out_cnt;
+    size_t             i;
+    struct sockaddr_in src;
+
+    from->out_cnt = 0;
+    for (i = 0; i < cnt; i++) {
+        /* each path of the client sends from its own port */
+        src = from->addr;
+        if (from->engine->eng_type == XQC_ENGINE_CLIENT) {
+            src.sin_port
+                = htons(ntohs(src.sin_port) + (uint16_t)from->out[i].path_id);
+        }
+        xqc_engine_packet_process(to->engine, from->out[i].buf,
+                                  from->out[i].len,
+                                  (struct sockaddr *)&to->addr,
+                                  sizeof(to->addr), (struct sockaddr *)&src,
+                                  sizeof(src), xqc_monotonic_timestamp(), to);
+    }
+
+    if (cnt > 0) {
+        xqc_engine_finish_recv(to->engine);
+    }
+}
+
+/* deliver the datagrams of each side to the other until none is left */
+void
+xqc_test_pair_exchange(xqc_test_pair_t *pair)
+{
+    int round;
+
+    for (round = 0; round < XQC_TEST_PAIR_MAX_ROUNDS; round++) {
+        if (pair->client.out_cnt == 0 && pair->server.out_cnt == 0) {
+            return;
+        }
+        xqc_test_pair_deliver(&pair->client, &pair->server);
+        xqc_test_pair_deliver(&pair->server, &pair->client);
+    }
+
+    CU_FAIL("the test pair kept exchanging datagrams");
+}
+
+void
+xqc_test_pair_destroy(xqc_test_pair_t *pair)
+{
+    if (pair == NULL) {
+        return;
+    }
+
+    pair->client.on_close = NULL;
+    pair->server.on_close = NULL;
+    if (pair->client.engine != NULL) {
+        xqc_engine_destroy(pair->client.engine);
+    }
+    if (pair->server.engine != NULL) {
+        xqc_engine_destroy(pair->server.engine);
+    }
+    xqc_free(pair);
 }

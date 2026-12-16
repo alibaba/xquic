@@ -19,4 +19,9 @@ void xqc_test_quic_v2_version_info_malformed(void);
 void xqc_test_quic_v2_version_info_conn(void);
 void xqc_test_quic_v2_token_version(void);
 
+/* RFC 9369 Section 4: the Version Information of a handshake, both ways */
+void xqc_test_quic_v2_handshake_version_info(void);
+void xqc_test_quic_v2_handshake_version_info_v1(void);
+void xqc_test_quic_v2_version_info_mismatch(void);
+
 #endif /* XQC_QUIC_V2_TEST_H */

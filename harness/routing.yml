@@ -197,6 +197,18 @@ modules:
         validation:
           level: targeted
           hints: [frame, packet]
+      receive_timestamps:
+        paths:
+          - src/transport/xqc_recv_timestamps_info.*
+          - tests/unittest/xqc_ack_with_timestamp_test.*
+        references:
+          - src/transport/xqc_transport_params.c
+          - src/transport/xqc_frame_parser.c
+          - tests/unittest/xqc_ack_with_timestamp_test.c
+          - tests/case_test/transport/packet.sh
+        validation:
+          level: targeted
+          hints: [ack_timestamp_frame]
       send_ctl:
         paths:
           - src/transport/xqc_send_ctl*
@@ -609,6 +621,17 @@ modules:
             - xqc_test_moqt_name_errors
             - xqc_test_moqt_kv
             - xqc_test_moqt_kv_errors
+      moq:
+        paths:
+          - moq/moq_transport/*
+          - moq/moq_media/*
+          - moq/tests/*
+        feature_flags:
+          - XQC_ENABLE_MOQ=ON
+        read:
+          - harness/spec/architecture.md
+        validation:
+          level: targeted
 
   tls:
     paths:

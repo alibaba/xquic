@@ -230,6 +230,7 @@ xqc_dtable_enqueue_nv(xqc_dtable_t *dt, xqc_dtable_entry_t *entry,
         ret = xqc_ring_mem_enqueue(dt->rmem, value, vlen, &entry->nv.vidx);
         if (ret != XQC_OK) {
             xqc_log(dt->log, XQC_LOG_ERROR, "|enqueue value error|ret:%d|", ret);
+            xqc_ring_mem_undo(dt->rmem, entry->nv.nidx, nlen);
             return ret;
         }
     }
@@ -238,6 +239,23 @@ xqc_dtable_enqueue_nv(xqc_dtable_t *dt, xqc_dtable_entry_t *entry,
     entry->nv.vlen = vlen;
 
     return XQC_OK;
+}
+
+
+/*
+ * Undo the enqueue of the name and value of the newest entry, value first:
+ * only the newest block in ring memory can be undone.
+ */
+static void
+xqc_dtable_undo_enqueue_nv(xqc_dtable_t *dt, xqc_dtable_entry_t *entry)
+{
+    if (entry->nv.vlen > 0) {
+        xqc_ring_mem_undo(dt->rmem, entry->nv.vidx, entry->nv.vlen);
+    }
+
+    if (entry->nv.nlen > 0) {
+        xqc_ring_mem_undo(dt->rmem, entry->nv.nidx, entry->nv.nlen);
+    }
 }
 
 
@@ -250,7 +268,8 @@ xqc_dtable_dequeue_nv(xqc_dtable_t *dt, xqc_dtable_entry_t *entry)
     if (entry->nv.nlen > 0) {
         ret = xqc_ring_mem_dequeue(dt->rmem, entry->nv.nidx, entry->nv.nlen);
         if (ret != XQC_OK) {
-            xqc_log(dt->log, XQC_LOG_ERROR, "|dequeue name error|ret:%d|nidx:%ui|nlen:%ui|", ret,
+            xqc_log(dt->log, XQC_LOG_ERROR,
+                    "|dequeue name error|ret:%d|nidx:%ui|nlen:%uz|", ret,
                     entry->nv.nidx, entry->nv.nlen);
             return ret;
         }
@@ -260,7 +279,8 @@ xqc_dtable_dequeue_nv(xqc_dtable_t *dt, xqc_dtable_entry_t *entry)
     if (entry->nv.vlen > 0) {
         ret = xqc_ring_mem_dequeue(dt->rmem, entry->nv.vidx, entry->nv.vlen);
         if (ret != XQC_OK) {
-            xqc_log(dt->log, XQC_LOG_ERROR, "|dequeue value error|ret:%d|vidx:%ui|vlen:%ui|", ret,
+            xqc_log(dt->log, XQC_LOG_ERROR,
+                    "|dequeue value error|ret:%d|vidx:%ui|vlen:%uz|", ret,
                     entry->nv.vidx, entry->nv.vlen);
             return ret;
         }
@@ -418,7 +438,8 @@ xqc_dtable_add(xqc_dtable_t *dt, unsigned char *name, uint64_t nlen, unsigned ch
      * or it might cause FATAL state error after pop failure
      */
     if (space > dt->capacity) {
-        xqc_log(dt->log, XQC_LOG_ERROR, "|entry too large|space:%zu|cap:%zu|", space, dt->capacity);
+        xqc_log(dt->log, XQC_LOG_ERROR, "|entry too large|space:%uz|cap:%uz|",
+                space, dt->capacity);
         return -XQC_ELIMIT;
     }
 
@@ -438,10 +459,15 @@ xqc_dtable_add(xqc_dtable_t *dt, unsigned char *name, uint64_t nlen, unsigned ch
     memset(entry, 0, sizeof(xqc_dtable_entry_t));
     entry->abs_index = dt->insert_cnt;
 
-    /* store name-value into ring memory */
+    /*
+     * store name-value into ring memory. an insertion that fails from here
+     * on takes the entry back, or the next entry would take its index while
+     * the entry keeps its place in ring array and ring memory.
+     */
     ret = xqc_dtable_enqueue_nv(dt, entry, name, nlen, value, vlen);
     if (ret != XQC_OK) {
         xqc_log(dt->log, XQC_LOG_ERROR, "|enqueue entry error|ret:%d|", ret);
+        xqc_rarray_pop_back(dt->entries);
         return ret;
     }
 
@@ -452,6 +478,8 @@ xqc_dtable_add(xqc_dtable_t *dt, unsigned char *name, uint64_t nlen, unsigned ch
         ret = xqc_2d_hash_table_add(dt->ht2d, nhash, vhash, entry);
         if (ret != XQC_OK) {
             xqc_log(dt->log, XQC_LOG_ERROR, "|add entry to 2dht error|ret:%d|", ret);
+            xqc_dtable_undo_enqueue_nv(dt, entry);
+            xqc_rarray_pop_back(dt->entries);
             return ret;
         }
     }
@@ -471,6 +499,41 @@ xqc_dtable_add(xqc_dtable_t *dt, unsigned char *name, uint64_t nlen, unsigned ch
     xqc_log_event(dt->log, QPACK_DYNAMIC_TABLE_UPDATED, XQC_LOG_DTABLE_INSERTED, *idx,
                   nlen, name, vlen, value);
     return ret;
+}
+
+
+void
+xqc_dtable_pop_back(xqc_dtable_t *dt)
+{
+    size_t cnt = xqc_rarray_size(dt->entries);
+    if (cnt == 0) {
+        return;
+    }
+
+    xqc_dtable_entry_t *entry = xqc_rarray_get(dt->entries, cnt - 1);
+    size_t space = xqc_dtable_entry_size(entry->nv.nlen, entry->nv.vlen);
+
+    xqc_log_event(dt->log, QPACK_DYNAMIC_TABLE_UPDATED,
+                  XQC_LOG_DTABLE_EVICTED, entry->abs_index);
+
+    if (dt->ht2d) {
+        xqc_2d_hash_table_remove(dt->ht2d, entry->nhash, entry->vhash, entry);
+    }
+
+    /* ring memory undoes its newest block only: the value, then the name */
+    if (entry->nv.vlen > 0) {
+        xqc_ring_mem_undo(dt->rmem, entry->nv.vidx, entry->nv.vlen);
+    }
+
+    if (entry->nv.nlen > 0) {
+        xqc_ring_mem_undo(dt->rmem, entry->nv.nidx, entry->nv.nlen);
+    }
+
+    xqc_rarray_pop_back(dt->entries);
+
+    dt->insert_cnt--;
+    dt->used -= space;
+    dt->byte_sum -= space;
 }
 
 
@@ -733,11 +796,12 @@ xqc_dtable_duplicate_compat(xqc_dtable_t *dt, uint64_t idx, uint64_t *new_idx)
     new_entry->abs_index = dt->insert_cnt;
     new_entry->sum = dt->byte_sum;
 
-    /* duplicate name first */
+    /* duplicate name first. a failure takes the new entry back */
     ret = xqc_ring_mem_duplicate(
         dt->rmem, entry->nv.nidx, entry->nv.nlen, &new_entry->nv.nidx);
     if (XQC_OK != ret) {
         xqc_log(dt->log, XQC_LOG_ERROR, "|duplicate name error|ret:%d", ret);
+        xqc_rarray_pop_back(dt->entries);
         return ret;
     }
     new_entry->nv.nlen = entry->nv.nlen;
@@ -748,6 +812,8 @@ xqc_dtable_duplicate_compat(xqc_dtable_t *dt, uint64_t idx, uint64_t *new_idx)
         dt->rmem, entry->nv.vidx, entry->nv.vlen, &new_entry->nv.vidx);
     if (XQC_OK != ret) {
         xqc_log(dt->log, XQC_LOG_ERROR, "|duplicate value error|ret:%d", ret);
+        xqc_dtable_undo_enqueue_nv(dt, new_entry);
+        xqc_rarray_pop_back(dt->entries);
         return ret;
     }
     new_entry->nv.vlen = entry->nv.vlen;
@@ -757,6 +823,8 @@ xqc_dtable_duplicate_compat(xqc_dtable_t *dt, uint64_t idx, uint64_t *new_idx)
     ret = xqc_2d_hash_table_add(dt->ht2d, new_entry->nhash, new_entry->vhash, new_entry);
     if (XQC_OK != ret) {
         xqc_log(dt->log, XQC_LOG_ERROR, "|duplicate 2dht error|ret:%d", ret);
+        xqc_dtable_undo_enqueue_nv(dt, new_entry);
+        xqc_rarray_pop_back(dt->entries);
         return ret;
     }
 
@@ -820,7 +888,7 @@ xqc_dtable_duplicate(xqc_dtable_t *dt, uint64_t idx, uint64_t *new_idx)
 
     ret = xqc_dtable_add(dt, name.data, name.data_len, value.data, value.data_len, new_idx);
     if (ret != XQC_OK) {
-        xqc_log(dt->log, XQC_LOG_ERROR, "|duplicate error|ret:%d|");
+        xqc_log(dt->log, XQC_LOG_ERROR, "|duplicate error|ret:%d|", ret);
     }
 
 end:
@@ -873,15 +941,17 @@ xqc_log_QPACK_STATE_UPDATED_callback(xqc_log_t *log, const char *func, ...)
     va_start(args, func);
     xqc_int_t type = va_arg(args, xqc_int_t);
     xqc_dtable_t *dt = va_arg(args, xqc_dtable_t*);
-    uint64_t krc = va_arg(args, uint64_t);
-    if (type == XQC_LOG_DECODER_EVENT) {
-        xqc_log_implement(log, QPACK_STATE_UPDATED, func, "|encoder|dtable_cap:%ui|dtable_size:%ui"
+    if (type == XQC_LOG_ENCODER_EVENT) {
+        /* only the encoder passes its known received count */
+        uint64_t krc = va_arg(args, uint64_t);
+        xqc_log_implement(log, QPACK_STATE_UPDATED, func,
+                          "|encoder|dtable_cap:%uz|dtable_size:%uz"
                           "|know_received_count:%ui|insert_count:%ui|", dt->capacity, dt->used,
                           krc, dt->insert_cnt);
     } else {
         xqc_log_implement(log, QPACK_STATE_UPDATED, func,
-                          "|decoder|dtable_cap:%ui|dtable_size:%ui|insert_count:%ui|",
-                          dt->capacity, dt->used, dt->insert_cnt);
+            "|decoder|dtable_cap:%uz|dtable_size:%uz|insert_count:%ui|",
+            dt->capacity, dt->used, dt->insert_cnt);
     }
     va_end(args);
 }

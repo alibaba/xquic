@@ -24,6 +24,10 @@ length to the application. The
 carries internal Group/Object metadata through de-jittering. This tree
 exposes no negotiated video extension or automatic cross-draft downgrade.
 
+Legacy audio and video carry `timestamp_us` as eight network-order bytes
+after the variable-length sequence number. Both readers use the same host
+byte order as the writer. The timestamp uses all 64 bits.
+
 ## Evidence
 
 Build with `./scripts/validate.sh build --feature moqt`. From the repository
@@ -37,8 +41,9 @@ XQC_BUILD_DIR=build/validation bash scripts/case_test.sh --execution-plan \
 Use `--execute` in place of `--execution-plan` for live loopback evidence.
 The [ALPN runner](../../../tests/case_test/moq/negotiation.sh) and its
 [demo harness](../../../scripts/moq_scripts/moq_alpn_test.py) prove same-build
-ALPN selection, legacy callback activity, and the incompatible handshake
-boundary. The standalone [catalog](../../../moq/tests/catalog_test.c) and
+ALPN selection, exact audio and video timestamps by sequence number, and
+the incompatible handshake boundary. The standalone
+[catalog](../../../moq/tests/catalog_test.c) and
 [video buffering](../../../moq/tests/video_jitter_buffer_test.c) programs
 exercise those components and report their output. The
 [legacy example runner](../../../scripts/moq_scripts/moq_case_test.sh)

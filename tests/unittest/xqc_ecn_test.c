@@ -390,7 +390,8 @@ xqc_test_ecn_validate(xqc_ecn_state_t state, xqc_ecn_counts_t last,
     ack_info.ecn = counts;
     send_ctl->ctl_ecn_state = state;
     send_ctl->ctl_ecn_acked[XQC_PNS_APP_DATA] = last;
-    xqc_send_ctl_ecn_on_ack(send_ctl, &ack_info, acked_ect0, increased);
+    xqc_send_ctl_ecn_on_ack(send_ctl, &ack_info, acked_ect0, acked_ect0,
+                            increased);
 
     xqc_ecn_state_t result = send_ctl->ctl_ecn_state;
     if (result != XQC_ECN_STATE_FAILED && present && increased
@@ -604,7 +605,7 @@ xqc_test_ecn_ce_congestion_event(void)
 
     /* no new CE mark */
     ack_info.ecn.ect0 = 2;
-    xqc_send_ctl_ecn_on_ack(send_ctl, &ack_info, 2, XQC_TRUE);
+    xqc_send_ctl_ecn_on_ack(send_ctl, &ack_info, 2, 2, XQC_TRUE);
     CU_ASSERT_EQUAL(
         send_ctl->ctl_cong_callback->xqc_cong_ctl_get_cwnd(send_ctl->ctl_cong),
         cwnd);
@@ -612,7 +613,7 @@ xqc_test_ecn_ce_congestion_event(void)
     /* a new CE mark reduces the window */
     ack_info.ecn.ect0 = 3;
     ack_info.ecn.ce = 1;
-    xqc_send_ctl_ecn_on_ack(send_ctl, &ack_info, 2, XQC_TRUE);
+    xqc_send_ctl_ecn_on_ack(send_ctl, &ack_info, 2, 2, XQC_TRUE);
     CU_ASSERT(
         send_ctl->ctl_cong_callback->xqc_cong_ctl_get_cwnd(send_ctl->ctl_cong)
         < cwnd);
@@ -1217,6 +1218,60 @@ xqc_test_ecn_rebinding_lost_after_move(void)
     xqc_test_ecn_ack_range(conn, 14, 29, 10);
     CU_ASSERT_EQUAL(send_ctl->ctl_ecn_state, XQC_ECN_STATE_CAPABLE);
     CU_ASSERT_EQUAL(xqc_send_ctl_ecn_on_write(send_ctl), XQC_ECN_ECT_0);
+
+    xqc_engine_destroy(conn->engine);
+    xqc_test_clock_stop();
+}
+
+/*
+ * RFC 9000 Section 13.4.2: ECN is validated for each network path. The
+ * packets sent with ECT(0) to the previous peer IP address and acknowledged
+ * after the move do not validate the new path: a burst after their ACK
+ * frame marks only the 10 testing packets of the new path, whose own ACK
+ * frame validates it. Their marks still count in the check of the ECN
+ * Counts (Section 13.4.2.1): an ACK frame of 3 packets of each path that
+ * reports 3 new ECT(0) marks fails the validation.
+ */
+void
+xqc_test_ecn_rebinding_old_acks(void)
+{
+    xqc_test_clock_start();
+    xqc_connection_t *conn = xqc_test_ecn_server_capable();
+    xqc_send_ctl_t   *send_ctl = conn->conn_initial_path->path_send_ctl;
+    xqc_packet_out_t *po[16];
+
+    conn->conn_settings.enable_ecn = 1;
+    conn->transport_cbs.write_mmsg_ecn = xqc_test_ecn_mmsg_cb;
+    g_ecn_mmsg_accept = 64;
+
+    /* 4-6 marked to 192.0.2.1, in flight when the client moves */
+    xqc_test_ecn_send_marked(conn, 4, 6);
+    xqc_test_ecn_rebind(conn, 0xc6336401, 4433);
+    CU_ASSERT_EQUAL(send_ctl->ctl_ecn_state, XQC_ECN_STATE_TESTING);
+
+    /* their ACK frame, received after the move, reports their marks */
+    xqc_test_ecn_ack_range(conn, 4, 6, 6);
+    CU_ASSERT_EQUAL(send_ctl->ctl_ecn_state, XQC_ECN_STATE_TESTING);
+
+    /* a burst of 16 marks the 10 testing packets of the new path */
+    CU_ASSERT_EQUAL(xqc_test_ecn_send_burst(conn, 7, 16, po), 16);
+    CU_ASSERT_EQUAL(g_ecn_mmsg_calls, 2);
+    CU_ASSERT_EQUAL(g_ecn_mmsg_vlen[0], 10);
+    CU_ASSERT((po[10]->po_flag & XQC_POF_ECN_ECT0) == 0);
+
+    /* the ACK frame of the new path reports their marks */
+    xqc_test_ecn_ack_range(conn, 7, 22, 16);
+    CU_ASSERT_EQUAL(send_ctl->ctl_ecn_state, XQC_ECN_STATE_CAPABLE);
+    xqc_engine_destroy(conn->engine);
+
+    /* 4-6 marked to 192.0.2.1 and 7-9 to 198.51.100.1, 3 marks reported */
+    conn = xqc_test_ecn_server_capable();
+    send_ctl = conn->conn_initial_path->path_send_ctl;
+    xqc_test_ecn_send_marked(conn, 4, 6);
+    xqc_test_ecn_rebind(conn, 0xc6336401, 4433);
+    xqc_test_ecn_send_marked(conn, 7, 9);
+    xqc_test_ecn_ack_range(conn, 4, 9, 6);
+    CU_ASSERT_EQUAL(send_ctl->ctl_ecn_state, XQC_ECN_STATE_FAILED);
 
     xqc_engine_destroy(conn->engine);
     xqc_test_clock_stop();

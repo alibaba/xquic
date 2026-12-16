@@ -1232,6 +1232,8 @@ main(int argc, char *argv[])
                         xqc_test_ecn_rebinding_lost_before_move)
         || !CU_add_test(pSuite, "xqc_test_ecn_rebinding_lost_after_move",
                         xqc_test_ecn_rebinding_lost_after_move)
+        || !CU_add_test(pSuite, "xqc_test_ecn_rebinding_old_acks",
+                        xqc_test_ecn_rebinding_old_acks)
         || !CU_add_test(pSuite, "xqc_test_ecn_ack_ext_negotiation",
                         xqc_test_ecn_ack_ext_negotiation)
         || !CU_add_test(pSuite, "xqc_test_ecn_ack_ext_frame_counts",

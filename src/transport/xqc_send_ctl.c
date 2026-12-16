@@ -886,6 +886,7 @@ xqc_send_ctl_on_ack_received(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc
     unsigned char need_del_record = 0;
     int stream_frame_acked = 0;
     uint64_t            acked_ect0 = 0;
+    uint64_t            acked_path_ect0 = 0;
 
     if (xqc_send_ctl_detect_optimistic_ack_attack(send_ctl, pn_ctl, ack_info, ack_recv_time) < 0) {
         XQC_CONN_ERR(conn, TRA_PROTOCOL_VIOLATION);
@@ -986,6 +987,11 @@ xqc_send_ctl_on_ack_received(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc
             if (packet_out->po_flag & XQC_POF_ECN_ECT0) {
                 packet_out->po_flag &= ~XQC_POF_ECN_ECT0;
                 acked_ect0++;
+                if (packet_out->po_pkt.pkt_num
+                    >= send_ctl->ctl_ecn_testing_pn[pns])
+                {
+                    acked_path_ect0++;
+                }
             }
 
             /* Packet previously declared lost gets acked */
@@ -1045,7 +1051,8 @@ xqc_send_ctl_on_ack_received(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc
 
     }
 
-    xqc_send_ctl_ecn_on_ack(send_ctl, ack_info, acked_ect0, update_largest_ack);
+    xqc_send_ctl_ecn_on_ack(send_ctl, ack_info, acked_ect0, acked_path_ect0,
+                            update_largest_ack);
 
     /* spurious loss */
     if (spurious_loss_detected) {
@@ -1620,8 +1627,8 @@ xqc_send_ctl_ecn_on_write(xqc_send_ctl_t *send_ctl)
  * marked, as on a path that has not been validated, and the ACK frames
  * validate them. The ECN Counts acknowledged so far stay the reference of
  * the next ACK frames, as they are cumulative per packet number space
- * (Section 19.3.2). Only the testing packets sent from now on can fail
- * the validation when they are lost.
+ * (Section 19.3.2). Only the packets sent from now on can validate the
+ * path, or fail it when all its testing packets are lost.
  */
 void
 xqc_send_ctl_ecn_restart(xqc_send_ctl_t *send_ctl)
@@ -1705,11 +1712,16 @@ xqc_send_ctl_ecn_on_lost(xqc_send_ctl_t         *send_ctl,
 /*
  * RFC 9000 Section 13.4.2.1: validate the ECN counts of an ACK frame that
  * newly acknowledges acked_ect0 packets sent with ECT(0), and RFC 9002
- * Section 7.1: react to new CE marks as to a congestion event.
+ * Section 7.1: react to new CE marks as to a congestion event. Of these,
+ * acked_path_ect0 were sent on the network path being validated: the
+ * packets sent before the path moved to its peer IP address count in the
+ * check of the counts, but do not validate the new network path (Section
+ * 13.4.2).
  */
 void
 xqc_send_ctl_ecn_on_ack(xqc_send_ctl_t       *send_ctl,
                         const xqc_ack_info_t *ack_info, uint64_t acked_ect0,
+                        uint64_t   acked_path_ect0,
                         xqc_bool_t largest_acked_increased)
 {
     xqc_pkt_num_space_t     pns = ack_info->pns;
@@ -1761,7 +1773,7 @@ xqc_send_ctl_ecn_on_ack(xqc_send_ctl_t       *send_ctl,
 
     *last = *cur;
 
-    if (acked_ect0 > 0
+    if (acked_path_ect0 > 0
         && (send_ctl->ctl_ecn_state == XQC_ECN_STATE_TESTING
             || send_ctl->ctl_ecn_state == XQC_ECN_STATE_UNKNOWN))
     {

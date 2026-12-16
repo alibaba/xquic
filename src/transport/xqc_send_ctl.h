@@ -304,8 +304,8 @@ void xqc_send_ctl_ecn_restart(xqc_send_ctl_t *send_ctl);
 
 void xqc_send_ctl_ecn_on_ack(xqc_send_ctl_t       *send_ctl,
                              const xqc_ack_info_t *ack_info,
-                             uint64_t              acked_ect0,
-                             xqc_bool_t            largest_acked_increased);
+                             uint64_t acked_ect0, uint64_t acked_path_ect0,
+                             xqc_bool_t largest_acked_increased);
 
 int xqc_send_ctl_in_recovery(xqc_send_ctl_t *send_ctl, xqc_usec_t sent_time);
 

@@ -1246,7 +1246,7 @@ CASE_STEP = /(#{CASE_SERVER_STEP})|(#{CASE_CLIENT_RUN})|\b(\w+)\b/
 # Returns the steps of a line of shell code in their order on the line:
 # :server, :client, or the name of another function of the runner.
 def line_steps(code, functions, caller)
-  code.scan(CASE_STEP).filter_map do |server, client, word|
+  code.scan(CASE_STEP).map do |server, client, word|
     if server
       :server
     elsif client
@@ -1254,7 +1254,7 @@ def line_steps(code, functions, caller)
     elsif functions.key?(word) && word != caller
       word
     end
-  end
+  end.compact
 end
 
 # Returns the line of the first server step or client run of the function,

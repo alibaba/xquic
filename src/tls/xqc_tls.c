@@ -638,29 +638,55 @@ xqc_tls_init_server(xqc_tls_t *tls, const xqc_cid_t *odcid)
 
 /*
  * RFC 9369 Section 5: session tickets are specific to the QUIC version of
- * the connection that issued them. A server resumes a session only in the
- * context it was created in: the tickets of QUIC version 2 connections are
- * given their own, so that the server makes a full handshake, without
- * 0-RTT, for a ticket of another version. A TLS library that creates the
- * session of a full handshake before the version is selected (BabaSSL)
- * gives it the context of the original version: the session takes that of
- * the new version too, for the tickets it issues.
+ * the connection that issued them. The sessions of QUIC version 2
+ * connections have a session ID context of their own, those of the other
+ * versions the empty one that all had before version 2. A TLS library
+ * resumes a session only in the context of the SSL instance: a server makes
+ * a full handshake, without 0-RTT, for a ticket of another version.
+ */
+static unsigned int
+xqc_tls_version_context(xqc_proto_version_t version, const uint8_t **ctx)
+{
+    static const uint8_t v2_ctx[] = {0x6b, 0x33, 0x43, 0xcf};
+
+    *ctx = v2_ctx;
+    return version == XQC_VERSION_V2 ? sizeof(v2_ctx) : 0;
+}
+
+/* whether session has the context of the sessions of version */
+static xqc_bool_t
+xqc_tls_session_in_version(const SSL_SESSION  *session,
+                           xqc_proto_version_t version)
+{
+    const uint8_t *ctx;
+    unsigned int   len = xqc_tls_version_context(version, &ctx);
+    unsigned int   session_len = 0;
+    const uint8_t *session_ctx
+        = SSL_SESSION_get0_id_context(session, &session_len);
+
+    return session_len == len
+           && (len == 0 || memcmp(session_ctx, ctx, len) == 0);
+}
+
+/*
+ * Give the SSL instance the context of the connection's version. A TLS
+ * library that creates the session of a full handshake before the version
+ * is selected (BabaSSL) gives it the context of the original version: a
+ * server gives that session the context of the new version too, for the
+ * tickets it issues, and a client marks its tickets with their version in
+ * xqc_ssl_new_session_cb. A client keeps the context of the session that it
+ * offers, which xqc_tls_init has checked.
  */
 static xqc_int_t
 xqc_tls_set_version_context(xqc_tls_t *tls)
 {
-    static const uint8_t v2_ctx[] = {0x6b, 0x33, 0x43, 0xcf};
-    unsigned int len = tls->version == XQC_VERSION_V2 ? sizeof(v2_ctx) : 0;
-    SSL_SESSION *session;
+    const uint8_t *ctx;
+    unsigned int   len = xqc_tls_version_context(tls->version, &ctx);
+    SSL_SESSION   *session = SSL_get_session(tls->ssl);
 
-    if (tls->type != XQC_TLS_TYPE_SERVER) {
-        return XQC_OK;
-    }
-
-    session = SSL_get_session(tls->ssl);
-    if (SSL_set_session_id_context(tls->ssl, v2_ctx, len) != XQC_SSL_SUCCESS
-        || (session != NULL
-            && SSL_SESSION_set1_id_context(session, v2_ctx, len)
+    if (SSL_set_session_id_context(tls->ssl, ctx, len) != XQC_SSL_SUCCESS
+        || (tls->type == XQC_TLS_TYPE_SERVER && session != NULL
+            && SSL_SESSION_set1_id_context(session, ctx, len)
                    != XQC_SSL_SUCCESS))
     {
         xqc_log(tls->log, XQC_LOG_ERROR, "|set session id context error|");
@@ -679,6 +705,22 @@ xqc_tls_init(xqc_tls_t *tls, xqc_proto_version_t version, const xqc_cid_t *odcid
     /* set the quic_transport_parameters extension codepoint */
     SSL_set_quic_use_legacy_codepoint(tls->ssl,
                                       tls->version == XQC_IDRAFT_VER_29);
+
+    /*
+     * RFC 9369 Section 5: "Clients MUST NOT use a session ticket or token
+     * from a QUIC version 1 connection to initiate a QUIC version 2
+     * connection, or vice versa." A client offers a session only in a
+     * connection that it initiates in the version of the session.
+     */
+    if (tls->type == XQC_TLS_TYPE_CLIENT && tls->resumption
+        && !xqc_tls_session_in_version(SSL_get_session(tls->ssl), version))
+    {
+        xqc_log(tls->log, XQC_LOG_WARN,
+                "|session ticket of another version|version:%xL|",
+                (uint64_t)xqc_proto_version_value[version]);
+        SSL_set_session(tls->ssl, NULL);
+        tls->resumption = XQC_FALSE;
+    }
 
     if (version == XQC_VERSION_V2 && xqc_tls_set_version_context(tls) != XQC_OK)
     {
@@ -1314,7 +1356,9 @@ xqc_ssl_session_ticket_key_cb(SSL *ssl, uint8_t *key_name, uint8_t *iv,
 int
 xqc_ssl_new_session_cb(SSL *ssl, SSL_SESSION *session)
 {
-    xqc_tls_t *tls = (xqc_tls_t *)SSL_get_app_data(ssl);
+    xqc_tls_t     *tls = (xqc_tls_t *)SSL_get_app_data(ssl);
+    const uint8_t *ctx;
+    unsigned int   ctx_len;
 
     /*
      * RFC 8446 Section 4.6.1: a ticket without the early_data extension
@@ -1327,6 +1371,20 @@ xqc_ssl_new_session_cb(SSL *ssl, SSL_SESSION *session)
 
     if (tls->cbs->session_cb != NULL) {
         char *data = NULL;
+
+        /*
+         * RFC 9369 Section 5: "After compatible version negotiation, any
+         * resulting session ticket maps to the negotiated version rather
+         * than the original one." Give the session the context of the
+         * connection's version, which xqc_tls_init checks.
+         */
+        ctx_len = xqc_tls_version_context(tls->version, &ctx);
+        if (SSL_SESSION_set1_id_context(session, ctx, ctx_len)
+            != XQC_SSL_SUCCESS)
+        {
+            xqc_log(tls->log, XQC_LOG_ERROR, "|set session id context error|");
+            goto end;
+        }
 
         BIO *bio = BIO_new(BIO_s_mem());
         if (bio == NULL) {

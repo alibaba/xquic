@@ -975,15 +975,32 @@ xqc_test_pair_accept(xqc_engine_t *engine, xqc_connection_t *conn,
 }
 
 static void
+xqc_test_pair_save(xqc_test_endpoint_t *ep, xqc_test_saved_t kind,
+                   const void *data, size_t len)
+{
+    if (ep->on_save != NULL) {
+        ep->on_save(ep, kind, data, len);
+    }
+}
+
+static void
 xqc_test_pair_save_token(const unsigned char *token, uint32_t token_len,
                          void *conn_user_data)
 {
+    xqc_test_pair_save(conn_user_data, XQC_TEST_SAVED_TOKEN, token, token_len);
 }
 
 static void
 xqc_test_pair_save_session(const char *data, size_t data_len,
                            void *conn_user_data)
 {
+    xqc_test_pair_save(conn_user_data, XQC_TEST_SAVED_SESSION, data, data_len);
+}
+
+static void
+xqc_test_pair_save_tp(const char *data, size_t data_len, void *conn_user_data)
+{
+    xqc_test_pair_save(conn_user_data, XQC_TEST_SAVED_TP, data, data_len);
 }
 
 static int
@@ -993,6 +1010,7 @@ xqc_test_pair_conn_create(xqc_connection_t *conn, const xqc_cid_t *cid,
     xqc_test_endpoint_t *ep = user_data;
 
     ep->conn = conn;
+    ep->early_data = xqc_conn_is_ready_to_send_early_data(conn);
     return 0;
 }
 
@@ -1019,8 +1037,16 @@ xqc_test_pair_ping_acked(xqc_connection_t *conn, const xqc_cid_t *cid,
     ep->ping_acked = ping_user_data;
 }
 
+/*
+ * the session ticket key of the servers of all test pairs: a client resumes
+ * with one of them the session that another issued
+ */
+static char xqc_test_pair_ticket_key[48];
+
+/* an engine of a test pair, with versions in order of preference, if any */
 static xqc_engine_t *
-xqc_test_pair_engine(xqc_engine_type_t type, xqc_test_endpoint_t *ep)
+xqc_test_pair_engine(xqc_engine_type_t type, xqc_test_endpoint_t *ep,
+                     const uint32_t *versions, uint32_t version_cnt)
 {
     def_engine_ssl_config;
     xqc_engine_callback_t callback = {
@@ -1033,6 +1059,7 @@ xqc_test_pair_engine(xqc_engine_type_t type, xqc_test_endpoint_t *ep)
         .write_socket_ex = xqc_test_pair_write_ex,
         .save_token = xqc_test_pair_save_token,
         .save_session_cb = xqc_test_pair_save_session,
+        .save_tp_cb = xqc_test_pair_save_tp,
     };
     xqc_app_proto_callbacks_t transport_cbs = {
         .conn_cbs = {
@@ -1041,10 +1068,28 @@ xqc_test_pair_engine(xqc_engine_type_t type, xqc_test_endpoint_t *ep)
             .conn_ping_acked = xqc_test_pair_ping_acked,
         },
     };
+    xqc_config_t  config;
     xqc_engine_t *engine;
 
-    engine = xqc_engine_create(type, NULL, &engine_ssl_config, &callback, &tcbs,
-                               ep);
+    if (type == XQC_ENGINE_SERVER) {
+        engine_ssl_config.session_ticket_key_data = xqc_test_pair_ticket_key;
+        engine_ssl_config.session_ticket_key_len
+            = sizeof(xqc_test_pair_ticket_key);
+    }
+
+    if (version_cnt > 0) {
+        if (version_cnt > XQC_SUPPORT_VERSION_MAX
+            || xqc_engine_get_default_config(&config, type) != XQC_OK)
+        {
+            return NULL;
+        }
+        memcpy(config.support_version_list, versions,
+               version_cnt * sizeof(*versions));
+        config.support_version_count = version_cnt;
+    }
+
+    engine = xqc_engine_create(type, version_cnt > 0 ? &config : NULL,
+                               &engine_ssl_config, &callback, &tcbs, ep);
     if (engine != NULL
         && xqc_engine_register_alpn(engine, "transport", 9, &transport_cbs,
                                     NULL)
@@ -1073,9 +1118,23 @@ xqc_test_pair_addr(struct sockaddr_in *addr, uint16_t port)
 xqc_test_pair_t *
 xqc_test_pair_connect(const xqc_conn_settings_t *settings)
 {
+    return xqc_test_pair_connect_opts(settings, NULL);
+}
+
+/* xqc_test_pair_connect, with the options opts if not NULL */
+xqc_test_pair_t *
+xqc_test_pair_connect_opts(const xqc_conn_settings_t  *settings,
+                           const xqc_test_pair_opts_t *opts)
+{
+    xqc_test_pair_opts_t  none;
     xqc_test_pair_t      *pair;
     xqc_conn_ssl_config_t conn_ssl_config;
     const xqc_cid_t      *cid;
+
+    if (opts == NULL) {
+        memset(&none, 0, sizeof(none));
+        opts = &none;
+    }
 
     pair = xqc_calloc(1, sizeof(xqc_test_pair_t));
     if (pair == NULL) {
@@ -1084,18 +1143,26 @@ xqc_test_pair_connect(const xqc_conn_settings_t *settings)
 
     xqc_test_pair_addr(&pair->client.addr, XQC_TEST_PAIR_CLIENT_PORT);
     xqc_test_pair_addr(&pair->server.addr, XQC_TEST_PAIR_SERVER_PORT);
+    pair->client.on_save = opts->on_save;
+    pair->client.app = opts->app;
     pair->client.engine
-        = xqc_test_pair_engine(XQC_ENGINE_CLIENT, &pair->client);
+        = xqc_test_pair_engine(XQC_ENGINE_CLIENT, &pair->client,
+                               opts->client_versions, opts->client_version_cnt);
     pair->server.engine
-        = xqc_test_pair_engine(XQC_ENGINE_SERVER, &pair->server);
+        = xqc_test_pair_engine(XQC_ENGINE_SERVER, &pair->server,
+                               opts->server_versions, opts->server_version_cnt);
     if (pair->client.engine == NULL || pair->server.engine == NULL) {
         goto fail;
     }
     xqc_server_set_conn_settings(pair->server.engine, settings);
 
     memset(&conn_ssl_config, 0, sizeof(conn_ssl_config));
-    cid = xqc_connect(pair->client.engine, settings, NULL, 0, "", 0,
-                      &conn_ssl_config, (struct sockaddr *)&pair->server.addr,
+    if (opts->conn_ssl_config != NULL) {
+        conn_ssl_config = *opts->conn_ssl_config;
+    }
+    cid = xqc_connect(pair->client.engine, settings, opts->token,
+                      opts->token_len, "", 0, &conn_ssl_config,
+                      (struct sockaddr *)&pair->server.addr,
                       sizeof(pair->server.addr), "transport", &pair->client);
     if (cid == NULL) {
         goto fail;

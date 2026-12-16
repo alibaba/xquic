@@ -1761,6 +1761,10 @@ main(int argc, char *argv[])
                         xqc_test_quic_v2_cvn_header)
         || !CU_add_test(pSuite, "xqc_test_quic_v2_cvn_initial_keys",
                         xqc_test_quic_v2_cvn_initial_keys)
+        || !CU_add_test(pSuite, "xqc_test_quic_v2_cvn_saved_version",
+                        xqc_test_quic_v2_cvn_saved_version)
+        || !CU_add_test(pSuite, "xqc_test_quic_v2_cvn_saved_other_version",
+                        xqc_test_quic_v2_cvn_saved_other_version)
         /* issue #695: initial salt strlen fix */
         || !CU_add_test(pSuite, "xqc_test_initial_salt_length",
                         xqc_test_initial_salt_length)

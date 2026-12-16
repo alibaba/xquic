@@ -886,3 +886,225 @@ xqc_test_quic_v2_cvn_initial_keys(void)
     xqc_tls_destroy(tls);
     xqc_engine_destroy(engine);
 }
+
+/* the QUIC versions of an engine, in order of preference */
+typedef struct xqc_test_v2_versions_s {
+    uint32_t list[2];
+    uint32_t cnt;
+} xqc_test_v2_versions_t;
+
+static const xqc_test_v2_versions_t xqc_test_v1_v2
+    = {{XQC_VERSION_V1_VALUE, XQC_VERSION_V2_VALUE}, 2};
+static const xqc_test_v2_versions_t xqc_test_v2_v1
+    = {{XQC_VERSION_V2_VALUE, XQC_VERSION_V1_VALUE}, 2};
+static const xqc_test_v2_versions_t xqc_test_v2_only
+    = {{XQC_VERSION_V2_VALUE}, 1};
+
+#define XQC_TEST_V2_SAVED_MAX 8192
+
+/*
+ * What an application saves for its next connections to a server, with the
+ * QUIC version that xqc_conn_get_version() gives in its save callbacks as
+ * the key (RFC 9369 Section 5). owners has a bit for each connection that
+ * saved an entry, the owner of the store when it did.
+ */
+typedef struct xqc_test_v2_saved_s {
+    char         data[XQC_TEST_V2_SAVED_MAX];
+    size_t       len;
+    unsigned int owners;
+} xqc_test_v2_saved_t;
+
+typedef struct xqc_test_v2_store_s {
+    xqc_test_v2_saved_t saved[XQC_VERSION_MAX][XQC_TEST_SAVED_KINDS];
+    unsigned int        owner;
+} xqc_test_v2_store_t;
+
+static void
+xqc_test_quic_v2_save(xqc_test_endpoint_t *ep, xqc_test_saved_t kind,
+                      const void *data, size_t len)
+{
+    xqc_test_v2_store_t *store = ep->app;
+    xqc_proto_version_t  version = xqc_conn_get_version(ep->conn);
+    xqc_test_v2_saved_t *saved;
+
+    CU_ASSERT(version == XQC_VERSION_V1 || version == XQC_VERSION_V2);
+    CU_ASSERT(len <= XQC_TEST_V2_SAVED_MAX);
+    if (version >= XQC_VERSION_MAX || len > XQC_TEST_V2_SAVED_MAX) {
+        return;
+    }
+
+    saved = &store->saved[version][kind];
+    memcpy(saved->data, data, len);
+    saved->len = len;
+    saved->owners |= store->owner;
+}
+
+/*
+ * A client that starts in version and offers the versions of client,
+ * connected to a server with the versions of server, or NULL. Unless from is
+ * XQC_IDRAFT_INIT_VER, the client connects with the entries of from in
+ * store. It saves its own in store, as owner.
+ */
+static xqc_test_pair_t *
+xqc_test_quic_v2_pair(xqc_test_v2_store_t *store, unsigned int owner,
+                      xqc_proto_version_t version, xqc_proto_version_t from,
+                      const xqc_test_v2_versions_t *client,
+                      const xqc_test_v2_versions_t *server)
+{
+    xqc_conn_settings_t   settings;
+    xqc_conn_ssl_config_t ssl;
+    xqc_test_pair_opts_t  opts;
+    xqc_test_v2_saved_t  *saved = store->saved[from];
+
+    memset(&settings, 0, sizeof(settings));
+    settings.proto_version = version;
+
+    memset(&opts, 0, sizeof(opts));
+    opts.client_versions = client->list;
+    opts.client_version_cnt = client->cnt;
+    opts.server_versions = server->list;
+    opts.server_version_cnt = server->cnt;
+    opts.on_save = xqc_test_quic_v2_save;
+    opts.app = store;
+
+    if (from != XQC_IDRAFT_INIT_VER) {
+        memset(&ssl, 0, sizeof(ssl));
+        ssl.session_ticket_data = saved[XQC_TEST_SAVED_SESSION].data;
+        ssl.session_ticket_len = saved[XQC_TEST_SAVED_SESSION].len;
+        ssl.transport_parameter_data = saved[XQC_TEST_SAVED_TP].data;
+        ssl.transport_parameter_data_len = saved[XQC_TEST_SAVED_TP].len;
+        opts.conn_ssl_config = &ssl;
+        opts.token = (const unsigned char *)saved[XQC_TEST_SAVED_TOKEN].data;
+        opts.token_len = saved[XQC_TEST_SAVED_TOKEN].len;
+    }
+
+    store->owner = owner;
+    return xqc_test_pair_connect_opts(&settings, &opts);
+}
+
+/* whether the client of pair resumed a session */
+static xqc_bool_t
+xqc_test_quic_v2_resumed(xqc_test_pair_t *pair)
+{
+    return SSL_session_reused(xqc_conn_get_ssl(pair->client.conn)) == 1;
+}
+
+/*
+ * Two clients that start in version 1 and offer version 2 (RFC 9368 Section
+ * 2.3): a server that prefers version 1 keeps the first in version 1, one
+ * that prefers version 2 takes the second to version 2. Each saves its
+ * entries in store, as owner 1 and 2.
+ */
+static void
+xqc_test_quic_v2_cvn_fill(xqc_test_v2_store_t *store)
+{
+    xqc_test_pair_t *pair;
+
+    pair = xqc_test_quic_v2_pair(store, 1, XQC_VERSION_V1, XQC_IDRAFT_INIT_VER,
+                                 &xqc_test_v1_v2, &xqc_test_v1_v2);
+    CU_ASSERT_FATAL(pair != NULL);
+    CU_ASSERT_EQUAL(xqc_conn_get_version(pair->client.conn), XQC_VERSION_V1);
+    CU_ASSERT_EQUAL(xqc_conn_get_version(pair->server.conn), XQC_VERSION_V1);
+    xqc_test_pair_destroy(pair);
+
+    pair = xqc_test_quic_v2_pair(store, 2, XQC_VERSION_V1, XQC_IDRAFT_INIT_VER,
+                                 &xqc_test_v1_v2, &xqc_test_v2_v1);
+    CU_ASSERT_FATAL(pair != NULL);
+    CU_ASSERT_EQUAL(xqc_conn_get_version(pair->client.conn), XQC_VERSION_V2);
+    CU_ASSERT_EQUAL(xqc_conn_get_version(pair->server.conn), XQC_VERSION_V2);
+    xqc_test_pair_destroy(pair);
+}
+
+/*
+ * RFC 9369 Section 5: tokens and session tickets, with the transport
+ * parameters of the session, belong to the version of their connection,
+ * which compatible version negotiation can change. Of two clients that
+ * start in version 1, the one that stays in it is told version 1 in its
+ * save callbacks, and the one taken to version 2 version 2: keyed by it,
+ * the token, the session ticket and the transport parameters of each go to
+ * distinct entries.
+ */
+void
+xqc_test_quic_v2_cvn_saved_version(void)
+{
+    xqc_test_v2_store_t *store = xqc_calloc(1, sizeof(xqc_test_v2_store_t));
+    int                  kind;
+
+    CU_ASSERT_FATAL(store != NULL);
+    xqc_test_clock_start();
+
+    xqc_test_quic_v2_cvn_fill(store);
+    for (kind = 0; kind < XQC_TEST_SAVED_KINDS; kind++) {
+        CU_ASSERT_EQUAL(store->saved[XQC_VERSION_V1][kind].owners, 1);
+        CU_ASSERT_EQUAL(store->saved[XQC_VERSION_V2][kind].owners, 2);
+    }
+
+    xqc_test_clock_stop();
+    xqc_free(store);
+}
+
+/*
+ * RFC 9369 Section 5: "Clients MUST NOT use a session ticket or token from
+ * a QUIC version 1 connection to initiate a QUIC version 2 connection, or
+ * vice versa." The entries of each version resume a connection that starts
+ * in that version. A client that starts in version 1 with the entries of
+ * version 2, as an application that keys them with its configuration would
+ * give it, does not use the session ticket, which a server that negotiates
+ * version 2 would resume, and the server refuses the token; nor does a
+ * client that starts in version 2 use those of version 1. The handshakes
+ * are full, and the server gives a token of the connection's version.
+ */
+void
+xqc_test_quic_v2_cvn_saved_other_version(void)
+{
+    xqc_test_v2_store_t *store = xqc_calloc(1, sizeof(xqc_test_v2_store_t));
+    xqc_test_v2_saved_t *v1_token, *v2_token;
+    xqc_test_pair_t     *pair;
+
+    CU_ASSERT_FATAL(store != NULL);
+    xqc_test_clock_start();
+    xqc_test_quic_v2_cvn_fill(store);
+    v1_token = &store->saved[XQC_VERSION_V1][XQC_TEST_SAVED_TOKEN];
+    v2_token = &store->saved[XQC_VERSION_V2][XQC_TEST_SAVED_TOKEN];
+
+    /* the entries of version 1 resume a connection in version 1 */
+    pair = xqc_test_quic_v2_pair(store, 4, XQC_VERSION_V1, XQC_VERSION_V1,
+                                 &xqc_test_v1_v2, &xqc_test_v1_v2);
+    CU_ASSERT_FATAL(pair != NULL);
+    CU_ASSERT(pair->client.early_data);
+    CU_ASSERT(xqc_test_quic_v2_resumed(pair));
+    CU_ASSERT_EQUAL(v1_token->owners & 4, 0);
+    xqc_test_pair_destroy(pair);
+
+    /* those of version 2 a connection in version 2 */
+    pair = xqc_test_quic_v2_pair(store, 8, XQC_VERSION_V2, XQC_VERSION_V2,
+                                 &xqc_test_v2_only, &xqc_test_v2_v1);
+    CU_ASSERT_FATAL(pair != NULL);
+    CU_ASSERT(pair->client.early_data);
+    CU_ASSERT(xqc_test_quic_v2_resumed(pair));
+    CU_ASSERT_EQUAL(v2_token->owners & 8, 0);
+    xqc_test_pair_destroy(pair);
+
+    /* version 1, taken to version 2, with the entries of version 2 */
+    pair = xqc_test_quic_v2_pair(store, 16, XQC_VERSION_V1, XQC_VERSION_V2,
+                                 &xqc_test_v1_v2, &xqc_test_v2_v1);
+    CU_ASSERT_FATAL(pair != NULL);
+    CU_ASSERT_EQUAL(xqc_conn_get_version(pair->client.conn), XQC_VERSION_V2);
+    CU_ASSERT(!pair->client.early_data);
+    CU_ASSERT(!xqc_test_quic_v2_resumed(pair));
+    CU_ASSERT_NOT_EQUAL(v2_token->owners & 16, 0);
+    xqc_test_pair_destroy(pair);
+
+    /* version 2 with the entries of version 1 */
+    pair = xqc_test_quic_v2_pair(store, 32, XQC_VERSION_V2, XQC_VERSION_V1,
+                                 &xqc_test_v2_only, &xqc_test_v1_v2);
+    CU_ASSERT_FATAL(pair != NULL);
+    CU_ASSERT_EQUAL(xqc_conn_get_version(pair->client.conn), XQC_VERSION_V2);
+    CU_ASSERT(!pair->client.early_data);
+    CU_ASSERT(!xqc_test_quic_v2_resumed(pair));
+    CU_ASSERT_NOT_EQUAL(v2_token->owners & 32, 0);
+    xqc_test_pair_destroy(pair);
+
+    xqc_test_clock_stop();
+    xqc_free(store);
+}

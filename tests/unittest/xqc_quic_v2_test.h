@@ -25,4 +25,8 @@ void xqc_test_quic_v2_cvn_client(void);
 void xqc_test_quic_v2_cvn_header(void);
 void xqc_test_quic_v2_cvn_initial_keys(void);
 
+/* RFC 9369 Section 5 after compatible version negotiation */
+void xqc_test_quic_v2_cvn_saved_version(void);
+void xqc_test_quic_v2_cvn_saved_other_version(void);
+
 #endif /* XQC_QUIC_V2_TEST_H */

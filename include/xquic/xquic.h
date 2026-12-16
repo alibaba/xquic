@@ -253,10 +253,16 @@ typedef int (*xqc_conn_notify_pt)(xqc_connection_t *conn, const xqc_cid_t *cid,
  * it shall save the tokens separately, e.g. save the token with the domain as the key
  *
  * NOTICE: tokens and session tickets are specific to the QUIC version of the
- * connection that provided them (RFC 9369 Section 5). A client that connects
- * with QUIC version 1 and version 2 shall save them per version too, and never
- * use the ones of a version 1 connection for a version 2 connection, or the
- * reverse; a server does not accept them across versions.
+ * connection that provided them (RFC 9369 Section 5): after compatible version
+ * negotiation, the negotiated version, not the one that the client initiated
+ * the connection in (RFC 9368 Section 2.3). A client that connects with QUIC
+ * version 1 and version 2 shall save them per version too, keyed by the
+ * version that xqc_conn_get_version() gives in this callback, and give a new
+ * connection only those of the version of its proto_version. The callback can
+ * reach its connection from conn_user_data, e.g. with
+ * xqc_engine_get_conn_by_scid() and the CID that xqc_connect() returned. A
+ * server accepts neither across versions, and a client does not offer a
+ * session ticket of another version.
  */
 typedef void (*xqc_save_token_pt)(const unsigned char *token, uint32_t token_len,
     void *conn_user_data);
@@ -1976,6 +1982,17 @@ xqc_conn_err_type_t xqc_conn_get_err_type(xqc_connection_t *conn);
 XQC_EXPORT_PUBLIC_API
 void *xqc_conn_get_ssl(xqc_connection_t *conn);
 
+/**
+ * @brief get the QUIC version of a connection: the version that the client
+ * initiated it in, or the one that compatible version negotiation selected
+ * (RFC 9368 Section 2.3). XQC_IDRAFT_INIT_VER if conn is NULL.
+ *
+ * In the xqc_save_token_pt, xqc_save_session_pt and xqc_save_trans_param_pt
+ * callbacks, this is the version that the token, session ticket or transport
+ * parameters belong to (RFC 9369 Section 5).
+ */
+XQC_EXPORT_PUBLIC_API
+xqc_proto_version_t xqc_conn_get_version(xqc_connection_t *conn);
 
 /**
  * @brief get latest rtt sample of the initial path

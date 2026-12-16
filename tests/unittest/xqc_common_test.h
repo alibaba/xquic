@@ -54,13 +54,28 @@ typedef struct xqc_test_endpoint_s xqc_test_endpoint_t;
 /* called when the connection of a side of a test pair is destroyed */
 typedef void (*xqc_test_endpoint_close_pt)(xqc_test_endpoint_t *ep);
 
+/* what a client saves for its later connections to the same server */
+typedef enum xqc_test_saved_e {
+    XQC_TEST_SAVED_TOKEN,
+    XQC_TEST_SAVED_SESSION,
+    XQC_TEST_SAVED_TP,
+    XQC_TEST_SAVED_KINDS,
+} xqc_test_saved_t;
+
+/* called from the save callbacks of the connection of a side of a pair */
+typedef void (*xqc_test_endpoint_save_pt)(xqc_test_endpoint_t *ep,
+                                          xqc_test_saved_t     kind,
+                                          const void *data, size_t len);
+
 /*
  * A side of a client and server pair connected in memory: addr is its
  * address, the client's on path 0, each other path of the client using the
  * port of addr plus the path ID. out holds the datagrams written since the
  * last delivery, wake_after the last event timer that the engine set, in
  * microseconds, and ping_acked the user data of the last PING that the
- * peer acknowledged.
+ * peer acknowledged. early_data tells whether the connection could send
+ * 0-RTT data when it was created, which a client can with a session ticket
+ * that it uses; on_save is called with app from its save callbacks.
  */
 struct xqc_test_endpoint_s {
     xqc_engine_t              *engine;
@@ -71,6 +86,9 @@ struct xqc_test_endpoint_s {
     xqc_usec_t                 wake_after;
     void                      *ping_acked;
     xqc_test_endpoint_close_pt on_close;
+    xqc_bool_t                 early_data;
+    xqc_test_endpoint_save_pt  on_save;
+    void                      *app;
 };
 
 typedef struct xqc_test_pair_s {
@@ -78,8 +96,28 @@ typedef struct xqc_test_pair_s {
     xqc_test_endpoint_t server;
 } xqc_test_pair_t;
 
+/*
+ * The options of a test pair: the QUIC versions of the engines of its client
+ * and server, in order of preference, or none for the default ones; the
+ * session ticket, transport parameters and token of an earlier connection
+ * that the client connects with; the on_save and app of the client.
+ */
+typedef struct xqc_test_pair_opts_s {
+    const uint32_t              *client_versions;
+    uint32_t                     client_version_cnt;
+    const uint32_t              *server_versions;
+    uint32_t                     server_version_cnt;
+    const xqc_conn_ssl_config_t *conn_ssl_config;
+    const unsigned char         *token;
+    unsigned                     token_len;
+    xqc_test_endpoint_save_pt    on_save;
+    void                        *app;
+} xqc_test_pair_opts_t;
+
 /* a client and a server connected in memory */
 xqc_test_pair_t *xqc_test_pair_connect(const xqc_conn_settings_t *settings);
+xqc_test_pair_t *xqc_test_pair_connect_opts(const xqc_conn_settings_t *settings,
+                                            const xqc_test_pair_opts_t *opts);
 void xqc_test_pair_deliver(xqc_test_endpoint_t *from, xqc_test_endpoint_t *to);
 void xqc_test_pair_exchange(xqc_test_pair_t *pair);
 void xqc_test_pair_destroy(xqc_test_pair_t *pair);

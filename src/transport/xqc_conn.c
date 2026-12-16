@@ -3398,6 +3398,12 @@ xqc_conn_get_err_type(xqc_connection_t *conn)
     return conn->conn_err_type;
 }
 
+xqc_proto_version_t
+xqc_conn_get_version(xqc_connection_t *conn)
+{
+    return conn != NULL ? conn->version : XQC_IDRAFT_INIT_VER;
+}
+
 void *
 xqc_conn_get_ssl(xqc_connection_t *conn)
 {

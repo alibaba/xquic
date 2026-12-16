@@ -976,9 +976,35 @@ typedef struct client_saved_file_s {
     size_t          len;
 } client_saved_file_t;
 
-static client_saved_file_t g_saved_session = { "test_session", NULL, 0 };
-static client_saved_file_t g_saved_tp = { "tp_localhost", NULL, 0 };
-static client_saved_file_t g_saved_token = { "./xqc_token", NULL, 0 };
+/*
+ * RFC 9369 Section 5: the session ticket, the transport parameters and the
+ * token belong to the QUIC version of their connection, which compatible
+ * version negotiation can change (RFC 9368 Section 2.3). Each has a file for
+ * QUIC version 2, the second, and one for the other versions.
+ */
+static client_saved_file_t g_saved_session[]
+    = {{"test_session", NULL, 0}, {"test_session_v2", NULL, 0}};
+static client_saved_file_t g_saved_tp[]
+    = {{"tp_localhost", NULL, 0}, {"tp_localhost_v2", NULL, 0}};
+static client_saved_file_t g_saved_token[]
+    = {{"./xqc_token", NULL, 0}, {"./xqc_token_v2", NULL, 0}};
+
+/* the index of the files of a version */
+static int
+xqc_client_saved_index(xqc_proto_version_t version)
+{
+    return version == XQC_VERSION_V2;
+}
+
+/* the version of the connection of user_conn, which its saved files take */
+static int
+xqc_client_conn_saved_index(user_conn_t *user_conn)
+{
+    xqc_connection_t *conn
+        = xqc_engine_get_conn_by_scid(user_conn->ctx->engine, &user_conn->cid);
+
+    return xqc_client_saved_index(xqc_conn_get_version(conn));
+}
 
 static void
 xqc_client_keep_saved_file(client_saved_file_t *file, const void *data,
@@ -1022,18 +1048,25 @@ xqc_client_write_saved_file(client_saved_file_t *file)
 static void
 xqc_client_write_saved_files(void)
 {
-    xqc_client_write_saved_file(&g_saved_session);
-    xqc_client_write_saved_file(&g_saved_tp);
-    xqc_client_write_saved_file(&g_saved_token);
+    for (size_t i = 0; i < sizeof(g_saved_session) / sizeof(*g_saved_session);
+         i++)
+    {
+        xqc_client_write_saved_file(&g_saved_session[i]);
+        xqc_client_write_saved_file(&g_saved_tp[i]);
+        xqc_client_write_saved_file(&g_saved_token[i]);
+    }
 }
 
 void
 save_session_cb(const char * data, size_t data_len, void *user_data)
 {
     user_conn_t *user_conn = (user_conn_t*)user_data;
-    printf("save_session_cb use server domain as the key. h3[%d]\n", user_conn->h3);
+    client_saved_file_t *file
+        = &g_saved_session[xqc_client_conn_saved_index(user_conn)];
+    printf("save_session_cb use server domain as the key. h3[%d] file[%s]\n",
+           user_conn->h3, file->path);
 
-    xqc_client_keep_saved_file(&g_saved_session, data, data_len);
+    xqc_client_keep_saved_file(file, data, data_len);
 }
 
 
@@ -1041,28 +1074,37 @@ void
 save_tp_cb(const char * data, size_t data_len, void * user_data)
 {
     user_conn_t *user_conn = (user_conn_t*)user_data;
-    printf("save_tp_cb use server domain as the key. h3[%d]\n", user_conn->h3);
+    client_saved_file_t *file
+        = &g_saved_tp[xqc_client_conn_saved_index(user_conn)];
+    printf("save_tp_cb use server domain as the key. h3[%d] file[%s]\n",
+           user_conn->h3, file->path);
 
-    xqc_client_keep_saved_file(&g_saved_tp, data, data_len);
+    xqc_client_keep_saved_file(file, data, data_len);
 }
 
 void
 xqc_client_save_token(const unsigned char *token, unsigned token_len, void *user_data)
 {
     user_conn_t *user_conn = (user_conn_t*)user_data;
-    printf("xqc_client_save_token use client ip as the key. h3[%d]\n", user_conn->h3);
+    client_saved_file_t *file
+        = &g_saved_token[xqc_client_conn_saved_index(user_conn)];
+    printf("xqc_client_save_token use client ip as the key. h3[%d] file[%s]\n",
+           user_conn->h3, file->path);
 
     if (g_test_case == 16) { /* test application delay */
         usleep(300*1000);
     }
 
-    xqc_client_keep_saved_file(&g_saved_token, token, token_len);
+    xqc_client_keep_saved_file(file, token, token_len);
 }
 
+/* the token of version, which a connection that starts in it uses */
 int
-xqc_client_read_token(unsigned char *token, unsigned token_len)
+xqc_client_read_token(unsigned char *token, unsigned token_len,
+                      xqc_proto_version_t version)
 {
-    int fd = open("./xqc_token", O_RDONLY);
+    const char *path = g_saved_token[xqc_client_saved_index(version)].path;
+    int         fd = open(path, O_RDONLY);
     if (fd < 0) {
         printf("read token error %s\n", strerror(get_sys_errno()));
         return -1;
@@ -6596,8 +6638,6 @@ int main(int argc, char *argv[]) {
     xqc_client_open_keylog_file(&ctx);
     xqc_client_open_log_file(&ctx);
 
-    g_token_len = xqc_client_read_token(g_token, XQC_MAX_TOKEN_LEN);
- 
     xqc_platform_init_env();
 
     xqc_engine_ssl_config_t  engine_ssl_config;
@@ -6948,6 +6988,8 @@ int main(int argc, char *argv[]) {
             }
         }
 #endif
+        g_token_len = xqc_client_read_token(g_token, XQC_MAX_TOKEN_LEN,
+                                            conn_settings.proto_version);
         client_ctx_t * ctx = NULL;
         ctx = client_create_ctx(&engine_ssl_config, &tcbs, &config);
 
@@ -7231,7 +7273,12 @@ int main(int argc, char *argv[]) {
         conn_settings.scheduler_callback = xqc_backup_fec_scheduler_cb;
     }
 
-   if (g_token_len > 0) {
+    /* RFC 9369 Section 5: the saved data of the version it starts in */
+    int saved = xqc_client_saved_index(conn_settings.proto_version);
+
+    g_token_len = xqc_client_read_token(g_token, XQC_MAX_TOKEN_LEN,
+                                        conn_settings.proto_version);
+    if (g_token_len > 0) {
         user_conn->token = g_token;
         user_conn->token_len = g_token_len;
     }
@@ -7249,8 +7296,11 @@ int main(int argc, char *argv[]) {
     char session_ticket_data[8192]={0};
     char tp_data[8192] = {0};
 
-    int session_len = read_file_data(session_ticket_data, sizeof(session_ticket_data), "test_session");
-    int tp_len = read_file_data(tp_data, sizeof(tp_data), "tp_localhost");
+    int session_len
+        = read_file_data(session_ticket_data, sizeof(session_ticket_data),
+                         (char *)g_saved_session[saved].path);
+    int tp_len = read_file_data(tp_data, sizeof(tp_data),
+                                (char *)g_saved_tp[saved].path);
 
     if (session_len < 0 || tp_len < 0 || use_1rtt) {
         printf("sessoin data read error or use_1rtt\n");

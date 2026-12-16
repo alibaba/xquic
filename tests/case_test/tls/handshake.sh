@@ -612,13 +612,39 @@ rm -f aead_confidentiality_server.log
 
 }
 
+# The session ticket, transport parameters and token that test_client saves
+# for its later connections: in test_session_v2, tp_localhost_v2 and
+# xqc_token_v2 for a connection that ends in QUIC version 2, the version of
+# the connection when it saves them (RFC 9369 Section 5); in test_session,
+# tp_localhost and xqc_token for the other versions.
+case_tls_handshake_quic_v2_clear_saved()
+{
+rm -f test_session tp_localhost xqc_token test_session_v2 tp_localhost_v2 \
+    xqc_token_v2
+}
+
+# whether the three are saved in the files of version 2 ($1 = v2) or of the
+# other versions ($1 = v1), and none in the others
+case_tls_handshake_quic_v2_saved_in()
+{
+if [ "$1" = v2 ]; then
+    set -- test_session_v2 tp_localhost_v2 xqc_token_v2 test_session \
+        tp_localhost xqc_token
+else
+    set -- test_session tp_localhost xqc_token test_session_v2 \
+        tp_localhost_v2 xqc_token_v2
+fi
+[ -s "$1" ] && [ -s "$2" ] && [ -s "$3" ] && [ ! -e "$4" ] && [ ! -e "$5" ] \
+    && [ ! -e "$6" ]
+}
+
 # RFC 9369: a connection in QUIC version 2, the Initial secrets and the keys
 # derived with its salt and labels.
 case_tls_handshake_quic_v2_handshake()
 {
 case_test_stop_server
 clear_log
-rm -f test_session xqc_token tp_localhost
+case_tls_handshake_quic_v2_clear_saved
 case_test_start_server ${SERVER_BIN} -l d -e -x 913 > /dev/null
 echo -e "QUIC version 2 handshake ...\c"
 ${CLIENT_BIN} -s 1024 -l d -t 1 -E -x 913 > stdlog
@@ -640,7 +666,7 @@ case_tls_handshake_quic_v2_unsupported()
 {
 case_test_stop_server
 clear_log
-rm -f test_session xqc_token tp_localhost
+case_tls_handshake_quic_v2_clear_saved
 case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
 echo -e "QUIC version 2 to a server without it ...\c"
 ${CLIENT_BIN} -s 1024 -l d -t 1 -E -x 914 > stdlog
@@ -664,7 +690,7 @@ case_tls_handshake_quic_v2_retry()
 {
 case_test_stop_server
 clear_log
-rm -f test_session xqc_token tp_localhost
+case_tls_handshake_quic_v2_clear_saved
 case_test_start_server ${SERVER_BIN} -l d -e -x 915 > /dev/null
 echo -e "QUIC version 2 Retry ...\c"
 ${CLIENT_BIN} -s 1024 -l d -t 1 -E -x 915 > stdlog
@@ -690,7 +716,7 @@ case_tls_handshake_quic_v2_version_information()
 {
 case_test_stop_server
 clear_log
-rm -f test_session xqc_token tp_localhost
+case_tls_handshake_quic_v2_clear_saved
 case_test_start_server ${SERVER_BIN} -l d -e -x 918 > /dev/null
 echo -e "QUIC version 2 Version Information ...\c"
 ${CLIENT_BIN} -s 1024 -l d -t 1 -E -x 918 > stdlog
@@ -713,7 +739,7 @@ fi
 case_tls_handshake_quic_v2_resumption()
 {
 case_test_stop_server
-rm -f test_session xqc_token tp_localhost
+case_tls_handshake_quic_v2_clear_saved
 case_test_start_server ${SERVER_BIN} -l d -e -x 919 > /dev/null
 ${CLIENT_BIN} -s 1024 -l e -t 1 -E -1 -x 919 > /dev/null
 clear_log
@@ -733,31 +759,44 @@ else
 fi
 }
 
-# RFC 9369 Section 5: the server accepts neither the session ticket nor the
-# token of a connection in another QUIC version. A version 1 connection
-# after a version 2 one, then a version 2 connection after that version 1
-# one, make full handshakes: 0-RTT is rejected and the token is not valid.
+# RFC 9369 Section 5: "Clients MUST NOT use a session ticket or token from a
+# QUIC version 1 connection to initiate a QUIC version 2 connection, or vice
+# versa." Given the saved data of the other version, as an application that
+# keeps them under one key would give them, a version 1 connection after a
+# version 2 one, then a version 2 connection after that version 1 one, make
+# full handshakes without 0-RTT: the client does not offer the session
+# ticket, and the server does not accept the token.
 case_tls_handshake_quic_v2_resumption_other_version()
 {
 case_test_stop_server
-rm -f test_session xqc_token tp_localhost
+case_tls_handshake_quic_v2_clear_saved
 case_test_start_server ${SERVER_BIN} -l d -e -x 920 > /dev/null
 ${CLIENT_BIN} -s 1024 -l e -t 1 -E -1 -x 920 > /dev/null
+v2_saved=`case_tls_handshake_quic_v2_saved_in v2 && echo yes`
+cp test_session_v2 test_session
+cp tp_localhost_v2 tp_localhost
+cp xqc_token_v2 xqc_token
 clear_log
 echo -e "QUIC version 2 resumption in another version ...\c"
 ${CLIENT_BIN} -s 1024 -l d -t 1 -E > stdlog
 v1_result=`grep ">>>>>>>> pass:1" stdlog`
-v1_flag=`grep "early_data_flag:2" stdlog`
+v1_flag=`grep "early_data_flag:0" stdlog`
+v1_ticket=`grep -a "|session ticket of another version|version:1|" clog`
 v1_token=`grep -a "|token decrypt error|" slog`
 v1_err=`grep_err_log | grep -v "|EVP_DecryptFinal_ex failed|"`
+cp test_session test_session_v2
+cp tp_localhost tp_localhost_v2
+cp xqc_token xqc_token_v2
 clear_log
 ${CLIENT_BIN} -s 1024 -l d -t 1 -E -x 920 > stdlog
 v2_result=`grep ">>>>>>>> pass:1" stdlog`
-v2_flag=`grep "early_data_flag:2" stdlog`
+v2_flag=`grep "early_data_flag:0" stdlog`
+v2_ticket=`grep -a "|session ticket of another version|version:6b3343cf|" clog`
 v2_token=`grep -a "|token decrypt error|" slog`
 v2_err=`grep_err_log | grep -v "|EVP_DecryptFinal_ex failed|"`
-if [ -n "$v1_result" ] && [ -n "$v1_flag" ] && [ -n "$v1_token" ] \
-    && [ -z "$v1_err" ] && [ -n "$v2_result" ] && [ -n "$v2_flag" ] \
+if [ -n "$v2_saved" ] && [ -n "$v1_result" ] && [ -n "$v1_flag" ] \
+    && [ -n "$v1_ticket" ] && [ -n "$v1_token" ] && [ -z "$v1_err" ] \
+    && [ -n "$v2_result" ] && [ -n "$v2_flag" ] && [ -n "$v2_ticket" ] \
     && [ -n "$v2_token" ] && [ -z "$v2_err" ]; then
     echo ">>>>>>>> pass:1"
     case_print_result "quic_v2_resumption_other_version" "pass"
@@ -769,12 +808,12 @@ fi
 
 # RFC 9368 Section 2.3 and RFC 9369 Section 4.1: a client connects in QUIC
 # version 1 and offers version 2, which the server prefers: the connection
-# goes on in version 2.
+# goes on in version 2, and the client saves its data for version 2.
 case_tls_handshake_quic_v2_cvn()
 {
 case_test_stop_server
 clear_log
-rm -f test_session xqc_token tp_localhost
+case_tls_handshake_quic_v2_clear_saved
 case_test_start_server ${SERVER_BIN} -l d -e -x 921 > /dev/null
 echo -e "QUIC version 2 by compatible version negotiation ...\c"
 ${CLIENT_BIN} -s 1024 -l d -t 1 -E -x 921 > stdlog
@@ -783,9 +822,11 @@ svr_cvn=`grep -a "|compatible version negotiation|from:1|to:6b3343cf|" slog`
 cli_cvn=`grep -a "|compatible version negotiation|from:1|to:6b3343cf|" clog`
 svr_vi=`grep -a "|version information|chosen:1|available:2|" slog`
 cli_vi=`grep -a "|version information|chosen:6b3343cf|available:2|" clog`
+saved=`case_tls_handshake_quic_v2_saved_in v2 && echo yes`
 errlog=`grep_err_log`
 if [ -n "$result" ] && [ -n "$svr_cvn" ] && [ -n "$cli_cvn" ] \
-    && [ -n "$svr_vi" ] && [ -n "$cli_vi" ] && [ -z "$errlog" ]; then
+    && [ -n "$svr_vi" ] && [ -n "$cli_vi" ] && [ -n "$saved" ] \
+    && [ -z "$errlog" ]; then
     echo ">>>>>>>> pass:1"
     case_print_result "quic_v2_cvn" "pass"
 else
@@ -795,20 +836,21 @@ fi
 }
 
 # RFC 9368 Section 2.3: a server that prefers version 1 keeps a client that
-# offers version 2 in version 1.
+# offers version 2 in version 1, and the client saves its data for version 1.
 case_tls_handshake_quic_v2_cvn_kept()
 {
 case_test_stop_server
 clear_log
-rm -f test_session xqc_token tp_localhost
+case_tls_handshake_quic_v2_clear_saved
 case_test_start_server ${SERVER_BIN} -l d -e -x 922 > /dev/null
 echo -e "QUIC version 1 kept with version 2 offered ...\c"
 ${CLIENT_BIN} -s 1024 -l d -t 1 -E -x 922 > stdlog
 result=`grep ">>>>>>>> pass:1" stdlog`
 cvn=`grep -a "|compatible version negotiation|" slog clog`
 cli_vi=`grep -a "|version information|chosen:1|available:3|" clog`
+saved=`case_tls_handshake_quic_v2_saved_in v1 && echo yes`
 errlog=`grep_err_log`
-if [ -n "$result" ] && [ -z "$cvn" ] && [ -n "$cli_vi" ] \
+if [ -n "$result" ] && [ -z "$cvn" ] && [ -n "$cli_vi" ] && [ -n "$saved" ] \
     && [ -z "$errlog" ]; then
     echo ">>>>>>>> pass:1"
     case_print_result "quic_v2_cvn_kept" "pass"
@@ -819,12 +861,13 @@ fi
 }
 
 # RFC 9369 Section 4.1: the server sends its Retry in the original version,
-# version 1, and switches to version 2 once the client retries.
+# version 1, and switches to version 2 once the client retries; the client
+# saves its data for version 2.
 case_tls_handshake_quic_v2_cvn_retry()
 {
 case_test_stop_server
 clear_log
-rm -f test_session xqc_token tp_localhost
+case_tls_handshake_quic_v2_clear_saved
 case_test_start_server ${SERVER_BIN} -l d -e -x 923 > /dev/null
 echo -e "QUIC version 2 by compatible version negotiation after a Retry ...\c"
 ${CLIENT_BIN} -s 1024 -l d -t 1 -E -x 923 > stdlog
@@ -833,9 +876,11 @@ retry_sent=`grep -a -E "<==.*xqc_conn_send_retry ok" slog`
 retry_recvd=`grep -a "packet parse|retry" clog`
 svr_cvn=`grep -a "|compatible version negotiation|from:1|to:6b3343cf|" slog`
 cli_cvn=`grep -a "|compatible version negotiation|from:1|to:6b3343cf|" clog`
+saved=`case_tls_handshake_quic_v2_saved_in v2 && echo yes`
 errlog=`grep_err_log`
 if [ -n "$result" ] && [ -n "$retry_sent" ] && [ -n "$retry_recvd" ] \
-    && [ -n "$svr_cvn" ] && [ -n "$cli_cvn" ] && [ -z "$errlog" ]; then
+    && [ -n "$svr_cvn" ] && [ -n "$cli_cvn" ] && [ -n "$saved" ] \
+    && [ -z "$errlog" ]; then
     echo ">>>>>>>> pass:1"
     case_print_result "quic_v2_cvn_retry" "pass"
 else
@@ -846,24 +891,25 @@ fi
 
 # RFC 9369 Section 5: "After compatible version negotiation, any resulting
 # session ticket maps to the negotiated version rather than the original
-# one." The ticket of a connection negotiated to version 2 resumes a
-# version 2 connection.
+# one." The client saves the data of a connection negotiated to version 2
+# for version 2, and its ticket resumes a version 2 connection.
 case_tls_handshake_quic_v2_cvn_ticket()
 {
 case_test_stop_server
 clear_log
-rm -f test_session xqc_token tp_localhost
+case_tls_handshake_quic_v2_clear_saved
 case_test_start_server ${SERVER_BIN} -l d -e -x 921 > /dev/null
 ${CLIENT_BIN} -s 1024 -l e -t 1 -E -1 -x 921 > /dev/null
 warm_cvn=`grep -a "|compatible version negotiation|from:1|to:6b3343cf|" slog`
+warm_saved=`case_tls_handshake_quic_v2_saved_in v2 && echo yes`
 clear_log
 echo -e "QUIC version 2 ticket of a negotiated connection ...\c"
 ${CLIENT_BIN} -s 1024 -l d -t 1 -E -x 913 > stdlog
 result=`grep ">>>>>>>> pass:1" stdlog`
 flag=`grep "early_data_flag:1" stdlog`
 errlog=`grep_err_log`
-if [ -n "$warm_cvn" ] && [ -n "$result" ] && [ -n "$flag" ] \
-    && [ -z "$errlog" ]; then
+if [ -n "$warm_cvn" ] && [ -n "$warm_saved" ] && [ -n "$result" ] \
+    && [ -n "$flag" ] && [ -z "$errlog" ]; then
     echo ">>>>>>>> pass:1"
     case_print_result "quic_v2_cvn_ticket" "pass"
 else
@@ -874,15 +920,18 @@ fi
 
 # RFC 9369 Section 5: a server does not accept a ticket issued from another
 # version. A version 1 ticket either resumes the connection in version 1 (a
-# TLS library that resumes before the version is selected) or is rejected
-# when the server goes on in version 2.
+# TLS library that resumes before the version is selected), and the client
+# saves the data of the connection for version 1 again, or is rejected when
+# the server goes on in version 2, and the client saves the new ticket for
+# version 2 next to that of version 1.
 case_tls_handshake_quic_v2_cvn_v1_ticket()
 {
 case_test_stop_server
 clear_log
-rm -f test_session xqc_token tp_localhost
+case_tls_handshake_quic_v2_clear_saved
 case_test_start_server ${SERVER_BIN} -l d -e -x 921 > /dev/null
 ${CLIENT_BIN} -s 1024 -l e -t 1 -E -1 > /dev/null
+warm_saved=`case_tls_handshake_quic_v2_saved_in v1 && echo yes`
 clear_log
 echo -e "QUIC version 1 ticket with version 2 offered ...\c"
 ${CLIENT_BIN} -s 1024 -l d -t 1 -E -x 921 > stdlog
@@ -890,10 +939,14 @@ result=`grep ">>>>>>>> pass:1" stdlog`
 accepted=`grep "early_data_flag:1" stdlog`
 rejected=`grep "early_data_flag:2" stdlog`
 svr_cvn=`grep -a "|compatible version negotiation|" slog`
+v1_saved=`case_tls_handshake_quic_v2_saved_in v1 && echo yes`
+v2_saved=`[ -s test_session_v2 ] && [ -s tp_localhost_v2 ] \
+    && [ -s test_session ] && echo yes`
 errlog=`grep_err_log`
-if [ -n "$result" ] && [ -z "$errlog" ] \
-    && { { [ -n "$accepted" ] && [ -z "$svr_cvn" ]; } \
-         || { [ -n "$rejected" ] && [ -n "$svr_cvn" ]; }; }; then
+if [ -n "$warm_saved" ] && [ -n "$result" ] && [ -z "$errlog" ] \
+    && { { [ -n "$accepted" ] && [ -z "$svr_cvn" ] && [ -n "$v1_saved" ]; } \
+         || { [ -n "$rejected" ] && [ -n "$svr_cvn" ] \
+              && [ -n "$v2_saved" ]; }; }; then
     echo ">>>>>>>> pass:1"
     case_print_result "quic_v2_cvn_v1_ticket" "pass"
 else

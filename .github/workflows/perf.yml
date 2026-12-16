@@ -44,7 +44,10 @@ jobs:
         persist-credentials: false
 
     - name: Linux Setup
-      timeout-minutes: 5
+      # valgrind brings libc6-dbg, which updates the C library to the
+      # version of the archive: about 36 MB, which still arrive within 12
+      # minutes at 64 kB/s, the slowest rate seen from the runners' mirror.
+      timeout-minutes: 12
       run: |
         apt_options=(
           -o Acquire::Retries=3
@@ -55,6 +58,7 @@ jobs:
         sudo apt-get "${apt_options[@]}" update
         sudo env DEBIAN_FRONTEND=noninteractive \
           apt-get "${apt_options[@]}" install -y --no-install-recommends \
+            --no-upgrade \
             libevent-dev \
             valgrind
 

@@ -62,8 +62,10 @@ jobs:
           -o DPkg::Lock::Timeout=60
         )
         sudo apt-get "${apt_options[@]}" update
+        # --no-upgrade keeps a listed package that the runner image already
+        # has at the image's version, instead of fetching its update.
         sudo env DEBIAN_FRONTEND=noninteractive \
-          apt-get "${apt_options[@]}" install -y \
+          apt-get "${apt_options[@]}" install -y --no-upgrade \
             build-essential \
             clang-format-18 \
             libcunit1 \
@@ -239,8 +241,11 @@ jobs:
           -o DPkg::Lock::Timeout=60
         )
         sudo apt-get "${apt_options[@]}" update
+        # --no-upgrade keeps the GCC 13 and OpenSSL of the runner image:
+        # updating them fetched 68 MB, the whole GCC 13 toolchain with
+        # gfortran-13, more than a slow mirror delivers in 5 minutes.
         sudo env DEBIAN_FRONTEND=noninteractive \
-          apt-get "${apt_options[@]}" install -y \
+          apt-get "${apt_options[@]}" install -y --no-upgrade \
             build-essential \
             gcc-13 \
             libcunit1 \
@@ -538,11 +543,24 @@ jobs:
         fetch-depth: 2
 
     - name: Linux Setup
-      timeout-minutes: 5
+      # About 80 MB of toolchain packages, which still arrive within 25
+      # minutes at 64 kB/s, the slowest rate seen from the runners' mirror.
+      timeout-minutes: 25
       run: |
-        sudo apt-get update
+        apt_options=(
+          -o Acquire::Retries=3
+          -o Acquire::http::Timeout=30
+          -o Acquire::https::Timeout=30
+          -o DPkg::Lock::Timeout=60
+        )
+        sudo apt-get "${apt_options[@]}" update
+        # Only the compilers with the win32 thread model, which the job built
+        # with when both thread models were installed: update-alternatives
+        # prefers them.
         sudo env DEBIAN_FRONTEND=noninteractive \
-          apt-get install -y gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
+          apt-get "${apt_options[@]}" install -y --no-upgrade \
+            gcc-mingw-w64-x86-64-win32 \
+            g++-mingw-w64-x86-64-win32
 
     - name: Fetch BoringSSL headers
       run: |

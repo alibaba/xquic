@@ -1329,8 +1329,11 @@ typedef struct xqc_conn_ssl_config_s {
 
 typedef struct xqc_linger_s {
     /** close connection after all data sent and acked, default: 0 */
-    uint32_t                    linger_on; 
-    /** 3*PTO if linger_timeout is 0 */
+    uint32_t                    linger_on;
+    /**
+     * the longest wait after xqc_conn_close. If 0, the wait ends after 3*PTO
+     * without an acknowledgment of new packets
+     */
     xqc_usec_t                  linger_timeout; 
 } xqc_linger_t;
 
@@ -1344,6 +1347,8 @@ typedef enum {
     XQC_FEC_02                  = 0x02,
 } xqc_fec_version_t;
 
+
+#define XQC_ACK_EXT_FEATURE_BIT_RECV_TS 2
 
 /**
  * @brief structures of connection settings
@@ -1560,12 +1565,18 @@ typedef struct xqc_conn_settings_s {
      * 1: stream level, only be applied to MOQ
      */
     xqc_fec_level_e             fec_level;
+    /**
+     * Set XQC_ACK_EXT_FEATURE_BIT_RECV_TS to enable receive timestamps.
+     * Prefer draft-ietf-quic-receive-ts-04, with ACK_EXTENDED fallback
+     * for legacy single-path peers. Disabled by default.
+     */
     uint64_t                    extended_ack_features;
     /**
-     * Max receive timestamps per ACK_EXTENDED frame. Values above 63 are
-     * clamped to 63, the capacity limit of the receive timestamp report.
+     * Maximum timestamps to receive per ACK. Clamped to 63. Zero allows
+     * sending reports to a requesting peer without receiving reports.
      */
     uint64_t                    max_receive_timestamps_per_ack;
+    /** Requested timestamp granularity in 2^exponent us (0..20). */
     uint64_t                    receive_timestamps_exponent;
 
     uint8_t                     disable_pn_skipping;

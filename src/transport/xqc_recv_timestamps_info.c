@@ -56,17 +56,24 @@ xqc_recv_timestamps_info_add_pkt(xqc_recv_timestamps_info_t *ts_info,
     } else {
         ts_info->new_range_flag &= ~(1ULL << ts_info->end_idx);
     }
+    ts_info->expected_next_pkt_num = pkt_num + 1;
+    xqc_recv_timestamps_info_push(ts_info, pkt_num, recv_time);
+}
+
+void
+xqc_recv_timestamps_info_push(xqc_recv_timestamps_info_t *ts_info,
+                              xqc_packet_number_t pkt_num, xqc_usec_t recv_time)
+{
     ts_info->pkt_nums[ts_info->end_idx] = pkt_num;
     ts_info->recv_timestamps[ts_info->end_idx] = recv_time;
     ts_info->end_idx = RECV_TIMESTAMPS_INFO_NEXT_IDX(ts_info->end_idx);
-    if (ts_info->end_idx == ts_info->start_idx) {
-        /* the ring is full: the oldest timestamp gives its slot up */
+    if (ts_info->cur_len == XQC_MAX_RECEIVE_TIMESTAMPS_PER_ACK) {
+        ts_info->new_range_flag &= ~(1ULL << ts_info->start_idx);
         ts_info->start_idx = RECV_TIMESTAMPS_INFO_NEXT_IDX(ts_info->start_idx);
 
     } else {
-        ts_info->cur_len += 1;
+        ++ts_info->cur_len;
     }
-    ts_info->expected_next_pkt_num = pkt_num + 1;
 }
 
 void

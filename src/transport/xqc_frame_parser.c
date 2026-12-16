@@ -43,8 +43,12 @@ xqc_decode_ack_delay(uint64_t ack_delay, uint64_t ack_delay_exponent)
 static xqc_bool_t
 xqc_ack_frame_has_ecn_counts(uint64_t frame_type)
 {
-    return frame_type == XQC_FRAME_TYPE_ACK_ECN
-           || frame_type == XQC_TRANS_FRAME_TYPE_MP_ACK1
+    /* the ACK frames of RFC 9000, 0x02 and 0x03, first */
+    if (frame_type <= XQC_FRAME_TYPE_ACK_ECN) {
+        return frame_type == XQC_FRAME_TYPE_ACK_ECN;
+    }
+
+    return frame_type == XQC_TRANS_FRAME_TYPE_MP_ACK1
            || frame_type == XQC_TRANS_FRAME_TYPE_ACK_TS_ECN
            || frame_type == XQC_TRANS_FRAME_TYPE_PATH_ACK_TS_ECN;
 }
@@ -93,7 +97,7 @@ xqc_write_ecn_counts(unsigned char *p, const unsigned char *end,
 static const xqc_ecn_counts_t *
 xqc_ack_ecn_counts(const xqc_ecn_counts_t *ecn)
 {
-    return ecn != NULL && (ecn->ect0 || ecn->ect1 || ecn->ce) ? ecn : NULL;
+    return ecn != NULL && (ecn->ect0 | ecn->ect1 | ecn->ce) != 0 ? ecn : NULL;
 }
 
 /**

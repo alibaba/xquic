@@ -5058,19 +5058,21 @@ xqc_conn_record_single(xqc_connection_t *c, xqc_packet_in_t *packet_in)
          * that is not a duplicate. Section 13.2.1: acknowledge a packet
          * marked CE immediately, as an out-of-order one.
          */
-        switch (packet_in->pi_ecn) {
-        case XQC_ECN_ECT_0:
-            pn_ctl->ctl_ecn_recv[pns].ect0++;
-            break;
-        case XQC_ECN_ECT_1:
-            pn_ctl->ctl_ecn_recv[pns].ect1++;
-            break;
-        case XQC_ECN_CE:
-            pn_ctl->ctl_ecn_recv[pns].ce++;
-            out_of_order = 1;
-            break;
-        default:
-            break;
+        if (packet_in->pi_ecn != XQC_ECN_NOT_ECT) {
+            switch (packet_in->pi_ecn) {
+            case XQC_ECN_ECT_0:
+                pn_ctl->ctl_ecn_recv[pns].ect0++;
+                break;
+            case XQC_ECN_ECT_1:
+                pn_ctl->ctl_ecn_recv[pns].ect1++;
+                break;
+            case XQC_ECN_CE:
+                pn_ctl->ctl_ecn_recv[pns].ce++;
+                out_of_order = 1;
+                break;
+            default:
+                break;
+            }
         }
 
         /*

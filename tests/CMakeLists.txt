@@ -93,6 +93,12 @@ add_executable(test_shared_client test_shared_client.c)
 target_link_libraries(test_shared_client $<TARGET_LINKER_FILE:xquic>
     ${CMAKE_DL_LIBS})
 add_dependencies(test_shared_client xquic)
+if(APPLE)
+    # libxquic.dylib has an @rpath install name, and CMake adds no rpath for a
+    # library linked by its path: point the build tree's rpath at libxquic.
+    set_property(TARGET test_shared_client APPEND PROPERTY
+        BUILD_RPATH "$<TARGET_FILE_DIR:xquic>")
+endif()
 add_test(NAME test_shared_client COMMAND test_shared_client)
 
 

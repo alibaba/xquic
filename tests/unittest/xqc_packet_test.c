@@ -16,8 +16,10 @@
 #include "src/common/xqc_str.h"
 #include "src/common/utils/vint/xqc_variable_len_int.h"
 #include "xqc_common_test.h"
+#include "xqc_test_clock.h"
 #include "src/transport/xqc_conn.h"
-
+#include "src/transport/xqc_packet_out.h"
+#include "src/transport/xqc_send_queue.h"
 
 #define XQC_TEST_SHORT_HEADER_PACKET_A "\x40\xAB\x3f\x12\x0a\xcd\xef\x00\x89"
 #define XQC_TEST_LONG_HEADER_PACKET_B "\xC0\x00\x00\x00\x01\x08\xAB\x3f\x12\x0a\xcd\xef\x00\x89\x08\xAB\x3f\x12\x0a\xcd\xef\x00\x89"
@@ -111,6 +113,7 @@ xqc_test_server_buffers_received_zero_rtt(void)
     CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
     conn->conn_type = XQC_CONN_TYPE_SERVER;
 
+    memset(&packet_in, 0, sizeof(packet_in));
     xqc_packet_in_init(&packet_in,
                        (unsigned char *)XQC_TEST_ZERO_RTT_PACKET,
                        sizeof(XQC_TEST_ZERO_RTT_PACKET) - 1, NULL, 0, 0);
@@ -227,8 +230,49 @@ xqc_test_packet_out_remained_size(void)
 }
 
 
+/*
+ * A copy of a packet, made to send its frames again, takes them into its
+ * own buffer: the capacity and the packet size of the copy stay those of
+ * the buffer that it got, sized for the current path MTU.
+ */
+void
+xqc_test_packet_out_copy_buffer_fields(void)
+{
+    xqc_connection_t *conn;
+    xqc_packet_out_t *po, *copy;
+    unsigned char    *copy_buf;
+    unsigned int      old_size;
 
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
 
+    po = xqc_packet_out_get(conn->conn_send_queue);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(po);
+    old_size = po->po_buf_size;
+    memset(po->po_buf, 0x5a, 100);
+    po->po_used_size = 100;
+    po->po_payload = po->po_buf + 20;
+
+    /* the path MTU went up since po was built */
+    conn->pkt_out_size = old_size + 100;
+
+    copy = xqc_packet_out_get(conn->conn_send_queue);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(copy);
+    copy_buf = copy->po_buf;
+    xqc_packet_out_copy(copy, po);
+
+    CU_ASSERT(copy->po_buf == copy_buf);
+    CU_ASSERT_EQUAL(copy->po_buf_cap, XQC_PACKET_OUT_BUF_CAP);
+    CU_ASSERT_EQUAL(copy->po_buf_size, old_size + 100);
+    CU_ASSERT_EQUAL(copy->po_used_size, 100);
+    CU_ASSERT(copy->po_payload == copy_buf + 20);
+    CU_ASSERT(memcmp(copy->po_buf, po->po_buf, 100) == 0);
+    CU_ASSERT_EQUAL(xqc_get_po_remained_size(copy), old_size);
+
+    xqc_packet_out_destroy(copy);
+    xqc_packet_out_destroy(po);
+    xqc_engine_destroy(conn->engine);
+}
 
 extern xqc_usec_t xqc_now();
 
@@ -406,9 +450,11 @@ xqc_test_packet_encrypt_hp_sample_boundary()
 
     struct sockaddr_in6 peer_addr;
     socklen_t peer_addrlen = sizeof(peer_addr);
+    memset(&peer_addr, 0, sizeof(peer_addr));
 
     struct sockaddr_in6 local_addr;
     socklen_t local_addrlen = sizeof(local_addr);
+    memset(&local_addr, 0, sizeof(local_addr));
 
     xqc_engine_packet_process(svr_tctx.engine, cli_tctx.buf, cli_tctx.buf_len,
                               (struct sockaddr *)&local_addr, local_addrlen,
@@ -453,6 +499,7 @@ xqc_test_empty_pkt()
     test_ctx         cli_tctx   = {0};
     xqc_packet_out_t *po        = NULL;
 
+    xqc_test_clock_start();
     svr_tctx.engine = test_create_engine_buf_server(&svr_tctx);
     cli_tctx.engine = test_create_engine_buf_client(&cli_tctx);
 
@@ -480,14 +527,17 @@ xqc_test_empty_pkt()
 
     struct sockaddr_in6 peer_addr;
     socklen_t peer_addrlen = sizeof(peer_addr);
+    memset(&peer_addr, 0, sizeof(peer_addr));
 
     struct sockaddr_in6 local_addr;
     socklen_t local_addrlen = sizeof(local_addr);
+    memset(&local_addr, 0, sizeof(local_addr));
 
     /* server will process the initial packet and get the secret of initial pns */
     xqc_engine_packet_process(svr_tctx.engine, cli_tctx.buf, cli_tctx.buf_len,
                               (struct sockaddr *)&local_addr, local_addrlen,
-                              (struct sockaddr *)&peer_addr, peer_addrlen, xqc_now(), &svr_tctx);
+                              (struct sockaddr *)&peer_addr, peer_addrlen,
+                              xqc_test_clock_now(), &svr_tctx);
 
     CU_ASSERT(svr_tctx.c != NULL);
     if (svr_tctx.c == NULL) {
@@ -522,7 +572,8 @@ xqc_test_empty_pkt()
 
     /* server decrypt the Initial pkt */
     ret = xqc_conn_process_packet(svr_tctx.c, cli_tctx.c->enc_pkt,
-                                  cli_tctx.c->enc_pkt_len, xqc_now());
+                                  cli_tctx.c->enc_pkt_len,
+                                  xqc_test_clock_now());
     CU_ASSERT(svr_tctx.c->conn_err == TRA_PROTOCOL_VIOLATION);
 
 
@@ -544,6 +595,7 @@ finish:
         }
         xqc_engine_destroy(svr_tctx.engine);
     }
+    xqc_test_clock_stop();
 }
 
 
@@ -593,6 +645,7 @@ xqc_test_coalesced_setup(test_ctx *cli, test_ctx *svr)
     xqc_conn_ssl_config_t conn_ssl_config;
     const xqc_cid_t *cid;
 
+    xqc_test_clock_start();
     svr->engine = test_create_engine_buf_server(svr);
     cli->engine = test_create_engine_buf_client(cli);
     if (svr->engine == NULL || cli->engine == NULL) {
@@ -613,9 +666,8 @@ xqc_test_coalesced_setup(test_ctx *cli, test_ctx *svr)
     memset(&local_addr, 0, sizeof(local_addr));
     xqc_engine_packet_process(svr->engine, cli->buf, cli->buf_len,
                               (struct sockaddr *)&local_addr,
-                              sizeof(local_addr),
-                              (struct sockaddr *)&peer_addr,
-                              sizeof(peer_addr), xqc_now(), svr);
+                              sizeof(local_addr), (struct sockaddr *)&peer_addr,
+                              sizeof(peer_addr), xqc_test_clock_now(), svr);
 
     return svr->c == NULL ? XQC_ERROR : XQC_OK;
 }
@@ -637,6 +689,8 @@ xqc_test_coalesced_teardown(test_ctx *cli, test_ctx *svr)
         }
         xqc_engine_destroy(svr->engine);
     }
+
+    xqc_test_clock_stop();
 }
 
 
@@ -743,8 +797,8 @@ xqc_test_coalesced_matching_dcid_processed(void)
 
     memcpy(datagram, first, first_size);
     memcpy(datagram + first_size, second, second_size);
-    ret = xqc_conn_process_packet(svr.c, datagram,
-                                  first_size + second_size, xqc_now());
+    ret = xqc_conn_process_packet(svr.c, datagram, first_size + second_size,
+                                  xqc_test_clock_now());
 
     CU_ASSERT_EQUAL(ret, XQC_OK);
     CU_ASSERT_NOT_EQUAL(svr.c->conn_close_recv_time, 0);
@@ -805,8 +859,8 @@ xqc_test_coalesced_mismatching_dcid_ignored(void)
 
     memcpy(datagram, first, first_size);
     memcpy(datagram + first_size, second, second_size);
-    ret = xqc_conn_process_packet(svr.c, datagram,
-                                  first_size + second_size, xqc_now());
+    ret = xqc_conn_process_packet(svr.c, datagram, first_size + second_size,
+                                  xqc_test_clock_now());
 
     CU_ASSERT_EQUAL(ret, XQC_OK);
     CU_ASSERT_EQUAL(svr.c->conn_close_recv_time, 0);
@@ -841,7 +895,8 @@ xqc_test_coalesced_mismatching_dcid_ignored(void)
     memcpy(datagram + offset, third, third_size);
     offset += third_size;
 
-    ret = xqc_conn_process_packet(svr.c, datagram, offset, xqc_now());
+    ret = xqc_conn_process_packet(svr.c, datagram, offset,
+                                  xqc_test_clock_now());
     CU_ASSERT_EQUAL(ret, XQC_OK);
     CU_ASSERT_NOT_EQUAL(svr.c->conn_close_recv_time, 0);
     CU_ASSERT(svr.c->conn_state >= XQC_CONN_STATE_DRAINING);
@@ -889,7 +944,7 @@ xqc_test_coalesced_initial_datagram_minimum(void)
 
     /* RFC 9000 Sections 12.2 and 14.1 allow expansion by coalescing. */
     ret = xqc_conn_process_packet(svr.c, datagram, sizeof(datagram),
-                                  xqc_now());
+                                  xqc_test_clock_now());
 
     CU_ASSERT_EQUAL(ret, XQC_OK);
     CU_ASSERT_NOT_EQUAL(svr.c->conn_close_recv_time, 0);
@@ -938,7 +993,7 @@ xqc_test_coalesced_initial_datagram_too_small(void)
 
     /* RFC 9000 Section 14.1 rejects an undersized Initial datagram. */
     ret = xqc_conn_process_packet(svr.c, datagram, sizeof(datagram),
-                                  xqc_now());
+                                  xqc_test_clock_now());
 
     CU_ASSERT_EQUAL(ret, XQC_OK);
     CU_ASSERT_EQUAL(svr.c->conn_err, TRA_PROTOCOL_VIOLATION);

@@ -9,6 +9,7 @@
 #include "demo/xqc_hq_request.h"
 #include "src/transport/xqc_conn.h"
 #include "src/transport/xqc_frame.h"
+#include "src/transport/xqc_send_queue.h"
 #include "src/transport/xqc_stream.h"
 
 static xqc_stream_t *xqc_test_hq_stream(xqc_hq_conn_t *hqc);
@@ -162,5 +163,59 @@ xqc_test_hq_request_recv_errors(void)
     read = xqc_hq_request_recv_req(stream->user_data, buf, sizeof(buf), &fin);
     CU_ASSERT_EQUAL(read, -XQC_EPROTO);
     CU_ASSERT_EQUAL(fin, 0);
+    xqc_engine_destroy(stream->stream_conn->engine);
+}
+
+/*
+ * RFC 9000 Section 4.5: a response that a FIN alone ends uses no stream
+ * credit, so it ends even when the peer has granted none.
+ */
+void
+xqc_test_hq_request_send_rsp_fin(void)
+{
+    xqc_hq_conn_t hqc = {0};
+    xqc_stream_t *stream = xqc_test_hq_stream(&hqc);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+    xqc_hq_request_t *hqr = stream->user_data;
+
+    stream->stream_conn->conn_flag |= XQC_CONN_FLAG_CAN_SEND_1RTT;
+    stream->stream_conn->conn_flow_ctl.fc_max_data_can_send = 1024 * 1024;
+    stream->stream_flow_ctl.fc_max_stream_data_can_send = 0;
+
+    CU_ASSERT_EQUAL(xqc_hq_request_send_rsp(hqr, (const uint8_t *)"", 0, 1), 0);
+    CU_ASSERT(stream->stream_flag & XQC_STREAM_FLAG_FIN_WRITE);
+    CU_ASSERT_FALSE(stream->stream_flag & XQC_STREAM_FLAG_DATA_BLOCKED);
+    xqc_engine_destroy(stream->stream_conn->engine);
+}
+
+/*
+ * A FIN alone that the send queue cannot take yet stays pending: the
+ * wrapper reports -XQC_EAGAIN rather than the 0 of a sent FIN, while data
+ * that waits still reports 0 bytes.
+ */
+void
+xqc_test_hq_request_send_rsp_pending(void)
+{
+    xqc_hq_conn_t hqc = {0};
+    xqc_stream_t *stream = xqc_test_hq_stream(&hqc);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+    xqc_hq_request_t *hqr = stream->user_data;
+    xqc_send_queue_t *send_queue = stream->stream_conn->conn_send_queue;
+    uint64_t          used = send_queue->sndq_packets_used;
+
+    stream->stream_conn->conn_flag |= XQC_CONN_FLAG_CAN_SEND_1RTT;
+    stream->stream_conn->conn_flow_ctl.fc_max_data_can_send = 1024 * 1024;
+    stream->stream_flow_ctl.fc_max_stream_data_can_send = 1024 * 1024;
+
+    send_queue->sndq_packets_used = send_queue->sndq_packets_used_max;
+    CU_ASSERT_EQUAL(xqc_hq_request_send_rsp(hqr, (const uint8_t *)"x", 1, 1),
+                    0);
+    CU_ASSERT_EQUAL(xqc_hq_request_send_rsp(hqr, (const uint8_t *)"", 0, 1),
+                    -XQC_EAGAIN);
+    CU_ASSERT_FALSE(stream->stream_flag & XQC_STREAM_FLAG_FIN_WRITE);
+
+    send_queue->sndq_packets_used = used;
+    CU_ASSERT_EQUAL(xqc_hq_request_send_rsp(hqr, (const uint8_t *)"", 0, 1), 0);
+    CU_ASSERT(stream->stream_flag & XQC_STREAM_FLAG_FIN_WRITE);
     xqc_engine_destroy(stream->stream_conn->engine);
 }

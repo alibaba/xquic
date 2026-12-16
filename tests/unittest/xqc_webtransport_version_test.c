@@ -639,6 +639,8 @@ version_headers(xqc_h3_request_t *request, const char **names,
     const char **values, size_t count)
 {
     xqc_http_headers_t *headers = &request->h3_header[0];
+    /* the section that this one replaces, such as version_request()'s */
+    xqc_h3_headers_free(headers);
     headers->headers = xqc_calloc(count, sizeof(xqc_http_header_t));
     headers->capacity = headers->count = count;
     for (size_t i = 0; i < count; i++) {

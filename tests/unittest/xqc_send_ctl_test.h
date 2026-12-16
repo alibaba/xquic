@@ -20,6 +20,7 @@ void xqc_test_pto_remote_default_when_unset(void);
 void xqc_test_pn_ctl_create_alloc_failures(void);
 
 /* RFC 9000 Section 8.2.4 path-validation timeout behavior. */
+void xqc_test_path_validation_timeout_initial_rtt(void);
 void xqc_test_path_validation_timeout_current_pto_dominates(void);
 void xqc_test_path_validation_timeout_new_path_pto_dominates(void);
 void xqc_test_path_validation_timer_not_extended_by_packet(void);
@@ -75,6 +76,33 @@ void xqc_test_send_ctl_persistent_congestion_no_rtt_sample_early_return(void);
 void xqc_test_send_ctl_lost_interval_log(void);
 
 /*
+ * The PTO line logs its 64-bit values, and the peer's max_ack_delay after
+ * them, in full.
+ */
+void xqc_test_send_ctl_pto_log(void);
+
+/*
+ * A copy queued for retransmission whose original was acknowledged since
+ * takes no congestion window from the data still to send, whether it is
+ * queued or scheduled on a path already.
+ */
+void xqc_test_send_ctl_obsolete_lost_copy_not_scheduled(void);
+void xqc_test_send_ctl_obsolete_scheduled_copy_dropped(void);
+
+/*
+ * The copies that freezing a path returns to the send queue, whose
+ * originals were acknowledged since, take no congestion window from the
+ * data still to send on the active path, which the round sends.
+ */
+void xqc_test_send_ctl_frozen_path_obsolete_copies_dropped(void);
+
+/*
+ * A transfer that loses its bursts and acknowledgments never ends up with
+ * data to send, nothing in flight and no timer armed.
+ */
+void xqc_test_send_ctl_lost_batches_no_stall(void);
+
+/*
  * RFC 9000 14.4: a lost PMTU probe is dropped without a congestion
  * reaction or a loss sample, while an ordinary lost packet still gets
  * both.
@@ -88,5 +116,29 @@ void xqc_test_send_ctl_lost_packet_cc_reaction(void);
  */
 void xqc_test_send_ctl_indirect_ack_or_drop_releases(void);
 void xqc_test_send_ctl_indirect_ack_or_drop_keeps(void);
+
+/*
+ * RFC 9002 Section 6.2.1 requires the PTO period to double on each expiry.
+ * XQUIC caps the backoff multiplier at 2^16.
+ */
+void xqc_test_pto_backoff_doubles(void);
+void xqc_test_pto_backoff_capped_after_30_ptos(void);
+
+/*
+ * RFC 9002 Appendix A.10: time threshold loss detection with a clock that
+ * started less than loss_delay ago.
+ */
+void xqc_test_send_ctl_small_clock_marks_at_loss_delay(void);
+void xqc_test_send_ctl_small_clock_defers_before_loss_delay(void);
+
+/*
+ * A clock that goes backwards (gettimeofday() stepped back) gives no RTT
+ * sample, no persistent congestion and an ACK Delay of 0.
+ */
+void xqc_test_send_ctl_rtt_sample(void);
+void xqc_test_send_ctl_rtt_clock_backwards(void);
+void xqc_test_send_ctl_persistent_congestion_clock_backwards(void);
+void xqc_test_ack_delay(void);
+void xqc_test_ack_delay_clock_backwards(void);
 
 #endif

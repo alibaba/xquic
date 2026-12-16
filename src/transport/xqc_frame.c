@@ -1129,8 +1129,12 @@ xqc_process_ping_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
  * Retire Prior To are retired "before adding the newly provided connection
  * ID to the set of active connection IDs". Marked retired, they no longer
  * count toward active_connection_id_limit, and no path switches to one of
- * them. Each is forgotten once the (MP_)RETIRE_CONNECTION_ID frame retiring
- * it is acknowledged: see xqc_conn_on_retire_conn_id_acked().
+ * them. Their (MP_)RETIRE_CONNECTION_ID frames go out with
+ * xqc_send_retired_dcids() once the new connection ID is stored, which the
+ * paths still using one of them then switch to: "This ordering allows an
+ * endpoint to replace all active connection IDs without the possibility of a
+ * peer having no available connection IDs". Each is forgotten once the frame
+ * retiring it is acknowledged: see xqc_conn_on_retire_conn_id_acked().
  *
  * The same section: "An endpoint SHOULD limit the number of connection IDs
  * it has retired locally for which RETIRE_CONNECTION_ID frames have not yet
@@ -1313,12 +1317,6 @@ xqc_process_new_conn_id_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in
             return ret;
         }
 
-        ret = xqc_send_retired_dcids(conn, XQC_INITIAL_PATH_ID, curr_rpi,
-                                     retire_prior_to, XQC_FALSE);
-        if (ret != XQC_OK) {
-            return ret;
-        }
-
         xqc_log(conn->log, XQC_LOG_DEBUG, "|retire_prior_to|%ui|increase to|%ui|",
                 curr_rpi, retire_prior_to);
         xqc_cid_set_set_largest_seq_or_rpt(&conn->dcid_set, XQC_INITIAL_PATH_ID, retire_prior_to);
@@ -1326,7 +1324,7 @@ xqc_process_new_conn_id_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in
 
     /* store dcid & add unused_dcid_count */
     if (xqc_cid_in_cid_set(&conn->dcid_set, &new_conn_cid, XQC_INITIAL_PATH_ID) != NULL) {
-        return XQC_OK;
+        goto retire;
     }
 
     /* insert into dcid-connection hash, for processing the deprecated stateless
@@ -1381,6 +1379,11 @@ xqc_process_new_conn_id_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in
         return ret;
     }
 
+retire:
+    if (retire_prior_to > curr_rpi) {
+        return xqc_send_retired_dcids(conn, XQC_INITIAL_PATH_ID, curr_rpi,
+                                      retire_prior_to, XQC_FALSE);
+    }
 
     return XQC_OK;
 }
@@ -2629,12 +2632,6 @@ xqc_process_mp_new_conn_id_frame(xqc_connection_t *conn, xqc_packet_in_t *packet
             return ret;
         }
 
-        ret = xqc_send_retired_dcids(conn, path_id, curr_rpi, retire_prior_to,
-                                     XQC_TRUE);
-        if (ret != XQC_OK) {
-            return ret;
-        }
-
         xqc_log(conn->log, XQC_LOG_DEBUG, "|path:%ui|retire_prior_to|%ui|increase to|%ui|",
                 path_id, curr_rpi, retire_prior_to);
         xqc_cid_set_set_largest_seq_or_rpt(&conn->dcid_set, path_id, retire_prior_to);
@@ -2642,7 +2639,7 @@ xqc_process_mp_new_conn_id_frame(xqc_connection_t *conn, xqc_packet_in_t *packet
 
     /* store dcid & add unused_dcid_count */
     if (xqc_cid_in_cid_set(&conn->dcid_set, &new_conn_cid, path_id) != NULL) {
-        return XQC_OK;
+        goto retire;
     }
 
     /* insert into dcid-connection hash, for processing the deprecated stateless
@@ -2696,6 +2693,12 @@ xqc_process_mp_new_conn_id_frame(xqc_connection_t *conn, xqc_packet_in_t *packet
             return -XQC_EPROTO;
         }
         return ret;
+    }
+
+retire:
+    if (retire_prior_to > curr_rpi) {
+        return xqc_send_retired_dcids(conn, path_id, curr_rpi, retire_prior_to,
+                                      XQC_TRUE);
     }
 
     return XQC_OK;

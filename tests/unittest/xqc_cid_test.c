@@ -2340,3 +2340,109 @@ xqc_test_cid_mp_retired_unacked_limit(void)
 
     xqc_engine_destroy(conn->engine);
 }
+
+/*
+ * RFC 9000 Section 5.1.2: the connection IDs below an increased Retire Prior
+ * To are retired "before adding the newly provided connection ID to the set
+ * of active connection IDs. This ordering allows an endpoint to replace all
+ * active connection IDs without the possibility of a peer having no available
+ * connection IDs". At the limit, a NEW_CONNECTION_ID frame with sequence
+ * number limit and Retire Prior To limit retires all of them, the handshake
+ * connection ID in use included: the client sends with the new one, sends one
+ * RETIRE_CONNECTION_ID frame for each retired one, and keeps the connection.
+ * With mp, multipath is negotiated and the frames are MP_NEW_CONNECTION_ID
+ * and MP_RETIRE_CONNECTION_ID frames for path ID 0, which the initial path
+ * uses.
+ */
+static void
+xqc_test_cid_replace_all_at_limit(xqc_bool_t mp, uint64_t limit)
+{
+    uint64_t          seq_num;
+    xqc_connection_t *conn;
+
+    if (mp) {
+        conn = xqc_test_cid_mp_confirmed_conn(XQC_FALSE, limit);
+
+    } else {
+        conn = xqc_test_cid_confirmed_conn(XQC_FALSE, limit);
+    }
+
+    for (seq_num = 1; seq_num < limit; seq_num++) {
+        CU_ASSERT(xqc_test_cid_recv_path0_new_cid(conn, mp, seq_num, 0)
+                  == XQC_OK);
+    }
+
+    CU_ASSERT(xqc_test_cid_recv_path0_new_cid(conn, mp, limit, limit)
+              == XQC_OK);
+    CU_ASSERT(conn->conn_err == 0);
+    for (seq_num = 0; seq_num < limit; seq_num++) {
+        CU_ASSERT(xqc_test_cid_state(conn, XQC_INITIAL_PATH_ID, seq_num)
+                  == XQC_CID_RETIRED);
+    }
+    CU_ASSERT(xqc_test_cid_state(conn, XQC_INITIAL_PATH_ID, limit)
+              == XQC_CID_USED);
+    CU_ASSERT(conn->conn_initial_path->path_dcid.cid_seq_num == limit);
+    CU_ASSERT(xqc_test_cid_packets_with_frame(
+                  conn, mp ? XQC_FRAME_BIT_MP_RETIRE_CONNECTION_ID
+                           : XQC_FRAME_BIT_RETIRE_CONNECTION_ID)
+              == (int)limit);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+/* at a limit of 2 and of 8 */
+void
+xqc_test_retire_prior_to_full_set(void)
+{
+    xqc_test_cid_replace_all_at_limit(XQC_FALSE, 2);
+    xqc_test_cid_replace_all_at_limit(XQC_FALSE, XQC_CONN_ACTIVE_CID_LIMIT);
+}
+
+/* the same with MP_NEW_CONNECTION_ID frames for path ID 0 */
+void
+xqc_test_mp_retire_prior_to_full_set(void)
+{
+    xqc_test_cid_replace_all_at_limit(XQC_TRUE, 2);
+    xqc_test_cid_replace_all_at_limit(XQC_TRUE, XQC_CONN_ACTIVE_CID_LIMIT);
+}
+
+/*
+ * A frame may repeat a stored connection ID with an increased Retire Prior
+ * To, as when the peer sends it again with its current one. The connection
+ * IDs below it are retired all the same: at a limit of 2, the frame of
+ * sequence number 1 comes again with a Retire Prior To of 1, and the client
+ * sends the retirement frame of sequence number 0 and switches to 1.
+ */
+static void
+xqc_test_cid_repeated_new_cid_retires(xqc_bool_t mp)
+{
+    xqc_connection_t *conn;
+
+    if (mp) {
+        conn = xqc_test_cid_mp_confirmed_conn(XQC_FALSE, 2);
+
+    } else {
+        conn = xqc_test_cid_confirmed_conn(XQC_FALSE, 2);
+    }
+
+    CU_ASSERT(xqc_test_cid_recv_path0_new_cid(conn, mp, 1, 0) == XQC_OK);
+    CU_ASSERT(xqc_test_cid_recv_path0_new_cid(conn, mp, 1, 1) == XQC_OK);
+    CU_ASSERT(conn->conn_err == 0);
+    CU_ASSERT(xqc_test_cid_state(conn, XQC_INITIAL_PATH_ID, 0)
+              == XQC_CID_RETIRED);
+    CU_ASSERT(conn->conn_initial_path->path_dcid.cid_seq_num == 1);
+    CU_ASSERT(xqc_test_cid_packets_with_frame(
+                  conn, mp ? XQC_FRAME_BIT_MP_RETIRE_CONNECTION_ID
+                           : XQC_FRAME_BIT_RETIRE_CONNECTION_ID)
+              == 1);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+/* NEW_CONNECTION_ID, and MP_NEW_CONNECTION_ID frames for path ID 0 */
+void
+xqc_test_retire_prior_to_repeated_cid(void)
+{
+    xqc_test_cid_repeated_new_cid_retires(XQC_FALSE);
+    xqc_test_cid_repeated_new_cid_retires(XQC_TRUE);
+}

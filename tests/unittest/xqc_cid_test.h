@@ -118,5 +118,17 @@ void xqc_test_cid_mp_retired_freed_by_path_id(void);
 /* the limit on unacknowledged retirements covers MP_RETIRE_CONNECTION_ID */
 void xqc_test_cid_mp_retired_unacked_limit(void);
 
+/*
+ * a Retire Prior To that retires every connection ID of the peer, the one
+ * in use included, stores the new one and moves the path to it
+ */
+void xqc_test_retire_prior_to_full_set(void);
+
+/* the same with MP_NEW_CONNECTION_ID frames for path ID 0 */
+void xqc_test_mp_retire_prior_to_full_set(void);
+
+/* a repeated connection ID with an increased Retire Prior To still retires */
+void xqc_test_retire_prior_to_repeated_cid(void);
+
 #endif
 

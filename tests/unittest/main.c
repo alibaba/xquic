@@ -461,6 +461,12 @@ main(int argc, char *argv[])
                         xqc_test_cid_mp_retired_freed_by_path_id)
         || !CU_add_test(pSuite, "xqc_test_cid_mp_retired_unacked_limit",
                         xqc_test_cid_mp_retired_unacked_limit)
+        || !CU_add_test(pSuite, "xqc_test_retire_prior_to_full_set",
+                        xqc_test_retire_prior_to_full_set)
+        || !CU_add_test(pSuite, "xqc_test_mp_retire_prior_to_full_set",
+                        xqc_test_mp_retire_prior_to_full_set)
+        || !CU_add_test(pSuite, "xqc_test_retire_prior_to_repeated_cid",
+                        xqc_test_retire_prior_to_repeated_cid)
         || !CU_add_test(pSuite, "xqc_test_get_random", xqc_test_get_random)
         || !CU_add_test(pSuite, "xqc_test_reset_packet_random_error",
                         xqc_test_reset_packet_random_error)

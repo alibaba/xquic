@@ -589,10 +589,18 @@ typedef void (*xqc_datagram_acked_notify_pt)(xqc_connection_t *conn,
 
 
 /**
- * @brief the callback to notify application the MSS of QUIC datagrams. Note, 
- * the MSS of QUIC datagrams shrinks when the path MTU goes down, as when the
- * peer moves to a new IP address. If the MSS is zero, it
- * means this connection does not support sending QUIC datagrams.
+ * @brief the callback to notify application the MSS of QUIC datagrams. If
+ * the MSS is zero, it means this connection does not support sending QUIC
+ * datagrams.
+ *
+ * The MSS follows the packet size of the connection: it grows as PMTUD finds
+ * a larger path MTU, and shrinks when the path MTU goes down, as when the
+ * peer moves to a new IP address (RFC 9000 Section 14.2), or when the
+ * Destination Connection ID gets longer. Each change is notified, up or down.
+ * xqc_datagram_send() refuses a datagram larger than the current MSS with
+ * -XQC_EDGRAM_TOO_LARGE, and sends nothing of it: an application that keeps
+ * the MSS updates it in this callback, or calls xqc_datagram_get_mss() again
+ * on that error, and sends its data again in datagrams that fit.
  * 
  * @param conn the connection handle
  * @param user_data the dgram_data set by xqc_datagram_set_user_data
@@ -2161,8 +2169,10 @@ ssize_t xqc_stream_send(xqc_stream_t *stream, unsigned char *send_data, size_t s
  * @brief the API to get the max length of the data that can be sent 
  *        via a single call of xqc_datagram_send;
  * 
- * NOTE: if the DCID length could be changed during the lifetime of the connection, applications is 
- * suggested to call xqc_datagram_get_mss every time before send datagram data or when 
+ * NOTE: the MSS goes down when the path MTU does, as when the peer moves to a
+ * new IP address, or when the DCID gets longer (see
+ * xqc_datagram_mss_updated_notify_pt): applications are suggested to call
+ * xqc_datagram_get_mss every time before send datagram data or when
  * getting -XQC_EDGRAM_TOO_LARGE error from sending datagram data. In MPQUIC cases, 
  * the DCID of all paths MUST be the same. Otherwise, there might be unexpected errors.
  * 

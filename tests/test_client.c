@@ -192,6 +192,7 @@ static void xqc_client_key_update_conn_closed(void);
 
 typedef struct user_datagram_block_s {
     unsigned char *recv_data;
+    size_t         recv_cap;
     unsigned char *data;
     size_t         data_len;
     size_t         data_sent;
@@ -685,13 +686,27 @@ xqc_client_datagram_mss_updated_callback(xqc_connection_t *conn, size_t mss, voi
     printf("[dgram]|mss_callback|updated_mss:%zu|\n", mss);
 }
 
+/*
+ * With echo checking, keep a received datagram for the comparison with what
+ * was sent, if there is room: there is none when this side sends no
+ * datagram, as in cases 814 and 815, whose server sends some anyway.
+ */
+static void
+xqc_client_dgram_keep(user_dgram_blk_t *blk, const void *data, size_t len)
+{
+    if (g_echo_check && blk->recv_data != NULL
+        && blk->data_recv <= blk->recv_cap
+        && len <= blk->recv_cap - blk->data_recv)
+    {
+        memcpy(blk->recv_data + blk->data_recv, data, len);
+    }
+}
+
 static void
 xqc_client_datagram_read_callback(xqc_connection_t *conn, void *user_data, const void *data, size_t data_len, uint64_t dgram_ts)
 {
     user_conn_t *user_conn = (user_conn_t*)user_data;
-    if (g_echo_check) {
-        memcpy(user_conn->dgram_blk->recv_data + user_conn->dgram_blk->data_recv, data, data_len);
-    }
+    xqc_client_dgram_keep(user_conn->dgram_blk, data, data_len);
     user_conn->dgram_blk->data_recv += data_len;
     //printf("[dgram]|read_data|size:%zu|recv_time:%"PRIu64"|\n", data_len, dgram_ts);
     if (g_test_case == 206 && g_no_crypt) {
@@ -887,9 +902,7 @@ static void
 xqc_client_h3_ext_datagram_read_callback(xqc_h3_conn_t *conn, const void *data, size_t data_len, void *user_data, uint64_t ts)
 {
     user_conn_t *user_conn = (user_conn_t*)user_data;
-    if (g_echo_check) {
-        memcpy(user_conn->dgram_blk->recv_data + user_conn->dgram_blk->data_recv, data, data_len);
-    }
+    xqc_client_dgram_keep(user_conn->dgram_blk, data, data_len);
     user_conn->dgram_blk->data_recv += data_len;
     // printf("[h3-dgram]|read_data|size:%zu|recv_time:%"PRIu64"|\n", data_len, ts);
     if (g_test_case == 206 && g_no_crypt) {
@@ -7453,6 +7466,7 @@ int main(int argc, char *argv[]) {
                 user_conn->dgram_blk->data_len = g_send_body_size;
                 if (g_echo_check) {
                     user_conn->dgram_blk->recv_data = calloc(1, g_send_body_size << 4);
+                    user_conn->dgram_blk->recv_cap = g_send_body_size << 4;
                     user_conn->dgram_blk->recv_data[0] = 0x2;
                 }
                 xqc_client_h3_ext_datagram_send(user_conn);
@@ -7521,6 +7535,7 @@ int main(int argc, char *argv[]) {
         user_conn->dgram_blk->data_len = g_send_body_size;
         if (g_echo_check) {
             user_conn->dgram_blk->recv_data = calloc(1, g_send_body_size << 4);
+            user_conn->dgram_blk->recv_cap = g_send_body_size << 4;
         }
         if (user_conn->h3 == 2) {
             xqc_client_h3_ext_datagram_send(user_conn);

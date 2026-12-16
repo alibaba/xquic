@@ -1343,6 +1343,67 @@ xqc_test_rebinding_pmtud_off_keeps_size(void)
     xqc_test_clock_stop();
 }
 
+/*
+ * An application that keeps the datagram MSS it learned: after a move to a
+ * new IP address, the MSS goes down, a datagram of the size kept is refused
+ * with -XQC_EDGRAM_TOO_LARGE, and nothing of it is queued, while one of the
+ * MSS that the application learns then is sent. After a move to a new port,
+ * the MSS stays, and a datagram of the size kept is sent.
+ */
+static void
+xqc_test_rebinding_dgram_case(uint32_t new_ip, xqc_bool_t shrinks)
+{
+    xqc_test_rebinding_mss_t notified = {0, 0};
+    xqc_connection_t  *conn = xqc_test_rebinding_pmtu_conn(XQC_TRUE, &notified);
+    xqc_path_ctx_t    *path = conn->conn_initial_path;
+    xqc_send_queue_t  *sq = conn->conn_send_queue;
+    unsigned char      data[XQC_TEST_REBINDING_PMTU_FOUND];
+    struct sockaddr_in new_addr;
+    size_t             kept = notified.mss;
+    uint64_t           dgram_id;
+    uint32_t           used;
+
+    memset(data, 0x5a, sizeof(data));
+    CU_ASSERT_FATAL(kept > 0 && kept <= sizeof(data));
+    xqc_test_rebinding_set_addr(&new_addr, new_ip, 5555);
+    xqc_test_rebinding_commit(conn, path, &new_addr,
+                              XQC_TEST_REBINDING_CHALLENGE_RTT);
+
+    if (shrinks) {
+        CU_ASSERT(notified.mss < kept);
+        used = sq->sndq_packets_used;
+        CU_ASSERT_EQUAL(
+            xqc_datagram_send(conn, data, kept, &dgram_id, XQC_DATA_QOS_HIGH),
+            -XQC_EDGRAM_TOO_LARGE);
+        CU_ASSERT_EQUAL(sq->sndq_packets_used, used);
+
+    } else {
+        CU_ASSERT_EQUAL(notified.mss, kept);
+    }
+
+    CU_ASSERT_EQUAL(xqc_datagram_send(conn, data, notified.mss, &dgram_id,
+                                      XQC_DATA_QOS_HIGH),
+                    XQC_OK);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+void
+xqc_test_rebinding_new_ip_dgram_mss(void)
+{
+    xqc_test_clock_start();
+    xqc_test_rebinding_dgram_case(XQC_TEST_REBINDING_IP_B, XQC_TRUE);
+    xqc_test_clock_stop();
+}
+
+void
+xqc_test_rebinding_new_port_dgram_mss(void)
+{
+    xqc_test_clock_start();
+    xqc_test_rebinding_dgram_case(XQC_TEST_REBINDING_IP_A, XQC_FALSE);
+    xqc_test_clock_stop();
+}
+
 void
 xqc_test_engine_packet_process()
 {

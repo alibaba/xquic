@@ -486,6 +486,10 @@ main(int argc, char *argv[])
                         xqc_test_rebinding_new_port_keeps_pmtu)
         || !CU_add_test(pSuite, "xqc_test_rebinding_pmtud_off_keeps_size",
                         xqc_test_rebinding_pmtud_off_keeps_size)
+        || !CU_add_test(pSuite, "xqc_test_rebinding_new_ip_dgram_mss",
+                        xqc_test_rebinding_new_ip_dgram_mss)
+        || !CU_add_test(pSuite, "xqc_test_rebinding_new_port_dgram_mss",
+                        xqc_test_rebinding_new_port_dgram_mss)
         || !CU_add_test(pSuite,
                         "xqc_test_rebinding_response_mismatch_preserves_state",
                         xqc_test_rebinding_response_mismatch_preserves_state)
@@ -1704,6 +1708,8 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_send_ctl_split_0rtt_packet_after_retry",
                         xqc_test_send_ctl_split_0rtt_packet_after_retry)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_split_drops_scheduled_copy",
+                        xqc_test_send_ctl_split_drops_scheduled_copy)
         /* RFC 9000 §6.2 Version Negotiation abort suite */
         || !CU_add_test(pSuite, "xqc_test_vn_abort_on_unsupported_version",
                         xqc_test_vn_abort_on_unsupported_version)

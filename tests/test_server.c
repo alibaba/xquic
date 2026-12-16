@@ -166,6 +166,8 @@ typedef struct user_conn_s {
 
     user_dgram_blk_t   *dgram_blk;
     size_t              dgram_mss;
+    /* cases 814 and 815: the MSS before it last went down */
+    size_t              dgram_mss_before;
     uint8_t             dgram_not_supported;
 
     xqc_connection_t   *quic_conn;
@@ -584,6 +586,10 @@ static void
 xqc_server_h3_ext_datagram_mss_updated_callback(xqc_h3_conn_t *conn, size_t mss, void *user_data)
 {
     user_conn_t *user_conn = (user_conn_t*)user_data;
+    if (mss < user_conn->dgram_mss) {
+        user_conn->dgram_mss_before = user_conn->dgram_mss;
+    }
+
     if (user_conn->dgram_mss == 0) {
         if (g_test_case == 200 || g_test_case == 201) {
             printf("[h3-dgram-200]|1RTT|initial_mss:%zu|\n", mss);
@@ -2294,11 +2300,52 @@ xqc_server_stateless_reset(const unsigned char *buf, size_t size,
     return xqc_server_write_socket(buf, size, peer_addr, peer_addrlen, user_data);
 }
 
+/*
+ * cases 814 and 815: once path 0 moved, a datagram of the MSS that the
+ * application had before, as one that keeps the MSS and missed its last
+ * update would send, and one of the MSS of now. At a new IP address the MSS
+ * went down, as the callback reported before this one: the first datagram
+ * is refused with -XQC_EDGRAM_TOO_LARGE, and the second one is sent. At a
+ * new port the MSS stays, and the first one is sent.
+ */
+static void
+xqc_server_dgram_after_move(xqc_connection_t *conn)
+{
+    static unsigned char data[XQC_MAX_PACKET_OUT_SIZE];
+    xqc_h3_conn_t       *h3_conn = conn->proto_data;
+    user_conn_t         *user_conn;
+    size_t               cached, mss;
+    uint64_t             dgram_id;
+    xqc_int_t            cached_ret, ret;
+
+    if ((g_test_case != 814 && g_test_case != 815) || h3_conn == NULL) {
+        return;
+    }
+
+    user_conn = xqc_h3_conn_get_user_data(h3_conn);
+    cached = user_conn->dgram_mss_before != 0 ? user_conn->dgram_mss_before
+                                              : user_conn->dgram_mss;
+    mss = xqc_h3_ext_datagram_get_mss(h3_conn);
+    if (cached == 0 || cached > sizeof(data)) {
+        printf("[case-%d]|datagram after the move|no mss|cached_mss:%zu|\n",
+               g_test_case, cached);
+        return;
+    }
+
+    cached_ret = xqc_h3_ext_datagram_send(h3_conn, data, cached, &dgram_id,
+                                          XQC_DATA_QOS_HIGH);
+    ret = xqc_h3_ext_datagram_send(h3_conn, data, mss, &dgram_id,
+                                   XQC_DATA_QOS_HIGH);
+    printf("[case-%d]|datagram after the move|cached_mss:%zu|ret:%d|mss:%zu|"
+           "ret:%d|\n",
+           g_test_case, cached, cached_ret, mss, ret);
+}
+
 void
 xqc_server_conn_peer_addr_changed_notify(xqc_connection_t *conn, void *conn_user_data)
 {
     printf("xqc_server_conn_peer_addr_changed_notify\n");
-
+    xqc_server_dgram_after_move(conn);
 }
 
 void

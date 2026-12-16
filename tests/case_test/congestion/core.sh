@@ -570,15 +570,18 @@ fi
 # socket, and its old address is gone. At a new IP address, whose path drops
 # the datagrams above 1300 bytes, the server goes back to the base size,
 # resends in smaller packets the lost ones that no longer fit, and PMTUD
-# searches again; a new port alone keeps the size.
+# searches again; a new port alone keeps the size. The connection uses h3-ext
+# (-T 2), whose application gets the datagram MSS: once path 0 moved, the
+# server sends a datagram of the MSS it had, and one of the MSS of now.
 case_congestion_core_move_path0_pmtud()
 {
 case_test_stop_server
 rm -rf tp_localhost test_session xqc_token
-case_test_start_server ${SERVER_BIN} -l d -e -M --pmtud 1 -x $1 > svr_stdlog
+case_test_start_server ${SERVER_BIN} -l d -e -M --pmtud 1 -Q 65535 -x $1 \
+    > svr_stdlog
 clear_log
 case_test_sudo ${CLIENT_BIN} -s 512000 -l d -t 8 -M -i lo -i lo -E -n 3 \
-    --pmtud 1 -x $1 > stdlog
+    --pmtud 1 -T 2 -Q 65535 -x $1 > stdlog
 # the three requests complete
 passed=`grep -c ">>>>>>>> pass:1" stdlog`
 result=`grep ">>>>>>>> pass:0" stdlog`
@@ -598,6 +601,13 @@ while IFS= read -r line; do
 done < <(tail -n +1 -f --pid="${CASE_TEST_SERVER_PID}" slog)
 rebind=`grep -a "|path:0|REBINDING|validate NAT rebinding addr|" slog`
 pmtu_reset=`grep -a "|path:0|REBINDING|path MTU reset|" slog`
+# the datagrams that the server sends once path 0 moved: of the MSS that the
+# application learned before, and of the MSS of now
+dgram=`grep -a -m 1 "\[case-$1\]|datagram after the move|" svr_stdlog`
+read -r mss_before ret_before <<< "`echo "$dgram" \
+    | sed -n 's/.*|cached_mss:\([0-9]*\)|ret:\(-*[0-9]*\)|.*/\1 \2/p'`"
+read -r mss_now ret_now <<< "`echo "$dgram" \
+    | sed -n 's/.*|mss:\([0-9]*\)|ret:\(-*[0-9]*\)|$/\1 \2/p'`"
 }
 
 case_congestion_core_new_ip_resets_pmtu()
@@ -611,15 +621,23 @@ case_congestion_core_move_path0_pmtud 814
 new_ip=`echo "$rebind" | grep -a "p-127.0.0.2-"`
 dropped=`grep -a "\[case-814\]|new path drops a datagram|" svr_stdlog`
 split=`grep -a "|split lost packet|" slog`
+# the MSS went down: the cached one is too large (-XQC_EDGRAM_TOO_LARGE), the
+# MSS of now is sent
+dgram_ok=""
+if [ -n "$ret_now" ] && [ "$mss_before" -gt "$mss_now" ] \
+    && [ "$ret_before" -eq -681 ] && [ "$ret_now" -eq 0 ]; then
+    dgram_ok=y
+fi
 if [ -z "$errlog" ] && [ -z "$result" ] && [ -n "$moved" ] \
     && [ -n "$new_ip" ] && [ -n "$pmtu_reset" ] && [ -n "$dropped" ] \
-    && [ -n "$split" ]; then
+    && [ -n "$split" ] && [ -n "$dgram_ok" ]; then
     echo ">>>>>>>> pass:1"
     case_print_result "new_ip_resets_pmtu" "pass"
 else
     echo ">>>>>>>> pass:0 (result:${result:+y} moved:${moved:+y}" \
         "new_ip:${new_ip:+y} pmtu_reset:${pmtu_reset:+y}" \
-        "dropped:${dropped:+y} split:${split:+y} errlog:${errlog:+y})"
+        "dropped:${dropped:+y} split:${split:+y} dgram:${dgram_ok:+y}" \
+        "errlog:${errlog:+y})"
     case_print_result "new_ip_resets_pmtu" "fail"
 fi
 }
@@ -631,14 +649,20 @@ case_congestion_core_new_port_keeps_pmtu()
 echo -e "a new peer port keeps the PMTU ...\c"
 case_congestion_core_move_path0_pmtud 815
 old_ip=`echo "$rebind" | grep -a "p-127.0.0.1-"`
+# the MSS stays: a datagram of the cached MSS is sent
+dgram_ok=""
+if [ -n "$ret_now" ] && [ "$mss_before" -eq "$mss_now" ] \
+    && [ "$ret_before" -eq 0 ] && [ "$ret_now" -eq 0 ]; then
+    dgram_ok=y
+fi
 if [ -z "$errlog" ] && [ -z "$result" ] && [ -n "$moved" ] \
-    && [ -n "$old_ip" ] && [ -z "$pmtu_reset" ]; then
+    && [ -n "$old_ip" ] && [ -z "$pmtu_reset" ] && [ -n "$dgram_ok" ]; then
     echo ">>>>>>>> pass:1"
     case_print_result "new_port_keeps_pmtu" "pass"
 else
     echo ">>>>>>>> pass:0 (result:${result:+y} moved:${moved:+y}" \
         "old_ip:${old_ip:+y} pmtu_reset:${pmtu_reset:+y}" \
-        "errlog:${errlog:+y})"
+        "dgram:${dgram_ok:+y} errlog:${errlog:+y})"
     case_print_result "new_port_keeps_pmtu" "fail"
 fi
 }

@@ -2807,3 +2807,45 @@ xqc_test_send_ctl_split_0rtt_packet_after_retry(void)
 
     xqc_engine_destroy(conn->engine);
 }
+
+/*
+ * A PTO probe copy that a round scheduled on its path and left there, as
+ * pacing can, is useless once loss detection splits the packet it copies:
+ * the next round drops it before it schedules, as it drops a copy whose
+ * original is acknowledged. The path counts it among its scheduled copies,
+ * which is what makes the round look at it.
+ */
+void
+xqc_test_send_ctl_split_drops_scheduled_copy(void)
+{
+    xqc_connection_t *conn = xqc_test_split_conn();
+    CU_ASSERT_FATAL(conn != NULL);
+    xqc_send_queue_t *sq = conn->conn_send_queue;
+    xqc_path_ctx_t   *path = conn->conn_initial_path;
+    xqc_stream_t     *stream = xqc_create_stream_with_conn(
+        conn, XQC_UNDEFINE_STREAM_ID, XQC_CLI_BID, NULL, NULL);
+    CU_ASSERT_FATAL(stream != NULL);
+
+    xqc_test_split_write(stream, XQC_TEST_SPLIT_DATA_LEN, 1);
+    xqc_packet_out_t *po = xqc_test_split_queued(conn, stream);
+    CU_ASSERT_FATAL(po != NULL);
+    xqc_test_split_send(conn, po, 1);
+
+    xqc_send_queue_copy_to_probe(po, sq, path);
+    xqc_conn_schedule_packets_to_paths(conn);
+    CU_ASSERT_FATAL(path->path_schedule_copies == 1);
+    CU_ASSERT_FATAL(
+        !xqc_list_empty(&path->path_schedule_buf[XQC_SEND_TYPE_PTO_PROBE]));
+
+    xqc_test_split_shrink(conn);
+    xqc_test_split_detect_lost(conn, 10);
+    CU_ASSERT_FATAL(po->po_flag & XQC_POF_SPLIT);
+
+    xqc_conn_schedule_packets_to_paths(conn);
+    CU_ASSERT_EQUAL(path->path_schedule_copies, 0);
+    CU_ASSERT(
+        xqc_list_empty(&path->path_schedule_buf[XQC_SEND_TYPE_PTO_PROBE]));
+    CU_ASSERT_EQUAL(conn->conn_err, 0);
+
+    xqc_engine_destroy(conn->engine);
+}

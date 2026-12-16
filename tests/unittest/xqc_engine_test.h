@@ -32,5 +32,7 @@ void xqc_test_rebinding_new_ip_resets_pmtu(void);
 void xqc_test_rebinding_new_ip_searches_again(void);
 void xqc_test_rebinding_new_port_keeps_pmtu(void);
 void xqc_test_rebinding_pmtud_off_keeps_size(void);
+void xqc_test_rebinding_new_ip_dgram_mss(void);
+void xqc_test_rebinding_new_port_dgram_mss(void);
 
 #endif

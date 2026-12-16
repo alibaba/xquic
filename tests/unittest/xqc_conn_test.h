@@ -27,6 +27,8 @@ void xqc_test_conn_closed_path_perf_class(void);
 void xqc_test_conn_open_path_perf_class(void);
 void xqc_test_conn_sched_min_srtt_of_active_paths(void);
 void xqc_test_conn_sched_min_srtt_skips_inactive_paths(void);
+void xqc_test_conn_sched_backup_keeps_mid_available(void);
+void xqc_test_conn_sched_backup_leaves_low_available(void);
 
 /* RFC 9000 §20.1 CRYPTO_ERROR dynamic construction */
 void xqc_test_conn_tls_error_cb_constructs_crypto_error();

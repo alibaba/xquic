@@ -110,7 +110,19 @@ skip_path:
                 best_path[path_class] ? best_path[path_class]->path_id : -1);
     }
 
-    available_path_exists = XQC_FALSE;
+    /*
+     * A STANDBY path takes no data from an AVAILABLE path of the HIGH or
+     * the MID class: draft-ietf-quic-multipath-10 Section 3.2 has a standby
+     * path carry no traffic "if another path is available", and MID does not
+     * say that the path stopped delivering. Its srtt is above three times
+     * the lowest srtt of the active paths, its bandwidth estimate is below
+     * bw_Bps_thr, or its recent loss rate is above loss_percent_thr_low.
+     * Once the data has moved to a STANDBY path, the AVAILABLE path takes
+     * no more RTT samples, and its class cannot come back. An AVAILABLE path
+     * of the LOW class still makes way for a STANDBY path of a higher class.
+     */
+    available_path_exists = has_path[XQC_PATH_CLASS_AVAILABLE_HIGH]
+                            || has_path[XQC_PATH_CLASS_AVAILABLE_MID];
 
     for (path_class = XQC_PATH_CLASS_AVAILABLE_HIGH; 
          path_class < XQC_PATH_CLASS_PERF_CLASS_SIZE; 
@@ -120,9 +132,10 @@ skip_path:
             available_path_exists = XQC_TRUE;
         }
 
-        /* 
-         * do not use a standby path if there 
-         * is an available path with higher performence level
+        /*
+         * do not use a standby path if there is an available path of the
+         * HIGH or the MID class (see above), or of a performance level at
+         * least as high
          */
         if (best_path[path_class] != NULL) {
 

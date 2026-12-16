@@ -1565,6 +1565,11 @@ xqc_stream_complete_recv_reset(xqc_stream_t *stream, uint64_t error_code,
         return;
     }
 
+    /* the application reads nothing of a stream that it refused */
+    if (stream->stream_flag & XQC_STREAM_FLAG_DISCARDED) {
+        consume_reset = XQC_TRUE;
+    }
+
     stream->stream_err = error_code;
     if (stream->stream_state_recv < XQC_RECV_STREAM_ST_RESET_RECVD) {
         stream->stream_conn->conn_flow_ctl.fc_data_read +=

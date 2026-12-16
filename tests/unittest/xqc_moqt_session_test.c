@@ -707,6 +707,42 @@ xqc_test_moqt_session_lifecycle(void)
     xqc_test_moqt_destroy(&f);
 }
 
+/*
+ * A peer stream over the session's stream limit is refused: the session
+ * marks it discarded and stops it with STOP_SENDING. The RESET_STREAM that
+ * answers is read by the transport, which closes the receive part (RFC 9000
+ * Section 3.2) without the session.
+ */
+void
+xqc_test_moqt_refused_stream_reset(void)
+{
+    moqt_fixture_t f;
+    xqc_test_moqt_init(&f, 0);
+    xqc_test_moqt_start(&f);
+    f.session->config.max_streams = f.session->stream_count;
+    xqc_stream_t *refused = xqc_create_stream_with_conn(
+        f.conn, XQC_SVR_UNI, XQC_SVR_UNI, NULL, NULL);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(refused);
+    const uint8_t type = XQC_MOQT_SUBGROUP_FIXED_BITS;
+    xqc_test_moqt_stream_fragment(refused, &type, sizeof(type));
+    CU_ASSERT(refused->stream_flag & XQC_STREAM_FLAG_DISCARDED);
+    CU_ASSERT(refused->stream_flag & XQC_STREAM_FLAG_STOP_SENDING_SENT);
+
+    /* RESET_STREAM for stream 3 with the final size of the byte sent */
+    unsigned char reset[]
+        = {0x04, XQC_SVR_UNI, XQC_MOQT_RESET_EXCESSIVE_LOAD, sizeof(type)};
+    xqc_packet_in_t pi;
+    xqc_memzero(&pi, sizeof(pi));
+    pi.pi_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+    pi.pos = reset;
+    pi.last = reset + sizeof(reset);
+    CU_ASSERT_EQUAL(xqc_process_reset_stream_frame(f.conn, &pi), XQC_OK);
+    CU_ASSERT_EQUAL(refused->stream_state_recv, XQC_RECV_STREAM_ST_RESET_READ);
+    CU_ASSERT(refused->stream_flag & XQC_STREAM_FLAG_NEED_CLOSE);
+    CU_ASSERT_FALSE(f.session->closed);
+    xqc_test_moqt_destroy(&f);
+}
+
 void
 xqc_test_moqt_padding_and_goaway_errors(void)
 {

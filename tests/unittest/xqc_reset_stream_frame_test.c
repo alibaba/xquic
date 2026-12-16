@@ -10,6 +10,7 @@
 #include "src/transport/xqc_frame.h"
 #include "src/transport/xqc_packet_in.h"
 #include "src/transport/xqc_stream.h"
+#include "src/transport/xqc_timer.h"
 #include "src/common/utils/vint/xqc_variable_len_int.h"
 #include "xquic/xqc_errno.h"
 
@@ -335,7 +336,6 @@ xqc_test_reset_stream_frame_final_size_checks(void)
     xqc_engine_destroy(conn->engine);
 }
 
-
 /*
  * A peer-initiated stream that the application accepts or refuses in its
  * create notify, as the HTTP/3 client refuses server-initiated
@@ -374,12 +374,12 @@ static void
 xqc_test_reset_peer_stream(xqc_bool_t refuse)
 {
     /* RESET_STREAM for stream 1, the first server-initiated bidi stream */
-    unsigned char frame[] = {0x04, 0x01, XQC_TEST_RESET_ERR_CODE,
-                             XQC_TEST_RESET_FINAL_SZ};
+    unsigned char frame[]
+        = {0x04, 0x01, XQC_TEST_RESET_ERR_CODE, XQC_TEST_RESET_FINAL_SZ};
     xqc_connection_t *conn;
-    xqc_stream_t *stream;
-    xqc_packet_in_t pi;
-    uint64_t fc_recved;
+    xqc_stream_t     *stream;
+    xqc_packet_in_t   pi;
+    uint64_t          fc_recved;
 
     conn = test_engine_connect();
     CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
@@ -438,4 +438,159 @@ void
 xqc_test_reset_stream_frame_refused_stream(void)
 {
     xqc_test_reset_peer_stream(XQC_TRUE);
+}
+
+/*
+ * A peer unidirectional stream that the application refused, stream 3 of a
+ * client, gets frame, a reset, twice: the second is a retransmission. The
+ * transport reads the reset itself, once and without notifying the
+ * application, so the stream is freed when its close timer expires, which
+ * gives the peer its stream credit back.
+ */
+static void
+xqc_test_reset_refused_uni_stream(unsigned char *frame, size_t len,
+                                  xqc_int_t (*process)(xqc_connection_t *,
+                                                       xqc_packet_in_t *))
+{
+    xqc_connection_t *conn;
+    xqc_stream_t     *stream;
+    xqc_packet_in_t   pi;
+    uint64_t          credit;
+    int               i;
+
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    CU_ASSERT_FATAL(conn->conn_type == XQC_CONN_TYPE_CLIENT);
+    conn->local_settings.reset_stream_at = 1;
+
+    memset(&conn->app_proto_cbs.stream_cbs, 0,
+           sizeof(conn->app_proto_cbs.stream_cbs));
+    conn->app_proto_cbs.stream_cbs.stream_create_notify
+        = xqc_test_reset_peer_refuse;
+    conn->app_proto_cbs.stream_cbs.stream_read_notify
+        = xqc_test_reset_peer_read;
+    conn->app_proto_cbs.stream_cbs.stream_closing_notify
+        = xqc_test_reset_peer_closing;
+    xqc_test_reset_peer_reads = 0;
+    xqc_test_reset_peer_closings = 0;
+    credit = conn->conn_flow_ctl.fc_max_streams_uni_recv_wind;
+
+    for (i = 0; i < 2; i++) {
+        memset(&pi, 0, sizeof(pi));
+        pi.pi_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+        pi.pos = frame;
+        pi.last = pi.pos + len;
+        CU_ASSERT(process(conn, &pi) == XQC_OK);
+
+        stream = xqc_find_stream_by_id(3, conn->streams_hash);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+        CU_ASSERT(stream->stream_flag & XQC_STREAM_FLAG_DISCARDED);
+        CU_ASSERT(stream->stream_state_recv == XQC_RECV_STREAM_ST_RESET_READ);
+        CU_ASSERT(stream->stream_flag & XQC_STREAM_FLAG_NEED_CLOSE);
+    }
+    xqc_process_read_streams(conn);
+    CU_ASSERT(xqc_test_reset_peer_reads == 0);
+    CU_ASSERT(xqc_test_reset_peer_closings == 0);
+    CU_ASSERT(conn->conn_flow_ctl.fc_max_streams_uni_recv_wind == credit);
+
+    xqc_timer_expire(&conn->conn_timer_manager, stream->stream_close_time);
+    CU_ASSERT_PTR_NULL(xqc_find_stream_by_id(3, conn->streams_hash));
+    CU_ASSERT(conn->conn_flow_ctl.fc_max_streams_uni_recv_wind == credit + 1);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+/* RFC 9000 Section 3.2: reading the reset closes the receive part */
+void
+xqc_test_reset_stream_frame_refused_uni_stream_closes(void)
+{
+    /* RESET_STREAM for stream 3, the first server-initiated uni stream */
+    unsigned char frame[]
+        = {0x04, 0x03, XQC_TEST_RESET_ERR_CODE, XQC_TEST_RESET_FINAL_SZ};
+
+    xqc_test_reset_refused_uni_stream(frame, sizeof(frame),
+                                      xqc_process_reset_stream_frame);
+}
+
+/*
+ * draft-ietf-quic-reliable-stream-reset-09 Section 4: the data below the
+ * Reliable Size of a RESET_STREAM_AT is delivered before the reset, but a
+ * refused stream delivers no data, so it is reset at once.
+ */
+void
+xqc_test_reset_stream_at_frame_refused_uni_stream_closes(void)
+{
+    /* RESET_STREAM_AT for stream 3, with a Reliable Size of 16 */
+    unsigned char frame[]
+        = {XQC_FRAME_TYPE_RESET_STREAM_AT, 0x03, XQC_TEST_RESET_ERR_CODE,
+           XQC_TEST_RESET_FINAL_SZ, 0x10};
+
+    xqc_test_reset_refused_uni_stream(frame, sizeof(frame),
+                                      xqc_process_reset_stream_at_frame);
+}
+
+/*
+ * RFC 9000 Section 3.5: an endpoint that receives STOP_SENDING resets the
+ * sending part of the stream. The application is told of it on a stream
+ * that it accepted, not on one that it refused, whose RESET_STREAM is still
+ * sent.
+ */
+static xqc_int_t xqc_test_reset_peer_stops;
+
+static void
+xqc_test_reset_peer_stop_sending(xqc_stream_t *stream, uint64_t err_code,
+                                 void *strm_user_data)
+{
+    xqc_test_reset_peer_stops++;
+}
+
+static void
+xqc_test_stop_sending_peer_stream(xqc_bool_t refuse)
+{
+    /* STOP_SENDING for stream 1, the first server-initiated bidi stream */
+    unsigned char     frame[] = {0x05, 0x01, XQC_TEST_RESET_ERR_CODE};
+    xqc_connection_t *conn;
+    xqc_stream_t     *stream;
+    xqc_packet_in_t   pi;
+
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    CU_ASSERT_FATAL(conn->conn_type == XQC_CONN_TYPE_CLIENT);
+
+    memset(&conn->app_proto_cbs.stream_cbs, 0,
+           sizeof(conn->app_proto_cbs.stream_cbs));
+    conn->app_proto_cbs.stream_cbs.stream_create_notify
+        = refuse ? xqc_test_reset_peer_refuse : xqc_test_reset_peer_accept;
+    conn->app_proto_cbs.stream_cbs.stream_stop_sending_notify
+        = xqc_test_reset_peer_stop_sending;
+    xqc_test_reset_peer_stops = 0;
+
+    memset(&pi, 0, sizeof(pi));
+    pi.pi_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+    pi.pos = frame;
+    pi.last = pi.pos + sizeof(frame);
+    CU_ASSERT(xqc_process_stop_sending_frame(conn, &pi) == XQC_OK);
+
+    stream = xqc_find_stream_by_id(1, conn->streams_hash);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+    CU_ASSERT(((stream->stream_flag & XQC_STREAM_FLAG_DISCARDED) != 0)
+              == refuse);
+    CU_ASSERT(stream->stream_state_send == XQC_SEND_STREAM_ST_RESET_SENT);
+    CU_ASSERT(xqc_test_reset_peer_stops == (refuse ? 0 : 1));
+
+    xqc_engine_destroy(conn->engine);
+}
+
+/* happy path: STOP_SENDING on an accepted peer stream is notified */
+void
+xqc_test_stop_sending_frame_peer_stream(void)
+{
+    xqc_test_stop_sending_peer_stream(XQC_FALSE);
+}
+
+/* abnormal path: on a refused peer stream, only the transport resets */
+void
+xqc_test_stop_sending_frame_refused_stream(void)
+{
+    xqc_test_stop_sending_peer_stream(XQC_TRUE);
 }

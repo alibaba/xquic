@@ -137,6 +137,16 @@ main(int argc, char *argv[])
                         xqc_test_reset_stream_frame_peer_stream)
         || !CU_add_test(pSuite, "xqc_test_reset_stream_frame_refused_stream",
                         xqc_test_reset_stream_frame_refused_stream)
+        || !CU_add_test(pSuite,
+                        "xqc_test_reset_stream_frame_refused_uni_stream_closes",
+                        xqc_test_reset_stream_frame_refused_uni_stream_closes)
+        || !CU_add_test(
+            pSuite, "xqc_test_reset_stream_at_frame_refused_uni_stream_closes",
+            xqc_test_reset_stream_at_frame_refused_uni_stream_closes)
+        || !CU_add_test(pSuite, "xqc_test_stop_sending_frame_peer_stream",
+                        xqc_test_stop_sending_frame_peer_stream)
+        || !CU_add_test(pSuite, "xqc_test_stop_sending_frame_refused_stream",
+                        xqc_test_stop_sending_frame_refused_stream)
         || !CU_add_test(pSuite, "xqc_test_h3_optional_frame_accepted",
                         xqc_test_h3_optional_frame_accepted)
         || !CU_add_test(pSuite, "xqc_test_h3_optional_frame_errors",
@@ -859,6 +869,8 @@ main(int argc, char *argv[])
 #endif
         || !CU_add_test(pSuite, "xqc_test_moqt_padding_and_goaway_errors",
                         xqc_test_moqt_padding_and_goaway_errors)
+        || !CU_add_test(pSuite, "xqc_test_moqt_refused_stream_reset",
+                        xqc_test_moqt_refused_stream_reset)
         || !CU_add_test(pSuite, "xqc_test_moqt_messages",
                         xqc_test_moqt_messages)
         || !CU_add_test(pSuite, "xqc_test_moqt_request_ids",

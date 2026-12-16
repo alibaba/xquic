@@ -8,6 +8,7 @@ void xqc_test_moqt_goaway(void);
 void xqc_test_moqt_setup_validation(void);
 void xqc_test_moqt_session_lifecycle(void);
 void xqc_test_moqt_padding_and_goaway_errors(void);
+void xqc_test_moqt_refused_stream_reset(void);
 void xqc_test_moqt_messages(void);
 void xqc_test_moqt_request_ids(void);
 void xqc_test_moqt_request_updates(void);

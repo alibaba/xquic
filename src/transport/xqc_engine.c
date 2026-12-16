@@ -1270,7 +1270,8 @@ process:
         conn->rcv_pkt_stats.conn_authenticated_pkts;
 
     /* process packets */
-    ret = xqc_conn_process_packet(conn, packet_in_buf, packet_in_size, recv_time);
+    ret = xqc_conn_process_packet_ecn(conn, packet_in_buf, packet_in_size,
+                                      recv_time, engine->recv_ecn);
 
     conn->rcv_pkt_stats.conn_udp_pkts++;
 

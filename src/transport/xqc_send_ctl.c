@@ -695,7 +695,7 @@ xqc_send_ctl_on_packet_sent(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc_
             send_ctl->ctl_ecn_state = XQC_ECN_STATE_UNKNOWN;
         }
 
-    } else {
+    } else if (packet_out->po_flag & XQC_POF_ECN_ECT0) {
         packet_out->po_flag &= ~XQC_POF_ECN_ECT0;
     }
 
@@ -1051,8 +1051,11 @@ xqc_send_ctl_on_ack_received(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc
 
     }
 
-    xqc_send_ctl_ecn_on_ack(send_ctl, ack_info, acked_ect0, acked_path_ect0,
-                            update_largest_ack);
+    /* a path that marked no datagram has no ECN to validate */
+    if (send_ctl->ctl_ecn_state != XQC_ECN_STATE_NONE) {
+        xqc_send_ctl_ecn_on_ack(send_ctl, ack_info, acked_ect0, acked_path_ect0,
+                                update_largest_ack);
+    }
 
     /* spurious loss */
     if (spurious_loss_detected) {

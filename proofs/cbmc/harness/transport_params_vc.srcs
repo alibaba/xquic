@@ -1,3 +1,4 @@
+@HERE@/harness/transport_params.c
 @HERE@/stubs/vint_contract.c
 @HERE@/stubs/transport_stubs.c
 @HERE@/stubs/tp_copies.c

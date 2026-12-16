@@ -4,8 +4,10 @@
 #
 #   run.sh <harness> <function>... [-- extra cbmc args]
 #
-# <harness> names harness/<harness>.c; harness/<harness>.srcs lists the
-# xquic sources it links (one per line, @XQUIC@ and @HERE@ expanded).
+# <harness> names harness/<harness>.srcs, which lists the sources of its
+# goto binary, one per line, @XQUIC@ and @HERE@ expanded: a harness file of
+# harness/ and the xquic sources and stubs that it links. Two lists can
+# name the same harness file with other sources.
 #
 # Environment:
 #   XQUIC    xquic source tree      (default: this checkout)
@@ -56,7 +58,7 @@ main() {
       "${srcs_a[@]}" -newer "$gb" 2>/dev/null | head -1)" ]; then
     if ! "$CBMCBIN/goto-cc" -I "$XQUIC" -I "$XQUIC/include" -I "$here/harness" \
         -DXQC_DISABLE_LOG -DMAXLEN="$MAXLEN" "${defs_a[@]}" \
-        "$here/harness/$harness.c" "${srcs_a[@]}" -o "$gb.tmp"; then
+        "${srcs_a[@]}" -o "$gb.tmp"; then
       echo "goto-cc failed for $harness" >&2
       return 2
     fi

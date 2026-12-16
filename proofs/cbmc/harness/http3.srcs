@@ -1,3 +1,4 @@
+@HERE@/harness/http3.c
 @XQUIC@/src/http3/frame/xqc_h3_frame.c
 @XQUIC@/src/common/utils/vint/xqc_discrete_int_parser.c
 @XQUIC@/src/common/utils/vint/xqc_variable_len_int.c

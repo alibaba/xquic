@@ -32,6 +32,9 @@ CHECKS=core MAXLEN=32 proofs/cbmc/run.sh frame_parser harness_crypto
 conversion and pointer-overflow checks, which also report intended unsigned
 wraparound; `CHECKS=full` keeps them.
 
+Each `harness/<harness>.srcs` lists the sources of one goto binary: a harness
+file, which two lists can share, and the xquic sources and stubs it links.
+
 ## Stubs
 
 Only code that runs after a parser has decided, and returns no data to it,

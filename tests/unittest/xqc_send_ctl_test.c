@@ -24,7 +24,7 @@
 #include "src/transport/xqc_frame_parser.h"
 #include "src/transport/xqc_stream.h"
 #include "src/congestion_control/xqc_cubic.h"
-
+#include "src/transport/xqc_recv_record.h"
 
 /*
  * Issue #599 regression test.
@@ -811,6 +811,162 @@ xqc_test_send_ctl_small_clock_defers_before_loss_delay(void)
 }
 
 /*
+ * A clock that goes backwards, as gettimeofday() does when the system time
+ * is stepped back: a packet acknowledged before the time it was sent gives
+ * no RTT sample (RFC 9002 Section 5.1 measures ack_time - send_time).
+ */
+static void
+xqc_test_send_ctl_ack_case(xqc_usec_t sent_time, xqc_usec_t ack_time,
+                           xqc_usec_t expected_srtt, xqc_usec_t expected_latest)
+{
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_FATAL(conn != NULL);
+
+    xqc_send_ctl_t *send_ctl = conn->conn_initial_path->path_send_ctl;
+    xqc_pn_ctl_t   *pn_ctl = conn->conn_initial_path->path_pn_ctl;
+    xqc_ack_info_t  ack_info;
+
+    send_ctl->ctl_srtt = 100000;
+    send_ctl->ctl_rttvar = 50000;
+    send_ctl->ctl_minrtt = 80000;
+    send_ctl->ctl_latest_rtt = 90000;
+    send_ctl->ctl_first_rtt_sample_time = 1;
+
+    xqc_packet_out_t *po
+        = xqc_test_send_ctl_seed_lost_packet(conn, 5, sent_time);
+    CU_ASSERT_FATAL(po != NULL);
+    pn_ctl->ctl_largest_sent[XQC_PNS_APP_DATA] = 5;
+
+    memset(&ack_info, 0, sizeof(ack_info));
+    ack_info.pns = XQC_PNS_APP_DATA;
+    ack_info.n_ranges = 1;
+    ack_info.ranges[0].low = 5;
+    ack_info.ranges[0].high = 5;
+    ack_info.largest_acked = 5;
+    CU_ASSERT_EQUAL(xqc_send_ctl_on_ack_received(send_ctl, pn_ctl,
+                                                 conn->conn_send_queue,
+                                                 &ack_info, ack_time, XQC_TRUE),
+                    XQC_OK);
+
+    CU_ASSERT_EQUAL(send_ctl->ctl_largest_acked[XQC_PNS_APP_DATA], 5);
+    CU_ASSERT_EQUAL(send_ctl->ctl_srtt, expected_srtt);
+    CU_ASSERT_EQUAL(send_ctl->ctl_latest_rtt, expected_latest);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+/* acknowledged 60 ms after it was sent: srtt = 7/8 * 100 + 1/8 * 60 ms */
+void
+xqc_test_send_ctl_rtt_sample(void)
+{
+    xqc_test_send_ctl_ack_case(1000000000, 1000060000, 95000, 60000);
+}
+
+/* acknowledged at a time 1 s before it was sent: the estimate is kept */
+void
+xqc_test_send_ctl_rtt_clock_backwards(void)
+{
+    xqc_test_send_ctl_ack_case(1000000000, 999000000, 100000, 90000);
+}
+
+/*
+ * RFC 9002 Section 7.6: persistent congestion needs the lost packets to
+ * span the persistent congestion duration; with the clock gone back before
+ * the time the lost packet was sent, no time has elapsed.
+ */
+void
+xqc_test_send_ctl_persistent_congestion_clock_backwards(void)
+{
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_FATAL(conn != NULL);
+
+    xqc_send_ctl_t *send_ctl = conn->conn_initial_path->path_send_ctl;
+    conn->remote_settings.max_ack_delay = 25;
+
+    /* srtt 10 ms, rttvar 2 ms, pto_count 2, largest acknowledged 10 */
+    send_ctl->ctl_srtt = 10000;
+    send_ctl->ctl_rttvar = 2000;
+    send_ctl->ctl_minrtt = 8000;
+    send_ctl->ctl_latest_rtt = 10000;
+    send_ctl->ctl_first_rtt_sample_time = 1;
+    send_ctl->ctl_pto_count = XQC_CONSECUTIVE_PTO_THRESH;
+    send_ctl->ctl_largest_acked[XQC_PNS_APP_DATA] = 10;
+
+    /* lost by the packet threshold, at a time before it was sent */
+    xqc_packet_out_t *po
+        = xqc_test_send_ctl_seed_lost_packet(conn, 1, 1000000000);
+    CU_ASSERT_FATAL(po != NULL);
+    xqc_send_ctl_detect_lost(send_ctl, conn->conn_send_queue, XQC_PNS_APP_DATA,
+                             999999999);
+
+    CU_ASSERT_EQUAL(conn->detected_loss_cnt, 1);
+    CU_ASSERT_EQUAL(send_ctl->ctl_srtt, 10000);
+    CU_ASSERT_EQUAL(send_ctl->ctl_minrtt, 8000);
+    CU_ASSERT(send_ctl->ctl_first_rtt_sample_time != 0);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+/*
+ * RFC 9000 Section 13.2.5: the ACK Delay is the time since the largest
+ * acknowledged packet was received; 0 when the clock went back since.
+ */
+static void
+xqc_test_ack_delay_case(xqc_usec_t now, xqc_usec_t recv_time,
+                        xqc_usec_t expected_delay)
+{
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_FATAL(conn != NULL);
+
+    xqc_recv_record_t   record;
+    xqc_packet_in_t     packet_in;
+    xqc_ack_info_t      ack_info;
+    xqc_packet_number_t largest = 0;
+    int                 has_gap = 0;
+
+    memset(&record, 0, sizeof(record));
+    xqc_init_list_head(&record.list_head);
+    xqc_recv_record_add(&record, 5);
+
+    xqc_packet_out_t *po = xqc_packet_out_get(conn->conn_send_queue);
+    CU_ASSERT_FATAL(po != NULL);
+    po->po_pkt.pkt_pns = XQC_PNS_APP_DATA;
+
+    ssize_t len = xqc_gen_ack_frame(conn, po, now, 3, &record, recv_time,
+                                    &has_gap, &largest);
+    CU_ASSERT_FATAL(len > 0);
+
+    memset(&packet_in, 0, sizeof(packet_in));
+    packet_in.pos = po->po_buf;
+    packet_in.last = po->po_buf + len;
+    packet_in.pi_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    memset(&ack_info, 0, sizeof(ack_info));
+    conn->remote_settings.ack_delay_exponent = 3;
+    CU_ASSERT_EQUAL(xqc_parse_ack_frame(&packet_in, conn, &ack_info), XQC_OK);
+    CU_ASSERT_EQUAL(ack_info.largest_acked, 5);
+    CU_ASSERT_EQUAL(ack_info.ack_delay, expected_delay);
+
+    xqc_recv_record_destroy(&record);
+    xqc_send_queue_insert_free(po, &conn->conn_send_queue->sndq_free_packets,
+                               conn->conn_send_queue);
+    xqc_engine_destroy(conn->engine);
+}
+
+/* acknowledged 8 ms after receipt */
+void
+xqc_test_ack_delay(void)
+{
+    xqc_test_ack_delay_case(1008000, 1000000, 8000);
+}
+
+/* acknowledged at a time 1 s before receipt */
+void
+xqc_test_ack_delay_clock_backwards(void)
+{
+    xqc_test_ack_delay_case(1000000, 2000000, 0);
+}
+
+/*
  * Build a send_ctl state that satisfies xqc_send_ctl_in_persistent_congestion:
  *   - pto_count == XQC_CONSECUTIVE_PTO_THRESH
  *   - srtt/rttvar small so duration is bounded and easy to exceed
@@ -1116,13 +1272,9 @@ xqc_test_send_ctl_sized_packet(xqc_connection_t *conn, xqc_packet_out_t *po,
     po->po_used_size = XQC_TEST_SEND_CTL_PKT_SIZE;
 }
 
-/*
- * A packet sent long ago and acknowledged since, through another copy of
- * it, and the copy of it that loss detection queued for retransmission:
- * the copy holds nothing left to deliver. Returns the copy.
- */
+/* Return a queued retransmission while its original is still unacked. */
 static xqc_packet_out_t *
-xqc_test_send_ctl_obsolete_copy(xqc_connection_t *conn)
+xqc_test_send_ctl_lost_copy(xqc_connection_t *conn)
 {
     xqc_send_queue_t *sq = conn->conn_send_queue;
     xqc_packet_out_t *origin, *copy;
@@ -1141,7 +1293,6 @@ xqc_test_send_ctl_obsolete_copy(xqc_connection_t *conn)
     CU_ASSERT_FATAL(copy->po_origin == origin);
     CU_ASSERT_FATAL(origin->po_origin_ref_cnt == 1);
 
-    origin->po_acked = 1;
     return copy;
 }
 
@@ -1201,7 +1352,7 @@ xqc_test_send_ctl_obsolete_lost_copy_not_scheduled(void)
     xqc_packet_out_t *fresh;
 
     CU_ASSERT_FATAL(conn != NULL);
-    xqc_test_send_ctl_obsolete_copy(conn);
+    xqc_test_send_ctl_lost_copy(conn)->po_origin->po_acked = 1;
     fresh = xqc_test_send_ctl_one_packet_room(conn);
 
     xqc_conn_schedule_packets_to_paths(conn);
@@ -1224,14 +1375,25 @@ xqc_test_send_ctl_obsolete_scheduled_copy_dropped(void)
 
     CU_ASSERT_FATAL(conn != NULL);
     path = conn->conn_initial_path;
-    copy = xqc_test_send_ctl_obsolete_copy(conn);
-    xqc_path_send_buffer_append(
-        path, copy, &path->path_schedule_buf[XQC_SEND_TYPE_RETRANS]);
-    CU_ASSERT(path->path_schedule_bytes == XQC_TEST_SEND_CTL_PKT_SIZE);
+    copy = xqc_test_send_ctl_lost_copy(conn);
     fresh = xqc_test_send_ctl_one_packet_room(conn);
 
+    /* The live copy occupies the last slot until its original is ACKed. */
+    xqc_conn_schedule_packets_to_paths(conn);
+    CU_ASSERT_FATAL(path->path_schedule_copies == 1);
+    CU_ASSERT_FATAL(path->path_schedule_buf[XQC_SEND_TYPE_RETRANS].next
+                    == &copy->po_list);
+    CU_ASSERT(path->path_schedule_bytes == XQC_TEST_SEND_CTL_PKT_SIZE);
+    CU_ASSERT(!xqc_list_empty(&conn->conn_send_queue->sndq_send_packets));
+
+    copy->po_origin->po_acked = 1;
     xqc_conn_schedule_packets_to_paths(conn);
 
+    CU_ASSERT(path->path_schedule_copies == 0);
+    xqc_test_send_ctl_check_fresh_scheduled(conn, fresh);
+
+    /* A further round with only the unsent fresh packet keeps its slot. */
+    xqc_conn_schedule_packets_to_paths(conn);
     xqc_test_send_ctl_check_fresh_scheduled(conn, fresh);
     xqc_engine_destroy(conn->engine);
 }
@@ -1352,6 +1514,7 @@ xqc_test_send_ctl_frozen_path_obsolete_copies_dropped(void)
     CU_ASSERT_FATAL(frozen->path_schedule_bytes
                     == XQC_TEST_SEND_CTL_STALE_COPIES
                            * XQC_TEST_SEND_CTL_PKT_SIZE);
+    CU_ASSERT(frozen->path_schedule_copies == XQC_TEST_SEND_CTL_STALE_COPIES);
 
     /* the freeze, then the acknowledgment of the originals */
     CU_ASSERT_FATAL(xqc_set_application_path_status(
@@ -1359,6 +1522,7 @@ xqc_test_send_ctl_frozen_path_obsolete_copies_dropped(void)
                     == XQC_OK);
     CU_ASSERT_FATAL(
         xqc_list_empty(&frozen->path_schedule_buf[XQC_SEND_TYPE_NORMAL]));
+    CU_ASSERT(frozen->path_schedule_copies == 0);
     for (i = 0; i < XQC_TEST_SEND_CTL_STALE_COPIES; i++) {
         origin[i]->po_acked = 1;
     }
@@ -1384,6 +1548,164 @@ xqc_test_send_ctl_frozen_path_obsolete_copies_dropped(void)
     CU_ASSERT(frozen->path_schedule_bytes == 0);
 
     xqc_test_pair_destroy(pair);
+}
+
+/*
+ * The lossy transfer: each burst that the client writes is lost whole with
+ * the probability below (per mille), as test_client drops a whole sendmmsg
+ * batch with -x 20 and -d, and each datagram of the server on its own.
+ * Every datagram that gets through takes the one-way delay (microseconds).
+ * Each seed gives a run of the losses.
+ */
+#define XQC_TEST_SEND_CTL_LOSSY_DATA (256 * 1024)
+#define XQC_TEST_SEND_CTL_LOSSY_PERMILLE 300
+#define XQC_TEST_SEND_CTL_LOSSY_DELAY 500
+#define XQC_TEST_SEND_CTL_LOSSY_SEEDS 64
+#define XQC_TEST_SEND_CTL_LOSSY_STEPS 64
+/* the window cap: a burst fits in what the pair keeps between deliveries */
+#define XQC_TEST_SEND_CTL_LOSSY_MAX_BURST                                      \
+    ((XQC_TEST_PAIR_MAX_DGRAMS / 2) * XQC_CONN_MAX_UDP_PAYLOAD_SIZE)
+/* a wakeup further away than this ends a run: the PTO backed off */
+#define XQC_TEST_SEND_CTL_LOSSY_MAX_WAIT (30 * 1000000)
+
+/* the server of the lossy-transfer test reads and drops the stream data */
+static int
+xqc_test_send_ctl_drain_stream(xqc_stream_t *stream, void *user_data)
+{
+    unsigned char buf[4096];
+    uint8_t       fin = 0;
+
+    while (xqc_stream_recv(stream, buf, sizeof(buf), &fin) > 0) {
+    }
+    return 0;
+}
+
+/* whether the next datagram or burst is lost, from a xorshift state */
+static xqc_bool_t
+xqc_test_send_ctl_lossy_drop(uint64_t *state)
+{
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    return *state % 1000 < XQC_TEST_SEND_CTL_LOSSY_PERMILLE;
+}
+
+/*
+ * Packets to send, none in flight, and no timer that would start another
+ * round: nothing will ever send them.
+ */
+static xqc_bool_t
+xqc_test_send_ctl_send_stalled(xqc_connection_t *conn)
+{
+    xqc_send_queue_t *sq = conn->conn_send_queue;
+    xqc_send_ctl_t   *send_ctl = conn->conn_initial_path->path_send_ctl;
+
+    return (!xqc_list_empty(&sq->sndq_send_packets)
+            || !xqc_list_empty(&sq->sndq_lost_packets))
+           && send_ctl->ctl_bytes_in_flight == 0
+           && !xqc_timer_is_set(&send_ctl->path_timer_manager,
+                                XQC_TIMER_LOSS_DETECTION);
+}
+
+/*
+ * One run of the lossy transfer, from its seed: whether a round left the
+ * client stalled.
+ */
+static xqc_bool_t
+xqc_test_send_ctl_lossy_transfer_stalls(uint64_t seed)
+{
+    static unsigned char data[XQC_TEST_SEND_CTL_LOSSY_DATA];
+    xqc_conn_settings_t  settings;
+    xqc_test_pair_t     *pair;
+    xqc_connection_t    *conn;
+    xqc_stream_t        *stream;
+    xqc_bool_t           stalled = XQC_FALSE;
+    uint64_t             state;
+    size_t               i, kept;
+    int                  step;
+
+    /* a nonzero xorshift state, spread out from the seed */
+    state = seed * 2654435761u + 88172645463325252ull;
+    xqc_test_clock_start();
+    memset(&settings, 0, sizeof(settings));
+    settings.proto_version = XQC_VERSION_V1;
+    settings.cong_ctrl_callback = xqc_cubic_cb;
+    settings.so_sndbuf = XQC_TEST_SEND_CTL_LOSSY_MAX_BURST;
+    pair = xqc_test_pair_connect(&settings);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(pair);
+    conn = pair->client.conn;
+    pair->server.conn->app_proto_cbs.stream_cbs.stream_read_notify
+        = xqc_test_send_ctl_drain_stream;
+    stream = xqc_stream_create(pair->client.engine, &conn->scid_set.user_scid,
+                               NULL, NULL);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+    CU_ASSERT_FATAL(xqc_stream_send(stream, data, sizeof(data), 1)
+                    == (ssize_t)sizeof(data));
+    xqc_engine_main_logic(pair->client.engine);
+
+    for (step = 0; step < XQC_TEST_SEND_CTL_LOSSY_STEPS && !stalled; step++) {
+        if (pair->client.out_cnt > 0) {
+            if (xqc_test_send_ctl_lossy_drop(&state)) {
+                pair->client.out_cnt = 0;
+
+            } else {
+                xqc_test_clock_advance(XQC_TEST_SEND_CTL_LOSSY_DELAY);
+                xqc_test_pair_deliver(&pair->client, &pair->server);
+            }
+        }
+
+        if (pair->server.out_cnt > 0) {
+            kept = 0;
+            for (i = 0; i < pair->server.out_cnt; i++) {
+                if (!xqc_test_send_ctl_lossy_drop(&state)) {
+                    pair->server.out[kept++] = pair->server.out[i];
+                }
+            }
+            pair->server.out_cnt = kept;
+            xqc_test_clock_advance(XQC_TEST_SEND_CTL_LOSSY_DELAY);
+            xqc_test_pair_deliver(&pair->server, &pair->client);
+        }
+
+        CU_ASSERT_FATAL(pair->client.conn != NULL && pair->server.conn != NULL);
+        stalled = xqc_test_send_ctl_send_stalled(conn);
+
+        /* nothing on the way: the next timer, a PTO or a delayed ACK */
+        if (!stalled && pair->client.out_cnt == 0 && pair->server.out_cnt == 0)
+        {
+            if (pair->client.wake_after == 0
+                || pair->client.wake_after > XQC_TEST_SEND_CTL_LOSSY_MAX_WAIT)
+            {
+                break;
+            }
+            xqc_test_clock_advance(pair->client.wake_after);
+            xqc_engine_main_logic(pair->client.engine);
+            xqc_engine_main_logic(pair->server.engine);
+        }
+    }
+
+    xqc_test_pair_destroy(pair);
+    xqc_test_clock_stop();
+    return stalled;
+}
+
+/*
+ * A transfer whose bursts and acknowledgments get lost never ends up with
+ * data to send, nothing in flight and no timer armed. When the bursts of
+ * data are lost and the PTO probes acknowledged, the copies queued for
+ * retransmission of the packets that the probes got acknowledged hold
+ * nothing left to send. Were they to take the congestion window, at its
+ * minimum after the losses, the round would drop them unsent, send nothing
+ * else and arm no timer, and the connection would wait for its idle
+ * timeout.
+ */
+void
+xqc_test_send_ctl_lost_batches_no_stall(void)
+{
+    uint64_t seed;
+
+    for (seed = 0; seed < XQC_TEST_SEND_CTL_LOSSY_SEEDS; seed++) {
+        CU_ASSERT(!xqc_test_send_ctl_lossy_transfer_stalls(seed));
+    }
 }
 
 /*

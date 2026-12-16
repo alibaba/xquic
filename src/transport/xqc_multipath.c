@@ -38,6 +38,7 @@ xqc_path_schedule_buf_destroy(xqc_path_ctx_t *path)
     }
 
     path->path_schedule_bytes = 0;
+    path->path_schedule_copies = 0;
 }
 
 void
@@ -48,6 +49,7 @@ xqc_path_schedule_buf_pre_destroy(xqc_send_queue_t *send_queue, xqc_path_ctx_t *
     }
 
     path->path_schedule_bytes = 0;
+    path->path_schedule_copies = 0;
 }
 
 void 
@@ -103,6 +105,19 @@ xqc_path_create(xqc_connection_t *conn, xqc_cid_t *scid, xqc_cid_t *dcid, uint64
     path->app_path_status_send_seq_num = 0;
     path->app_path_status_recv_seq_num = 0;
     path->path_id = path_id;
+
+    /*
+     * RFC 9000 Section 8.2.1 requires unpredictable challenge data.
+     * Generate it before claiming either CID so a failed read can be retried.
+     */
+    if (path_id != XQC_INITIAL_PATH_ID) {
+        xqc_int_t ret = xqc_generate_path_challenge_data(conn, path);
+        if (ret != XQC_OK) {
+            xqc_log(conn->log, XQC_LOG_ERROR,
+                    "|xqc_generate_path_challenge_data error|%d|", ret);
+            goto err;
+        }
+    }
 
     path->path_pn_ctl = xqc_pn_ctl_create(conn);
     if (path->path_pn_ctl == NULL) {
@@ -680,13 +695,6 @@ xqc_path_init(xqc_path_ctx_t *path, xqc_connection_t *conn)
         conn->validated_path_count++;
 
     } else {
-        /* generate random data for path challenge, store it to validate path_response */
-        ret = xqc_generate_path_challenge_data(conn, path);
-        if (ret != XQC_OK) {
-            xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_generate_path_challenge_data error|%d|", ret);
-            return ret;
-        }
-
         /* write path challenge frame & send immediately */
         ret = xqc_write_path_challenge_frame_to_packet(conn, path, path->app_path_status == XQC_APP_PATH_STATUS_STANDBY);
         if (ret != XQC_OK) {
@@ -1350,6 +1358,9 @@ xqc_path_send_buffer_append(xqc_path_ctx_t *path, xqc_packet_out_t *packet_out, 
 
     if (!(packet_out->po_flag & XQC_POF_IN_PATH_BUF_LIST)) {
         packet_out->po_flag |= XQC_POF_IN_PATH_BUF_LIST;
+        if (packet_out->po_origin) {
+            path->path_schedule_copies++;
+        }
 
         packet_out->po_cc_size = packet_out->po_used_size;
         if (XQC_IS_ACK_ELICITING(packet_out->po_frame_types)) {
@@ -1365,6 +1376,9 @@ xqc_path_send_buffer_remove(xqc_path_ctx_t *path, xqc_packet_out_t *packet_out)
 
     if (packet_out->po_flag & XQC_POF_IN_PATH_BUF_LIST) {
         packet_out->po_flag &= ~XQC_POF_IN_PATH_BUF_LIST;
+        if (packet_out->po_origin) {
+            path->path_schedule_copies--;
+        }
 
         if (XQC_IS_ACK_ELICITING(packet_out->po_frame_types)) {
             path->path_schedule_bytes -= packet_out->po_cc_size;

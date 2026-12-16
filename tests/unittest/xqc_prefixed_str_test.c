@@ -6,6 +6,7 @@
 #include <inttypes.h>
 #include "xqc_prefixed_str_test.h"
 #include "tests/unittest/xqc_common_test.h"
+#include "tests/unittest/xqc_test_prng.h"
 #include "src/http3/qpack/xqc_prefixed_str.h"
 #include "src/http3/xqc_h3_defs.h"
 #include "src/common/utils/var_buf/xqc_var_buf.h"
@@ -24,20 +25,19 @@ test_prefixed_str_basic()
 
     xqc_var_buf_t *enc_buf = xqc_var_buf_create(8192);
 
-    srandom(time(NULL));
-
+    xqc_test_prng_t prng = {1};
 
     for (i = 0; i < 10000; i++) {
         /* generate random n */
-        uint8_t n = random() & 7;
+        uint8_t n = xqc_test_prng_next(&prng) & 7;
         if (n == 0) {
             n = 1;
         }
 
         /* generate random buffer with random length */
-        len = (random() & 255) + 1;
+        len = (xqc_test_prng_next(&prng) & 255) + 1;
         for (j = 0; j < len; ++j) {
-            raw[j] = (uint8_t)round(((double)random() / RAND_MAX * 255));
+            raw[j] = (uint8_t)xqc_test_prng_next(&prng);
         }
 
         /* write prefixed string */
@@ -82,8 +82,7 @@ test_prefixed_str_len()
 
     xqc_var_buf_t *enc_buf = xqc_var_buf_create(8192);
 
-    srandom(time(NULL));
-
+    xqc_test_prng_t prng = {1};
 
     for (i = 0; i < 1000; i++) {
         len = i;
@@ -94,7 +93,7 @@ test_prefixed_str_len()
         for (uint8_t n = 1; n <= 7; n++) {
             /* generate random buffer with random length */
             for (j = 0; j < len; ++j) {
-                raw[j] = (uint8_t) round(((double) random() / RAND_MAX * 255));
+                raw[j] = (uint8_t)xqc_test_prng_next(&prng);
             }
 
             /* write prefixed string */

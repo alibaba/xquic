@@ -146,6 +146,61 @@ xqc_packet_out_remove_ack_frame(xqc_packet_out_t *po)
     }
 }
 
+/*
+ * A copy of po, which leaves out its ACK frame, would not fit the current
+ * packet size of the connection, plus the room of an ACK frame
+ * (xqc_conn_get_mss()): the path MTU went down since po was built. RFC 9000
+ * Section 14.2: packets that are not PMTU probes SHOULD fit within the
+ * maximum datagram size.
+ */
+xqc_bool_t
+xqc_packet_out_exceeds_mss(xqc_connection_t *conn, const xqc_packet_out_t *po)
+{
+    size_t size = po->po_used_size;
+
+    if (po->po_frame_types & (XQC_FRAME_BIT_ACK | XQC_FRAME_BIT_ACK_MP)) {
+        size = po->po_ack_offset;
+    }
+
+    return size > xqc_conn_get_mss(conn);
+}
+
+/*
+ * The frames of po, which started at the old_payload offset of its buffer,
+ * now start at new_payload, behind a header of another length. The offsets
+ * that record where its STREAM frames and their Length fields are move with
+ * them, as does its padding: xqc_send_queue_split_lost() and the merge of
+ * STREAM frames in xqc_gen_stream_frame() read the frames there. A
+ * RESET_STREAM or RESET_STREAM_AT record holds no offset.
+ */
+void
+xqc_packet_out_move_frames(xqc_packet_out_t *po, unsigned int old_payload,
+                           unsigned int new_payload)
+{
+    xqc_po_stream_frame_t *frame;
+    size_t                 padding;
+    unsigned int           i;
+
+    for (i = 0; i < XQC_MAX_STREAM_FRAME_IN_PO; i++) {
+        frame = &po->po_stream_frames[i];
+        if (!frame->ps_is_used || frame->ps_is_reset || frame->ps_is_reset_at) {
+            continue;
+        }
+
+        frame->ps_type_offset
+            = frame->ps_type_offset - old_payload + new_payload;
+        if (frame->ps_length_offset > 0) {
+            frame->ps_length_offset
+                = frame->ps_length_offset - old_payload + new_payload;
+        }
+    }
+
+    if (po->po_padding != NULL) {
+        padding = po->po_padding - po->po_buf;
+        po->po_padding = po->po_buf + (padding - old_payload + new_payload);
+    }
+}
+
 void
 xqc_packet_out_copy(xqc_packet_out_t *dst, xqc_packet_out_t *src)
 {

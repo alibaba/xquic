@@ -5629,9 +5629,11 @@ xqc_conn_destroy_cids(xqc_connection_t *conn)
 
 /*
  * A connection ID of the peer that this end retired stays in its set until
- * the RETIRE_CONNECTION_ID frame retiring it is acknowledged, so that their
- * number can be limited (RFC 9000 Section 5.1.2), then goes, with its entries
- * in the engine's hashes.
+ * the (MP_)RETIRE_CONNECTION_ID frame retiring it is acknowledged, so that
+ * their number can be limited (RFC 9000 Section 5.1.2), then goes, with its
+ * entries in the engine's hashes. With multipath, sequence numbers are per
+ * path ID: the frame retires "the Connection ID with the specified Path ID
+ * and sequence number" (draft-ietf-quic-multipath-10 Section 7.6).
  */
 void
 xqc_conn_on_retire_conn_id_acked(xqc_connection_t *conn, uint64_t path_id,

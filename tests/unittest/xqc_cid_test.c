@@ -1833,19 +1833,17 @@ xqc_test_cid_confirm_server_keeps_client_first_dcid(void)
 }
 
 /*
- * A client connection with an active_connection_id_limit of limit, once the
- * server's first Initial has given its connection ID: a new one or, with
- * keep_first_dcid, the one that the client chose for its first Initial,
- * which a server may keep as its own (RFC 9000 Section 7.2).
+ * conn, a client connection, gets an active_connection_id_limit of limit and
+ * the server's first Initial, which gives the server's connection ID: a new
+ * one or, with keep_first_dcid, the one that the client chose for its first
+ * Initial, which a server may keep as its own (RFC 9000 Section 7.2).
  */
-static xqc_connection_t *
-xqc_test_cid_confirmed_conn(xqc_bool_t keep_first_dcid, uint64_t limit)
+static void
+xqc_test_cid_confirm(xqc_connection_t *conn, xqc_bool_t keep_first_dcid,
+                     uint64_t limit)
 {
-    xqc_packet_t      pkt;
-    xqc_connection_t *conn;
+    xqc_packet_t pkt;
 
-    conn = test_engine_connect();
-    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
     conn->local_settings.active_connection_id_limit = limit;
 
     memset(&pkt, 0, sizeof(pkt));
@@ -1857,8 +1855,47 @@ xqc_test_cid_confirmed_conn(xqc_bool_t keep_first_dcid, uint64_t limit)
         memset(pkt.pkt_scid.cid_buf, 0x5c, XQC_DEFAULT_CID_LEN);
     }
     CU_ASSERT_FATAL(xqc_conn_confirm_cid(conn, &pkt) == XQC_OK);
+}
+
+/* a client connection that xqc_test_cid_confirm() set up */
+static xqc_connection_t *
+xqc_test_cid_confirmed_conn(xqc_bool_t keep_first_dcid, uint64_t limit)
+{
+    xqc_connection_t *conn;
+
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    xqc_test_cid_confirm(conn, keep_first_dcid, limit);
 
     return conn;
+}
+
+/* the same with multipath draft-10 negotiated, for path IDs 0 and 1 */
+static xqc_connection_t *
+xqc_test_cid_mp_confirmed_conn(xqc_bool_t keep_first_dcid, uint64_t limit)
+{
+    xqc_connection_t *conn;
+
+    conn = xqc_test_mp_cid_conn(1, 1);
+    xqc_test_cid_confirm(conn, keep_first_dcid, limit);
+
+    return conn;
+}
+
+/*
+ * a NEW_CONNECTION_ID frame or, with mp, an MP_NEW_CONNECTION_ID frame for
+ * path ID 0, which draft-ietf-quic-multipath-10 Section 3.5 both allows
+ */
+static xqc_int_t
+xqc_test_cid_recv_path0_new_cid(xqc_connection_t *conn, xqc_bool_t mp,
+                                uint64_t seq_num, uint64_t retire_prior_to)
+{
+    if (mp) {
+        return xqc_test_cid_recv_mp_new_cid(conn, XQC_INITIAL_PATH_ID, seq_num,
+                                            retire_prior_to);
+    }
+
+    return xqc_test_cid_recv_new_cid0(conn, seq_num, retire_prior_to);
 }
 
 /*
@@ -1868,30 +1905,43 @@ xqc_test_cid_confirmed_conn(xqc_bool_t keep_first_dcid, uint64_t limit)
  * handshake connection ID, retired before the new one is added (Section
  * 5.1.2): the client switches to sequence number 1, sends one
  * RETIRE_CONNECTION_ID frame and keeps the connection. One more connection
- * ID that retires nothing is still a CONNECTION_ID_LIMIT_ERROR.
+ * ID that retires nothing is still a CONNECTION_ID_LIMIT_ERROR. With mp, the
+ * frames are MP_NEW_CONNECTION_ID and MP_RETIRE_CONNECTION_ID frames for
+ * path ID 0, whose Retire Prior To applies to the connection IDs of path
+ * ID 0 (draft-ietf-quic-multipath-10 Section 7.5).
  */
 static void
-xqc_test_cid_replace_at_limit(xqc_bool_t keep_first_dcid, uint64_t limit)
+xqc_test_cid_replace_path0_at_limit(xqc_connection_t *conn, xqc_bool_t mp,
+                                    uint64_t limit)
 {
-    uint64_t          seq_num;
-    xqc_connection_t *conn;
+    uint64_t seq_num;
 
-    conn = xqc_test_cid_confirmed_conn(keep_first_dcid, limit);
     for (seq_num = 1; seq_num < limit; seq_num++) {
-        CU_ASSERT(xqc_test_cid_recv_new_cid0(conn, seq_num, 0) == XQC_OK);
+        CU_ASSERT(xqc_test_cid_recv_path0_new_cid(conn, mp, seq_num, 0)
+                  == XQC_OK);
     }
 
-    CU_ASSERT(xqc_test_cid_recv_new_cid0(conn, limit, 1) == XQC_OK);
+    CU_ASSERT(xqc_test_cid_recv_path0_new_cid(conn, mp, limit, 1) == XQC_OK);
     CU_ASSERT(conn->conn_err == 0);
     CU_ASSERT(conn->conn_initial_path->path_dcid.cid_seq_num == 1);
     CU_ASSERT(xqc_test_cid_packets_with_frame(
-                  conn, XQC_FRAME_BIT_RETIRE_CONNECTION_ID)
+                  conn, mp ? XQC_FRAME_BIT_MP_RETIRE_CONNECTION_ID
+                           : XQC_FRAME_BIT_RETIRE_CONNECTION_ID)
               == 1);
 
-    CU_ASSERT(xqc_test_cid_recv_new_cid0(conn, limit + 1, 1) == -XQC_EPROTO);
+    CU_ASSERT(xqc_test_cid_recv_path0_new_cid(conn, mp, limit + 1, 1)
+              == -XQC_EPROTO);
     CU_ASSERT(conn->conn_err == TRA_CONNECTION_ID_LIMIT_ERROR);
 
     xqc_engine_destroy(conn->engine);
+}
+
+/* without multipath */
+static void
+xqc_test_cid_replace_at_limit(xqc_bool_t keep_first_dcid, uint64_t limit)
+{
+    xqc_test_cid_replace_path0_at_limit(
+        xqc_test_cid_confirmed_conn(keep_first_dcid, limit), XQC_FALSE, limit);
 }
 
 /* the server's own handshake connection ID, at a limit of 2 and of 8 */
@@ -1908,6 +1958,38 @@ xqc_test_cid_replace_kept_first_dcid_at_limit(void)
 {
     xqc_test_cid_replace_at_limit(XQC_TRUE, 2);
     xqc_test_cid_replace_at_limit(XQC_TRUE, XQC_CONN_ACTIVE_CID_LIMIT);
+}
+
+/*
+ * With multipath negotiated, NEW_CONNECTION_ID and MP_NEW_CONNECTION_ID
+ * frames for path ID 0 replace the handshake connection ID at the limit
+ * alike (draft-ietf-quic-multipath-10 Section 3.5).
+ */
+static void
+xqc_test_cid_mp_replace_at_limit(xqc_bool_t keep_first_dcid, uint64_t limit)
+{
+    xqc_test_cid_replace_path0_at_limit(
+        xqc_test_cid_mp_confirmed_conn(keep_first_dcid, limit), XQC_FALSE,
+        limit);
+    xqc_test_cid_replace_path0_at_limit(
+        xqc_test_cid_mp_confirmed_conn(keep_first_dcid, limit), XQC_TRUE,
+        limit);
+}
+
+/* the server's own handshake connection ID, at a limit of 2 and of 8 */
+void
+xqc_test_cid_mp_replace_handshake_cid_at_limit(void)
+{
+    xqc_test_cid_mp_replace_at_limit(XQC_FALSE, 2);
+    xqc_test_cid_mp_replace_at_limit(XQC_FALSE, XQC_CONN_ACTIVE_CID_LIMIT);
+}
+
+/* the same when the server kept the client's first DCID as its own */
+void
+xqc_test_cid_mp_replace_kept_first_dcid_at_limit(void)
+{
+    xqc_test_cid_mp_replace_at_limit(XQC_TRUE, 2);
+    xqc_test_cid_mp_replace_at_limit(XQC_TRUE, XQC_CONN_ACTIVE_CID_LIMIT);
 }
 
 /* the number of connection IDs path_id has in cid_set, in any state */
@@ -1944,7 +2026,10 @@ xqc_test_cid_hashed(xqc_str_hash_table_t *hash_tab, xqc_connection_t *conn)
     return n;
 }
 
-/* the peer acknowledges the RETIRE_CONNECTION_ID frames conn has queued */
+/*
+ * the peer acknowledges the (MP_)RETIRE_CONNECTION_ID frames conn has
+ * queued
+ */
 static void
 xqc_test_cid_ack_retire_frames(xqc_connection_t *conn)
 {
@@ -1955,13 +2040,66 @@ xqc_test_cid_ack_retire_frames(xqc_connection_t *conn)
     xqc_list_for_each(pos, &send_queue->sndq_send_packets_high_pri)
     {
         packet_out = xqc_list_entry(pos, xqc_packet_out_t, po_list);
-        if ((packet_out->po_frame_types & XQC_FRAME_BIT_RETIRE_CONNECTION_ID)
+        if ((packet_out->po_frame_types
+             & (XQC_FRAME_BIT_RETIRE_CONNECTION_ID
+                | XQC_FRAME_BIT_MP_RETIRE_CONNECTION_ID))
             && !packet_out->po_acked)
         {
             xqc_send_ctl_on_packet_acked(conn->conn_initial_path->path_send_ctl,
                                          packet_out, 0, 0);
         }
     }
+}
+
+/*
+ * the peer acknowledges the packet whose MP_RETIRE_CONNECTION_ID frame
+ * retires sequence number seq_num of path_id
+ */
+static void
+xqc_test_cid_ack_mp_retire_frame(xqc_connection_t *conn, uint64_t path_id,
+                                 uint64_t seq_num)
+{
+    int               acked = 0;
+    uint64_t          frame_seq_num, frame_path_id;
+    xqc_list_head_t  *pos;
+    xqc_packet_in_t   packet_in;
+    xqc_packet_out_t *packet_out;
+    xqc_send_queue_t *send_queue = conn->conn_send_queue;
+
+    xqc_list_for_each(pos, &send_queue->sndq_send_packets_high_pri)
+    {
+        packet_out = xqc_list_entry(pos, xqc_packet_out_t, po_list);
+        if (!(packet_out->po_frame_types
+              & XQC_FRAME_BIT_MP_RETIRE_CONNECTION_ID))
+        {
+            continue;
+        }
+
+        memset(&packet_in, 0, sizeof(packet_in));
+        packet_in.pos = packet_out->po_payload;
+        packet_in.last = packet_out->po_buf + packet_out->po_used_size;
+        CU_ASSERT_FATAL(xqc_parse_mp_retire_conn_id_frame(
+                            &packet_in, &frame_seq_num, &frame_path_id)
+                        == XQC_OK);
+        if (frame_path_id == path_id && frame_seq_num == seq_num) {
+            xqc_send_ctl_on_packet_acked(conn->conn_initial_path->path_send_ctl,
+                                         packet_out, 0, 0);
+            acked++;
+        }
+    }
+
+    CU_ASSERT(acked == 1);
+}
+
+/* the state of the peer's connection ID of path_id with sequence seq_num */
+static xqc_cid_state_t
+xqc_test_cid_state(xqc_connection_t *conn, uint64_t path_id, uint64_t seq_num)
+{
+    xqc_cid_inner_t *inner_cid;
+
+    inner_cid = xqc_get_inner_cid_by_seq(&conn->dcid_set, seq_num, path_id);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(inner_cid);
+    return inner_cid->state;
 }
 
 #define XQC_TEST_CID_ROTATIONS 100
@@ -2071,6 +2209,134 @@ xqc_test_cid_retired_reset_token_ignored(void)
 
     CU_ASSERT(xqc_conn_handle_stateless_reset(conn, in_use) == XQC_OK);
     CU_ASSERT(conn->conn_err == XQC_ESTATELESS_RESET);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+/*
+ * With multipath negotiated, a server may issue the connection IDs of path
+ * ID 0 with NEW_CONNECTION_ID and MP_NEW_CONNECTION_ID frames alike
+ * (draft-ietf-quic-multipath-10 Section 3.5), and the client retires them
+ * with the RETIRE_CONNECTION_ID or MP_RETIRE_CONNECTION_ID frame for path
+ * ID 0 that matches the frame raising Retire Prior To. The server fills the
+ * limit, then rotates its connection IDs: sequence number n with Retire
+ * Prior To n - limit + 1. It switches frame type every limit frames, so that
+ * each connection ID it retires was issued with a frame of the other type.
+ * Each retired connection ID is forgotten once the frame retiring it is
+ * acknowledged, with its entries in the engine's hashes: limit connection
+ * IDs stay, whatever the number of rotations, and one more connection ID
+ * that retires nothing is CONNECTION_ID_LIMIT_ERROR (RFC 9000 Section
+ * 5.1.1).
+ */
+static void
+xqc_test_cid_mp_mixed_rotation(uint64_t limit)
+{
+    uint64_t          n, retire_prior_to = 0;
+    xqc_bool_t        mp;
+    xqc_engine_t     *engine;
+    xqc_connection_t *conn;
+
+    conn = xqc_test_cid_mp_confirmed_conn(XQC_TRUE, limit);
+    engine = conn->engine;
+    for (n = 1; n < limit + XQC_TEST_CID_ROTATIONS; n++) {
+        mp = (n / limit) % 2 == 1;
+        if (n >= limit) {
+            retire_prior_to = n - limit + 1;
+        }
+        CU_ASSERT_FATAL(
+            xqc_test_cid_recv_path0_new_cid(conn, mp, n, retire_prior_to)
+            == XQC_OK);
+        xqc_test_cid_ack_retire_frames(conn);
+    }
+
+    CU_ASSERT(conn->conn_err == 0);
+    CU_ASSERT(conn->conn_initial_path->path_dcid.cid_seq_num
+              == XQC_TEST_CID_ROTATIONS);
+    CU_ASSERT(xqc_test_cid_stored(&conn->dcid_set, XQC_INITIAL_PATH_ID)
+              == limit);
+    CU_ASSERT(xqc_test_cid_hashed(engine->conns_hash_dcid, conn) == limit);
+    CU_ASSERT(xqc_test_cid_hashed(engine->conns_hash_sr_token, conn) == limit);
+
+    mp = (n / limit) % 2 == 1;
+    CU_ASSERT(xqc_test_cid_recv_path0_new_cid(conn, mp, n, retire_prior_to)
+              == -XQC_EPROTO);
+    CU_ASSERT(conn->conn_err == TRA_CONNECTION_ID_LIMIT_ERROR);
+
+    xqc_engine_destroy(engine);
+}
+
+/* at a limit of 2 and of 8 */
+void
+xqc_test_cid_mp_mixed_rotation_at_limit(void)
+{
+    xqc_test_cid_mp_mixed_rotation(2);
+    xqc_test_cid_mp_mixed_rotation(XQC_CONN_ACTIVE_CID_LIMIT);
+}
+
+/*
+ * draft-ietf-quic-multipath-10 Section 7.6: sequence numbers are per path
+ * ID, and "The MP_RETIRE_CONNECTION_ID frame retires the Connection ID with
+ * the specified Path ID and sequence number." With sequence number 0
+ * retired on path IDs 0 and 1, the acknowledgment of the frame retiring one
+ * of them forgets that one only, whichever path ID comes first.
+ */
+void
+xqc_test_cid_mp_retired_freed_by_path_id(void)
+{
+    uint64_t          first, other;
+    xqc_connection_t *conn;
+
+    for (first = 0; first <= 1; first++) {
+        other = 1 - first;
+
+        conn = xqc_test_cid_mp_confirmed_conn(XQC_TRUE, 2);
+        CU_ASSERT(xqc_test_cid_recv_mp_new_cid(conn, 0, 1, 0) == XQC_OK);
+        CU_ASSERT(xqc_test_cid_recv_mp_new_cid(conn, 1, 0, 0) == XQC_OK);
+        CU_ASSERT(xqc_test_cid_recv_mp_new_cid(conn, 1, 1, 0) == XQC_OK);
+        CU_ASSERT(xqc_test_cid_recv_mp_new_cid(conn, 0, 2, 1) == XQC_OK);
+        CU_ASSERT(xqc_test_cid_recv_mp_new_cid(conn, 1, 2, 1) == XQC_OK);
+        CU_ASSERT(conn->conn_err == 0);
+
+        xqc_test_cid_ack_mp_retire_frame(conn, first, 0);
+        CU_ASSERT(xqc_get_inner_cid_by_seq(&conn->dcid_set, 0, first) == NULL);
+        CU_ASSERT(xqc_test_cid_state(conn, other, 0) == XQC_CID_RETIRED);
+
+        xqc_test_cid_ack_mp_retire_frame(conn, other, 0);
+        CU_ASSERT(xqc_get_inner_cid_by_seq(&conn->dcid_set, 0, other) == NULL);
+        CU_ASSERT(xqc_test_cid_stored(&conn->dcid_set, 0) == 2);
+        CU_ASSERT(xqc_test_cid_stored(&conn->dcid_set, 1) == 2);
+
+        xqc_engine_destroy(conn->engine);
+    }
+}
+
+/*
+ * The limit on connection IDs retired and awaiting the acknowledgment of
+ * their frames (RFC 9000 Section 5.1.2) applies to MP_RETIRE_CONNECTION_ID
+ * frames too: at a limit of 2, a server that rotates the connection IDs of
+ * path ID 0 with MP_NEW_CONNECTION_ID frames but acknowledges none of the
+ * MP_RETIRE_CONNECTION_ID frames gets four retirements, each with its frame,
+ * then CONNECTION_ID_LIMIT_ERROR.
+ */
+void
+xqc_test_cid_mp_retired_unacked_limit(void)
+{
+    uint64_t          n;
+    xqc_connection_t *conn;
+
+    conn = xqc_test_cid_mp_confirmed_conn(XQC_TRUE, 2);
+    CU_ASSERT(xqc_test_cid_recv_mp_new_cid(conn, 0, 1, 0) == XQC_OK);
+
+    for (n = 2; n <= 5; n++) {
+        CU_ASSERT(xqc_test_cid_recv_mp_new_cid(conn, 0, n, n - 1) == XQC_OK);
+    }
+    CU_ASSERT(conn->conn_err == 0);
+    CU_ASSERT(xqc_test_cid_packets_with_frame(
+                  conn, XQC_FRAME_BIT_MP_RETIRE_CONNECTION_ID)
+              == 4);
+
+    CU_ASSERT(xqc_test_cid_recv_mp_new_cid(conn, 0, 6, 5) == -XQC_EPROTO);
+    CU_ASSERT(conn->conn_err == TRA_CONNECTION_ID_LIMIT_ERROR);
 
     xqc_engine_destroy(conn->engine);
 }

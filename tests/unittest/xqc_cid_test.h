@@ -100,5 +100,23 @@ void xqc_test_cid_retired_unacked_limit(void);
 /* the stateless reset token of a retired connection ID is ignored */
 void xqc_test_cid_retired_reset_token_ignored(void);
 
+/*
+ * with multipath, NEW_CONNECTION_ID and MP_NEW_CONNECTION_ID frames replace
+ * the handshake connection ID of path ID 0 at the limit alike
+ */
+void xqc_test_cid_mp_replace_handshake_cid_at_limit(void);
+
+/* the same when the server kept the client's first DCID as its own */
+void xqc_test_cid_mp_replace_kept_first_dcid_at_limit(void);
+
+/* rotation on path ID 0 with both frame types keeps the limit */
+void xqc_test_cid_mp_mixed_rotation_at_limit(void);
+
+/* an acknowledged retirement forgets the connection ID of its path ID */
+void xqc_test_cid_mp_retired_freed_by_path_id(void);
+
+/* the limit on unacknowledged retirements covers MP_RETIRE_CONNECTION_ID */
+void xqc_test_cid_mp_retired_unacked_limit(void);
+
 #endif
 

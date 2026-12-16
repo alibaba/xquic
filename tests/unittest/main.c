@@ -449,6 +449,18 @@ main(int argc, char *argv[])
                         xqc_test_cid_retired_unacked_limit)
         || !CU_add_test(pSuite, "xqc_test_cid_retired_reset_token_ignored",
                         xqc_test_cid_retired_reset_token_ignored)
+        || !CU_add_test(pSuite,
+                        "xqc_test_cid_mp_replace_handshake_cid_at_limit",
+                        xqc_test_cid_mp_replace_handshake_cid_at_limit)
+        || !CU_add_test(pSuite,
+                        "xqc_test_cid_mp_replace_kept_first_dcid_at_limit",
+                        xqc_test_cid_mp_replace_kept_first_dcid_at_limit)
+        || !CU_add_test(pSuite, "xqc_test_cid_mp_mixed_rotation_at_limit",
+                        xqc_test_cid_mp_mixed_rotation_at_limit)
+        || !CU_add_test(pSuite, "xqc_test_cid_mp_retired_freed_by_path_id",
+                        xqc_test_cid_mp_retired_freed_by_path_id)
+        || !CU_add_test(pSuite, "xqc_test_cid_mp_retired_unacked_limit",
+                        xqc_test_cid_mp_retired_unacked_limit)
         || !CU_add_test(pSuite, "xqc_test_get_random", xqc_test_get_random)
         || !CU_add_test(pSuite, "xqc_test_reset_packet_random_error",
                         xqc_test_reset_packet_random_error)

@@ -1129,8 +1129,8 @@ xqc_process_ping_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
  * Retire Prior To are retired "before adding the newly provided connection
  * ID to the set of active connection IDs". Marked retired, they no longer
  * count toward active_connection_id_limit, and no path switches to one of
- * them. Each is forgotten once the RETIRE_CONNECTION_ID frame retiring it is
- * acknowledged: see xqc_conn_on_retire_conn_id_acked().
+ * them. Each is forgotten once the (MP_)RETIRE_CONNECTION_ID frame retiring
+ * it is acknowledged: see xqc_conn_on_retire_conn_id_acked().
  *
  * The same section: "An endpoint SHOULD limit the number of connection IDs
  * it has retired locally for which RETIRE_CONNECTION_ID frames have not yet
@@ -1139,6 +1139,12 @@ xqc_process_ping_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
  * active_connection_id_limit transport parameter." Past that, it "MAY choose
  * to treat having connection IDs in need of retirement that exceed this limit
  * as a connection error of type CONNECTION_ID_LIMIT_ERROR".
+ *
+ * With multipath, draft-ietf-quic-multipath-10 applies
+ * active_connection_id_limit per path ID (Section 2), and the Retire Prior
+ * To of an MP_NEW_CONNECTION_ID frame to the connection IDs of its path ID
+ * (Section 7.5). NEW_CONNECTION_ID and MP_NEW_CONNECTION_ID frames both
+ * issue those of path ID 0 (Section 3.5) and share this accounting.
  */
 static xqc_int_t
 xqc_retire_dcids_prior_to(xqc_connection_t *conn, uint64_t path_id,
@@ -1184,6 +1190,55 @@ xqc_retire_dcids_prior_to(xqc_connection_t *conn, uint64_t path_id,
     return XQC_OK;
 }
 
+/*
+ * send the RETIRE_CONNECTION_ID frames or, with mp_frame, the
+ * MP_RETIRE_CONNECTION_ID frames of the connection IDs of path_id that
+ * xqc_retire_dcids_prior_to() retired
+ */
+static xqc_int_t
+xqc_send_retired_dcids(xqc_connection_t *conn, uint64_t path_id, uint64_t from,
+                       uint64_t retire_prior_to, xqc_bool_t mp_frame)
+{
+    xqc_int_t            ret;
+    uint64_t             seq_num;
+    xqc_cid_inner_t     *inner_cid;
+    xqc_list_head_t     *pos, *next;
+    xqc_cid_set_inner_t *inner_set;
+
+    inner_set = xqc_get_path_cid_set(&conn->dcid_set, path_id);
+    if (inner_set == NULL) {
+        return XQC_OK;
+    }
+
+    xqc_list_for_each_safe(pos, next, &inner_set->cid_list)
+    {
+        inner_cid = xqc_list_entry(pos, xqc_cid_inner_t, list);
+        seq_num = inner_cid->cid.cid_seq_num;
+        if (inner_cid->state != XQC_CID_RETIRED || seq_num < from
+            || seq_num >= retire_prior_to)
+        {
+            continue;
+        }
+
+        if (mp_frame) {
+            ret = xqc_write_mp_retire_conn_id_frame_to_packet(conn, seq_num,
+                                                              path_id);
+
+        } else {
+            ret = xqc_write_retire_conn_id_frame_to_packet(conn, seq_num);
+        }
+
+        if (ret != XQC_OK) {
+            xqc_log(conn->log, XQC_LOG_ERROR,
+                    "|retire connection id error|path:%ui|seq:%ui|ret:%d|",
+                    path_id, seq_num, ret);
+            return ret;
+        }
+    }
+
+    return XQC_OK;
+}
+
 xqc_int_t
 xqc_process_new_conn_id_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
 {
@@ -1192,9 +1247,6 @@ xqc_process_new_conn_id_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in
     uint64_t retire_prior_to, curr_rpi;
     int64_t largest_rpi;
 
-    xqc_cid_inner_t *inner_cid;
-    xqc_list_head_t *pos, *next;
-    xqc_cid_set_inner_t *inner_set;
     xqc_bool_t sr_token_inserted = XQC_FALSE;
 
     ret = xqc_parse_new_conn_id_frame(packet_in, &new_conn_cid, &retire_prior_to, conn);
@@ -1261,19 +1313,10 @@ xqc_process_new_conn_id_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in
             return ret;
         }
 
-        inner_set = xqc_get_path_cid_set(&conn->dcid_set, XQC_INITIAL_PATH_ID);
-        xqc_list_for_each_safe(pos, next, &inner_set->cid_list) {
-            inner_cid = xqc_list_entry(pos, xqc_cid_inner_t, list);
-            uint64_t seq_num = inner_cid->cid.cid_seq_num;
-            if (inner_cid->state == XQC_CID_RETIRED && seq_num >= curr_rpi
-                && seq_num < retire_prior_to)
-            {
-                ret = xqc_write_retire_conn_id_frame_to_packet(conn, seq_num);
-                if (ret != XQC_OK) {
-                    xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_write_retire_conn_id_frame_to_packet error|");
-                    return ret;
-                }
-            }
+        ret = xqc_send_retired_dcids(conn, XQC_INITIAL_PATH_ID, curr_rpi,
+                                     retire_prior_to, XQC_FALSE);
+        if (ret != XQC_OK) {
+            return ret;
         }
 
         xqc_log(conn->log, XQC_LOG_DEBUG, "|retire_prior_to|%ui|increase to|%ui|",
@@ -2497,9 +2540,6 @@ xqc_process_mp_new_conn_id_frame(xqc_connection_t *conn, xqc_packet_in_t *packet
     uint64_t retire_prior_to, curr_rpi;
     int64_t largest_rpi;
 
-    xqc_cid_inner_t *inner_cid;
-    xqc_list_head_t *pos, *next;
-    xqc_cid_set_inner_t *inner_set;
     xqc_bool_t sr_token_inserted = XQC_FALSE;
     uint64_t path_id;
 
@@ -2583,21 +2623,16 @@ xqc_process_mp_new_conn_id_frame(xqc_connection_t *conn, xqc_packet_in_t *packet
          * corresponding connection IDs and retire them with RETIRE_CONNECTION_ID frames before
          * adding the newly provided connection ID to the set of active connection IDs.
          */
-        inner_set = xqc_get_path_cid_set(&conn->dcid_set, path_id);
-        xqc_list_for_each_safe(pos, next, &inner_set->cid_list) {
-            inner_cid = xqc_list_entry(pos, xqc_cid_inner_t, list);
-            uint64_t seq_num = inner_cid->cid.cid_seq_num;
-            if ((inner_cid->state == XQC_CID_UNUSED || inner_cid->state == XQC_CID_USED)
-                 && (seq_num >= curr_rpi && seq_num < retire_prior_to))
-            {
-                ret = xqc_write_mp_retire_conn_id_frame_to_packet(conn, seq_num, path_id);
-                if (ret != XQC_OK) {
-                    xqc_log(conn->log, XQC_LOG_ERROR, 
-                            "|path_id:%ui|xqc_write_mp_retire_conn_id_frame_to_packet error|",
-                            path_id);
-                    return ret;
-                }
-            }
+        ret = xqc_retire_dcids_prior_to(conn, path_id, curr_rpi,
+                                        retire_prior_to);
+        if (ret != XQC_OK) {
+            return ret;
+        }
+
+        ret = xqc_send_retired_dcids(conn, path_id, curr_rpi, retire_prior_to,
+                                     XQC_TRUE);
+        if (ret != XQC_OK) {
+            return ret;
         }
 
         xqc_log(conn->log, XQC_LOG_DEBUG, "|path:%ui|retire_prior_to|%ui|increase to|%ui|",

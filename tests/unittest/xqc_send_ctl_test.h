@@ -88,6 +88,27 @@ void xqc_test_send_ctl_lost_interval_log(void);
 void xqc_test_send_ctl_pto_log(void);
 
 /*
+ * A copy queued for retransmission whose original was acknowledged since
+ * takes no congestion window from the data still to send, whether it is
+ * queued or scheduled on a path already.
+ */
+void xqc_test_send_ctl_obsolete_lost_copy_not_scheduled(void);
+void xqc_test_send_ctl_obsolete_scheduled_copy_dropped(void);
+
+/*
+ * The copies that freezing a path returns to the send queue, whose
+ * originals were acknowledged since, take no congestion window from the
+ * data still to send on the active path, which the round sends.
+ */
+void xqc_test_send_ctl_frozen_path_obsolete_copies_dropped(void);
+
+/*
+ * A transfer that loses its bursts and acknowledgments never ends up with
+ * data to send, nothing in flight and no timer armed.
+ */
+void xqc_test_send_ctl_lost_batches_no_stall(void);
+
+/*
  * RFC 9000 14.4: a lost PMTU probe is dropped without a congestion
  * reaction or a loss sample, while an ordinary lost packet still gets
  * both.
@@ -115,5 +136,15 @@ void xqc_test_pto_backoff_capped_after_30_ptos(void);
  */
 void xqc_test_send_ctl_small_clock_marks_at_loss_delay(void);
 void xqc_test_send_ctl_small_clock_defers_before_loss_delay(void);
+
+/*
+ * A clock that goes backwards (gettimeofday() stepped back) gives no RTT
+ * sample, no persistent congestion and an ACK Delay of 0.
+ */
+void xqc_test_send_ctl_rtt_sample(void);
+void xqc_test_send_ctl_rtt_clock_backwards(void);
+void xqc_test_send_ctl_persistent_congestion_clock_backwards(void);
+void xqc_test_ack_delay(void);
+void xqc_test_ack_delay_clock_backwards(void);
 
 #endif

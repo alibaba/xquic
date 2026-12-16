@@ -1597,6 +1597,9 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_multipath_ping_at_round_end_conn_closing",
                         xqc_test_multipath_ping_at_round_end_conn_closing)
+        || !CU_add_test(pSuite,
+                        "xqc_test_multipath_abandon_reason_past_buffered",
+                        xqc_test_multipath_abandon_reason_past_buffered)
         || !CU_add_test(pSuite, "xqc_test_send_ctl_update_rtt_ack_delay_cap",
                         xqc_test_send_ctl_update_rtt_ack_delay_cap)
         || !CU_add_test(pSuite,

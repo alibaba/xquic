@@ -5,16 +5,20 @@
 #include "xqc_multipath_test.h"
 #include <CUnit/CUnit.h>
 #include <string.h>
+#include "src/common/utils/vint/xqc_variable_len_int.h"
 #include "src/common/xqc_priority_q.h"
 #include "src/transport/xqc_cid.h"
 #include "src/transport/xqc_conn.h"
 #include "src/transport/xqc_engine.h"
 #include "src/transport/xqc_frame.h"
+#include "src/transport/xqc_frame_parser.h"
 #include "src/transport/xqc_multipath.h"
+#include "src/transport/xqc_packet_in.h"
 #include "src/transport/xqc_packet_out.h"
 #include "src/transport/xqc_send_queue.h"
 #include "xqc_common_test.h"
 #include "xqc_random_test.h"
+#include "xqc_test_clock.h"
 
 /* the highest path ID of the test connection */
 #define XQC_TEST_MP_MAX_PATH_ID 1
@@ -615,4 +619,126 @@ xqc_test_multipath_ping_at_round_end_conn_closing(void)
 
     xqc_test_mp_round_end_conn = NULL;
     xqc_test_pair_destroy(pair);
+}
+
+/*
+ * The client writes frames as they are in a 1-RTT packet of its own, an
+ * ack-eliciting one, which it sends at the next pass of its connection.
+ */
+static void
+xqc_test_multipath_client_frames(xqc_test_pair_t     *pair,
+                                 const unsigned char *frames, size_t len)
+{
+    xqc_connection_t *conn = pair->client.conn;
+    xqc_packet_out_t *packet_out;
+    size_t            sent = pair->client.out_cnt;
+
+    packet_out = xqc_write_new_packet(conn, XQC_PTYPE_SHORT_HEADER);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(packet_out);
+    CU_ASSERT_FATAL(packet_out->po_buf_size - packet_out->po_used_size >= len);
+    memcpy(packet_out->po_buf + packet_out->po_used_size, frames, len);
+    packet_out->po_used_size += len;
+    packet_out->po_frame_types |= XQC_FRAME_BIT_PING;
+
+    CU_ASSERT(
+        xqc_conn_continue_send(pair->client.engine, &conn->scid_set.user_scid)
+        == XQC_OK);
+    CU_ASSERT_FATAL(pair->client.out_cnt == sent + 1);
+}
+
+/*
+ * The server receives the datagrams that the client sent, at once or
+ * buffered as 1-RTT packets that arrive before the handshake completes,
+ * which one pass of the connection processes in order.
+ */
+static void
+xqc_test_multipath_server_receives(xqc_test_pair_t *pair, xqc_bool_t buffered)
+{
+    xqc_connection_t *conn = pair->server.conn;
+    xqc_packet_in_t   packet_in;
+    size_t            i;
+
+    if (!buffered) {
+        xqc_test_pair_deliver(&pair->client, &pair->server);
+        return;
+    }
+
+    for (i = 0; i < pair->client.out_cnt; i++) {
+        memset(&packet_in, 0, sizeof(packet_in));
+        xqc_packet_in_init(&packet_in, pair->client.out[i].buf,
+                           pair->client.out[i].len, NULL, 0,
+                           xqc_test_clock_now());
+        CU_ASSERT_FATAL(xqc_conn_buff_undecrypt_packet_in(&packet_in, conn,
+                                                          XQC_ENC_LEV_1RTT)
+                        == XQC_OK);
+    }
+    pair->client.out_cnt = 0;
+    CU_ASSERT(
+        xqc_conn_continue_send(pair->server.engine, &conn->scid_set.user_scid)
+        == XQC_OK);
+}
+
+/*
+ * A PATH_ABANDON whose Reason Phrase runs past the end of its packet,
+ * followed by a valid PING in another packet, closes the connection with
+ * FRAME_ENCODING_ERROR (RFC 9000 Section 12.4), and the path stays active:
+ * the CONNECTION_CLOSE carries the error to the client.
+ */
+static void
+xqc_test_multipath_abandon_reason_past(xqc_bool_t buffered)
+{
+    unsigned char     frame[32];
+    unsigned char    *p;
+    xqc_test_pair_t  *pair;
+    xqc_connection_t *server;
+    xqc_path_ctx_t   *path;
+    uint64_t          path_id;
+
+    xqc_test_clock_start();
+    pair = xqc_test_multipath_pair();
+    path_id = xqc_test_multipath_pair_add_path(pair);
+    server = pair->server.conn;
+
+    p = xqc_put_varint(frame, XQC_TRANS_FRAME_TYPE_MP_ABANDON);
+    p = xqc_put_varint(p, path_id); /* Path ID */
+    p = xqc_put_varint(p, 0);       /* Error Code */
+    p = xqc_put_varint(p, 64);      /* Reason Phrase Length */
+    memset(p, 'r', 2);              /* 2 bytes of Reason Phrase */
+    p += 2;
+
+    pair->client.out_cnt = 0;
+    xqc_test_multipath_client_frames(pair, frame, p - frame);
+    CU_ASSERT(xqc_conn_send_ping(pair->client.engine,
+                                 &pair->client.conn->scid_set.user_scid, NULL)
+              == XQC_OK);
+    CU_ASSERT_FATAL(pair->client.out_cnt == 2);
+    xqc_test_multipath_server_receives(pair, buffered);
+
+    CU_ASSERT_EQUAL(server->conn_err, TRA_FRAME_ENCODING_ERROR);
+    CU_ASSERT(server->conn_flag & XQC_CONN_FLAG_ERROR);
+    CU_ASSERT(server->conn_state == XQC_CONN_STATE_CLOSING);
+    path = xqc_conn_find_path_by_path_id(server, path_id);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(path);
+    CU_ASSERT(path->path_state == XQC_PATH_STATE_ACTIVE);
+
+    CU_ASSERT_FATAL(pair->server.out_cnt > 0);
+    xqc_test_pair_deliver(&pair->server, &pair->client);
+    CU_ASSERT_EQUAL(pair->client.conn->conn_err, TRA_FRAME_ENCODING_ERROR);
+
+    xqc_test_pair_destroy(pair);
+    xqc_test_clock_stop();
+}
+
+/*
+ * The connection error of a malformed PATH_ABANDON is the same in a packet
+ * processed when it arrives and in a buffered 1-RTT packet, whose errors
+ * the pass that processes it does not turn into one: the first pass closes
+ * the connection. Before, each pass stopped at the frame, kept it and the
+ * PING queued behind it, and left the connection open.
+ */
+void
+xqc_test_multipath_abandon_reason_past_buffered(void)
+{
+    xqc_test_multipath_abandon_reason_past(XQC_FALSE);
+    xqc_test_multipath_abandon_reason_past(XQC_TRUE);
 }

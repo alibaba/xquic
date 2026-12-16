@@ -2314,6 +2314,12 @@ xqc_process_path_abandon_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_i
     ret = xqc_parse_path_abandon_frame(packet_in, &path_id, &error_code);
     if (ret != XQC_OK) {
         xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_parse_path_abandon_frame error|");
+        /*
+         * A malformed frame is a FRAME_ENCODING_ERROR (RFC 9000 Section
+         * 12.4). It is set here: the processing of a buffered 1-RTT
+         * packet does not turn the error returned into a connection error.
+         */
+        XQC_CONN_ERR(conn, TRA_FRAME_ENCODING_ERROR);
         return ret;
     }
 

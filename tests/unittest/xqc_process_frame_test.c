@@ -1379,6 +1379,8 @@ xqc_test_path_abandon_reason_past_packet(void)
     xqc_test_frame_packet_in(&packet_in, frame, end);
 
     CU_ASSERT_EQUAL(xqc_process_frames(conn, &packet_in), -XQC_EILLEGAL_FRAME);
+    CU_ASSERT_EQUAL(conn->conn_err, TRA_FRAME_ENCODING_ERROR);
+    CU_ASSERT(conn->conn_flag & XQC_CONN_FLAG_ERROR);
     CU_ASSERT(packet_in.pos <= packet_in.last);
     CU_ASSERT_PTR_NULL(xqc_get_path_cid_set(&conn->scid_set, 1));
     CU_ASSERT_PTR_NULL(xqc_get_path_cid_set(&conn->dcid_set, 1));

@@ -18,11 +18,11 @@
 #define MAXLEN 64
 #endif
 
-size_t nondet_size_t(void);
+size_t        nondet_size_t(void);
 unsigned char nondet_uchar(void);
-uint64_t nondet_u64(void);
-uint32_t nondet_u32(void);
-int nondet_int(void);
+uint64_t      nondet_u64(void);
+uint32_t      nondet_u32(void);
+int           nondet_int(void);
 
 /* A buffer of a nondeterministic length in [minlen, MAXLEN]. */
 static inline unsigned char *

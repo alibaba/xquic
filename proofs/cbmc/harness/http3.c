@@ -33,8 +33,8 @@ h3_feed(xqc_h3_frame_pctx_t *pctx, const unsigned char *data, size_t len)
 {
     size_t processed = 0;
     while (processed < len) {
-        ssize_t read = xqc_h3_frm_parse(data + processed, len - processed, pctx,
-                                        NULL);
+        ssize_t read
+            = xqc_h3_frm_parse(data + processed, len - processed, pctx, NULL);
         if (read < 0) {
             return -1;
         }
@@ -54,9 +54,9 @@ h3_feed(xqc_h3_frame_pctx_t *pctx, const unsigned char *data, size_t len)
 void
 harness_h3_frm_parse(void)
 {
-    size_t len;
+    size_t         len;
     unsigned char *buf = cbmc_buf(0, &len);
-    size_t split = nondet_size_t();
+    size_t         split = nondet_size_t();
     __CPROVER_assume(split <= len);
 
     xqc_h3_frame_pctx_t pctx;
@@ -95,9 +95,9 @@ stub_extern_settings_notify(xqc_h3_conn_t *h3c, const xqc_h3_setting_t *entries,
 void
 harness_h3_frm_parse_setting(void)
 {
-    size_t len;
+    size_t         len;
     unsigned char *data = cbmc_buf(0, &len);
-    xqc_var_buf_t vb;
+    xqc_var_buf_t  vb;
     vb.data = data;
     vb.buf_len = len;
     vb.data_len = len;
@@ -128,16 +128,16 @@ harness_h3_frm_parse_setting(void)
 void
 harness_prefixed_int_read(void)
 {
-    size_t len;
+    size_t         len;
     unsigned char *buf = cbmc_buf(1, &len);
-    size_t split = nondet_size_t();
+    size_t         split = nondet_size_t();
     __CPROVER_assume(split >= 1 && split <= len);
     size_t prefix = nondet_size_t();
     __CPROVER_assume(prefix >= 1 && prefix <= 8);
 
     xqc_prefixed_int_t pint;
     xqc_prefixed_int_init(&pint, prefix);
-    int fin = 0;
+    int     fin = 0;
     ssize_t r = xqc_prefixed_int_read(&pint, buf, buf + split, &fin);
     __CPROVER_assert(r < 0 || (size_t)r <= split,
                      "prefixed int: read <= available");
@@ -158,9 +158,9 @@ harness_prefixed_int_read(void)
 void
 harness_prefixed_str(void)
 {
-    size_t len;
+    size_t         len;
     unsigned char *buf = cbmc_buf(1, &len);
-    size_t split = nondet_size_t();
+    size_t         split = nondet_size_t();
     __CPROVER_assume(split >= 1 && split <= len);
     uint8_t n = nondet_uchar();
     __CPROVER_assume(
@@ -172,7 +172,7 @@ harness_prefixed_str(void)
     __CPROVER_assume(ps != NULL);
     xqc_prefixed_str_init(ps, n);
 
-    int fin = 0;
+    int     fin = 0;
     ssize_t r = xqc_parse_prefixed_str(ps, buf, split, &fin);
     __CPROVER_assert(r < 0 || (size_t)r <= split,
                      "prefixed str: read <= available");
@@ -200,8 +200,8 @@ enc_feed(xqc_ins_enc_ctx_t *ctx, unsigned char *data, size_t len)
 {
     size_t processed = 0;
     while (processed < len) {
-        ssize_t read = xqc_ins_parse_encoder(data + processed, len - processed,
-                                             ctx);
+        ssize_t read
+            = xqc_ins_parse_encoder(data + processed, len - processed, ctx);
         if (read < 0) {
             return -1;
         }
@@ -218,9 +218,9 @@ enc_feed(xqc_ins_enc_ctx_t *ctx, unsigned char *data, size_t len)
 void
 harness_ins_parse_encoder(void)
 {
-    size_t len;
+    size_t         len;
     unsigned char *buf = cbmc_buf(0, &len);
-    size_t split = nondet_size_t();
+    size_t         split = nondet_size_t();
     __CPROVER_assume(split <= len);
 
     xqc_ins_enc_ctx_t *ctx = xqc_ins_encoder_ctx_create();
@@ -238,8 +238,8 @@ dec_feed(xqc_ins_dec_ctx_t *ctx, unsigned char *data, size_t len)
 {
     size_t processed = 0;
     while (processed < len) {
-        ssize_t read = xqc_ins_parse_decoder(data + processed, len - processed,
-                                             ctx);
+        ssize_t read
+            = xqc_ins_parse_decoder(data + processed, len - processed, ctx);
         if (read < 0) {
             return -1;
         }
@@ -256,9 +256,9 @@ dec_feed(xqc_ins_dec_ctx_t *ctx, unsigned char *data, size_t len)
 void
 harness_ins_parse_decoder(void)
 {
-    size_t len;
+    size_t         len;
     unsigned char *buf = cbmc_buf(0, &len);
-    size_t split = nondet_size_t();
+    size_t         split = nondet_size_t();
     __CPROVER_assume(split <= len);
 
     xqc_ins_dec_ctx_t *ctx = xqc_ins_decoder_ctx_create();
@@ -320,9 +320,9 @@ rep_feed(xqc_rep_ctx_t *ctx, size_t max_ents, uint64_t icnt,
 void
 harness_rep_decode(void)
 {
-    size_t len;
+    size_t         len;
     unsigned char *buf = cbmc_buf(0, &len);
-    size_t split = nondet_size_t();
+    size_t         split = nondet_size_t();
     __CPROVER_assume(split <= len);
     size_t max_ents = nondet_size_t();
     __CPROVER_assume(max_ents <= 4096 / 32);
@@ -348,9 +348,9 @@ harness_rep_decode(void)
 void
 harness_huffman_dec(void)
 {
-    size_t srclen;
+    size_t         srclen;
     unsigned char *src = cbmc_buf(0, &srclen);
-    size_t dstlen = nondet_size_t();
+    size_t         dstlen = nondet_size_t();
     __CPROVER_assume(dstlen >= 1 && dstlen <= 2 * MAXLEN);
     unsigned char *dst = malloc(dstlen);
     __CPROVER_assume(dst != NULL);
@@ -362,8 +362,8 @@ harness_huffman_dec(void)
     ctx.end = nondet_int() ? XQC_TRUE : XQC_FALSE;
     ctx.high_bits = nondet_int() ? XQC_TRUE : XQC_FALSE;
 
-    size_t write = 0;
-    int fin = nondet_int();
+    size_t  write = 0;
+    int     fin = nondet_int();
     ssize_t r = xqc_huffman_dec(&ctx, dst, dstlen, src, srclen, fin, &write);
     if (r >= 0) {
         __CPROVER_assert((size_t)r <= srclen, "huffman: read <= input length");
@@ -382,7 +382,7 @@ harness_huffman_dec(void)
 void
 harness_h3_frm_parse_once(void)
 {
-    size_t len;
+    size_t         len;
     unsigned char *buf = cbmc_buf(1, &len);
 
     xqc_h3_frame_pctx_t pctx;

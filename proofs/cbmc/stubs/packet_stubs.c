@@ -11,9 +11,9 @@
 #include "src/transport/xqc_cid.h"
 #include "src/tls/xqc_tls.h"
 
-xqc_int_t nondet_xqc_int(void);
-int nondet_int(void);
-size_t nondet_size_t(void);
+xqc_int_t     nondet_xqc_int(void);
+int           nondet_int(void);
+size_t        nondet_size_t(void);
 unsigned char nondet_uchar(void);
 
 static xqc_cid_inner_t g_inner;

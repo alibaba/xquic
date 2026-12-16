@@ -15,9 +15,10 @@
 #include "src/transport/xqc_cid.h"
 
 /* defined in xqc_packet_parser.c without a prototype in a header */
-xqc_packet_number_t xqc_packet_decode_packet_number(
-    xqc_packet_number_t largest_pn, xqc_packet_number_t truncated_pn,
-    unsigned pn_nbits);
+xqc_packet_number_t
+     xqc_packet_decode_packet_number(xqc_packet_number_t largest_pn,
+                                     xqc_packet_number_t truncated_pn,
+                                     unsigned            pn_nbits);
 void xqc_packet_parse_packet_number(uint8_t *pos, xqc_uint_t packet_number_len,
                                     uint64_t *packet_num);
 
@@ -27,7 +28,7 @@ harness_parse_cid(void)
     size_t len = nondet_size_t();
     __CPROVER_assume(len <= MAXLEN);
     unsigned char *buf = malloc(len);
-    __CPROVER_assume(buf != NULL);      /* the engine's receive buffer */
+    __CPROVER_assume(buf != NULL); /* the engine's receive buffer */
     uint8_t cid_len = nondet_uchar();
     __CPROVER_assume(cid_len <= XQC_MAX_CID_LEN); /* engine configuration */
     xqc_cid_t dcid, scid;
@@ -80,10 +81,10 @@ free_conn(xqc_connection_t *c)
 void
 harness_parse_long_header(void)
 {
-    size_t len;
-    unsigned char *buf = cbmc_buf(1, &len);
+    size_t            len;
+    unsigned char    *buf = cbmc_buf(1, &len);
     xqc_connection_t *c = mk_conn();
-    xqc_packet_in_t pi;
+    xqc_packet_in_t   pi;
     memset(&pi, 0, sizeof(pi));
     pi.buf = buf;
     pi.buf_size = len;
@@ -124,10 +125,10 @@ harness_parse_long_header(void)
 void
 harness_parse_short_header(void)
 {
-    size_t len;
-    unsigned char *buf = cbmc_buf(1, &len);
+    size_t            len;
+    unsigned char    *buf = cbmc_buf(1, &len);
     xqc_connection_t *c = mk_conn();
-    xqc_packet_in_t pi;
+    xqc_packet_in_t   pi;
     memset(&pi, 0, sizeof(pi));
     pi.buf = buf;
     pi.buf_size = len;
@@ -155,8 +156,8 @@ harness_decode_packet_number(void)
     uint64_t truncated = nondet_u64();
     __CPROVER_assume(truncated < ((uint64_t)1 << nbits));
 
-    xqc_packet_number_t pn = xqc_packet_decode_packet_number(largest, truncated,
-                                                             nbits);
+    xqc_packet_number_t pn
+        = xqc_packet_decode_packet_number(largest, truncated, nbits);
     __CPROVER_assert((pn & (((uint64_t)1 << nbits) - 1)) == truncated,
                      "packet number: low bits are the truncated packet number");
     __CPROVER_assert(pn < ((uint64_t)1 << 62), "packet number: below 2^62");
@@ -166,7 +167,7 @@ void
 harness_parse_packet_number(void)
 {
     unsigned char b[4];
-    unsigned len = nondet_u32();
+    unsigned      len = nondet_u32();
     __CPROVER_assume(len >= 1 && len <= 4);
     uint64_t pn;
     xqc_packet_parse_packet_number(b, len, &pn);
@@ -182,12 +183,11 @@ harness_parse_stateless_reset(void)
     unsigned char *buf = malloc(len);
     __CPROVER_assume(buf != NULL); /* the engine's receive buffer */
     const uint8_t *token = NULL;
-    xqc_int_t ret = xqc_packet_parse_stateless_reset(buf, len, &token);
+    xqc_int_t      ret = xqc_packet_parse_stateless_reset(buf, len, &token);
     if (ret == XQC_OK) {
-        __CPROVER_assert(token >= buf
-                             && token + XQC_STATELESS_RESET_TOKENLEN
-                                    <= buf + len,
-                         "stateless reset: token within the datagram");
+        __CPROVER_assert(
+            token >= buf && token + XQC_STATELESS_RESET_TOKENLEN <= buf + len,
+            "stateless reset: token within the datagram");
     }
     free(buf);
 }
@@ -203,9 +203,9 @@ harness_parse_stateless_reset(void)
 static void
 mk_long_packet(xqc_packet_in_t *pi, unsigned char **bufp, size_t *lenp)
 {
-    size_t len;
+    size_t         len;
     unsigned char *buf = cbmc_buf(1, &len);
-    size_t prefix = nondet_size_t();
+    size_t         prefix = nondet_size_t();
     __CPROVER_assume(prefix >= 7 && prefix <= len
                      && prefix <= 7 + 2 * XQC_MAX_CID_LEN);
     memset(pi, 0, sizeof(*pi));
@@ -236,11 +236,11 @@ void
 harness_parse_initial(void)
 {
     xqc_packet_in_t pi;
-    unsigned char *buf;
-    size_t len;
+    unsigned char  *buf;
+    size_t          len;
     mk_long_packet(&pi, &buf, &len);
     xqc_connection_t *c = mk_conn();
-    xqc_int_t ret = xqc_packet_parse_initial(c, &pi);
+    xqc_int_t         ret = xqc_packet_parse_initial(c, &pi);
     if (ret == XQC_OK) {
         check_long_ok(&pi, buf, len);
         if (c->conn_type == XQC_CONN_TYPE_SERVER) {
@@ -256,11 +256,11 @@ void
 harness_parse_zero_rtt(void)
 {
     xqc_packet_in_t pi;
-    unsigned char *buf;
-    size_t len;
+    unsigned char  *buf;
+    size_t          len;
     mk_long_packet(&pi, &buf, &len);
     xqc_connection_t *c = mk_conn();
-    xqc_int_t ret = xqc_packet_parse_zero_rtt(c, &pi);
+    xqc_int_t         ret = xqc_packet_parse_zero_rtt(c, &pi);
     if (ret == XQC_OK) {
         check_long_ok(&pi, buf, len);
     }
@@ -272,11 +272,11 @@ void
 harness_parse_handshake(void)
 {
     xqc_packet_in_t pi;
-    unsigned char *buf;
-    size_t len;
+    unsigned char  *buf;
+    size_t          len;
     mk_long_packet(&pi, &buf, &len);
     xqc_connection_t *c = mk_conn();
-    xqc_int_t ret = xqc_packet_parse_handshake(c, &pi);
+    xqc_int_t         ret = xqc_packet_parse_handshake(c, &pi);
     if (ret == XQC_OK) {
         check_long_ok(&pi, buf, len);
     }
@@ -288,11 +288,11 @@ void
 harness_parse_retry(void)
 {
     xqc_packet_in_t pi;
-    unsigned char *buf;
-    size_t len;
+    unsigned char  *buf;
+    size_t          len;
     mk_long_packet(&pi, &buf, &len);
     xqc_connection_t *c = mk_conn();
-    xqc_int_t ret = xqc_packet_parse_retry(c, &pi);
+    xqc_int_t         ret = xqc_packet_parse_retry(c, &pi);
     if (ret == XQC_OK) {
         __CPROVER_assert(pi.pos <= pi.last && pi.last <= buf + len,
                          "Retry: pos <= last <= end of datagram");
@@ -307,8 +307,8 @@ void
 harness_parse_version_negotiation(void)
 {
     xqc_packet_in_t pi;
-    unsigned char *buf;
-    size_t len;
+    unsigned char  *buf;
+    size_t          len;
     mk_long_packet(&pi, &buf, &len);
     xqc_connection_t *c = mk_conn();
     /* an xqc_proto_version_t value of the connection */

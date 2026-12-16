@@ -29,10 +29,10 @@ xqc_transport_params_type_t nondet_exttype(void);
 /* ---- the parameter loop -------------------------------------------------- */
 
 static const uint8_t *g_ext;
-static size_t g_ext_len;
+static size_t         g_ext_len;
 
 static xqc_int_t
-stub_decoder(xqc_transport_params_t *params,
+stub_decoder(xqc_transport_params_t     *params,
              xqc_transport_params_type_t exttype, const uint8_t *p,
              const uint8_t *end, uint64_t param_type, uint64_t param_len)
 {
@@ -55,7 +55,7 @@ stub_decoder(xqc_transport_params_t *params,
 void
 harness_tp_loop(void)
 {
-    size_t len;
+    size_t   len;
     uint8_t *in = cbmc_buf(0, &len);
     g_ext = in;
     g_ext_len = len;
@@ -81,7 +81,7 @@ harness_tp_loop(void)
 void
 harness_tp_decoders(void)
 {
-    size_t len;
+    size_t   len;
     uint8_t *val = cbmc_buf(0, &len);
 
     xqc_transport_params_t *params = malloc(sizeof(*params));
@@ -137,11 +137,10 @@ harness_tp_decoders(void)
                              "TP: preferred_address CID length in 1..20");
         }
 #ifdef XQC_ENABLE_FEC
-        __CPROVER_assert(params->fec_encoder_schemes_num
-                                 <= XQC_FEC_MAX_SCHEME_NUM
-                             && params->fec_decoder_schemes_num
-                                    <= XQC_FEC_MAX_SCHEME_NUM,
-                         "TP: FEC scheme counts <= XQC_FEC_MAX_SCHEME_NUM");
+        __CPROVER_assert(
+            params->fec_encoder_schemes_num <= XQC_FEC_MAX_SCHEME_NUM
+                && params->fec_decoder_schemes_num <= XQC_FEC_MAX_SCHEME_NUM,
+            "TP: FEC scheme counts <= XQC_FEC_MAX_SCHEME_NUM");
 #endif
     }
     free(params);
@@ -153,8 +152,8 @@ harness_tp_decoders(void)
 void
 harness_tp_fec_schemes(void)
 {
-    size_t len;
-    uint8_t *val = cbmc_buf(0, &len);
+    size_t                  len;
+    uint8_t                *val = cbmc_buf(0, &len);
     xqc_transport_params_t *params = malloc(sizeof(*params));
     __CPROVER_assume(params != NULL);
     params->fec_encoder_schemes_num = 0;
@@ -171,11 +170,10 @@ harness_tp_fec_schemes(void)
             XQC_TRANSPORT_PARAM_FEC_DECODER_SCHEMES, len);
     }
     if (ret == XQC_OK) {
-        __CPROVER_assert(params->fec_encoder_schemes_num
-                                 <= XQC_FEC_MAX_SCHEME_NUM
-                             && params->fec_decoder_schemes_num
-                                    <= XQC_FEC_MAX_SCHEME_NUM,
-                         "TP: FEC scheme counts <= XQC_FEC_MAX_SCHEME_NUM");
+        __CPROVER_assert(
+            params->fec_encoder_schemes_num <= XQC_FEC_MAX_SCHEME_NUM
+                && params->fec_decoder_schemes_num <= XQC_FEC_MAX_SCHEME_NUM,
+            "TP: FEC scheme counts <= XQC_FEC_MAX_SCHEME_NUM");
     }
     free(params);
     free(val);

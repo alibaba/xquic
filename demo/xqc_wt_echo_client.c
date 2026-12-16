@@ -442,16 +442,25 @@ xqc_wt_echo_client_init(xqc_engine_t *engine, size_t payload_len,
 
 xqc_int_t
 xqc_wt_echo_client_open(xqc_h3_conn_t *h3_conn,
-    const char *authority, const char *path, const char *origin)
+    const char *authority, const char *path, const char *origin,
+    const char *const *keys, const char *const *values, size_t header_count)
 {
     int err;
 
-    xqc_demo_wt_client.session = xqc_wt_client_open_session(
+    xqc_demo_wt_client.session = xqc_wt_client_open_session_with_headers(
         h3_conn,
-        authority, path, origin, &err);
+        authority, path, origin, NULL, 0, &err);
     if (!xqc_demo_wt_client.session) {
         xqc_demo_wt_client_fail("session open", err);
         return err;
+    }
+    for (size_t i = 0; i < header_count; i++) {
+        err = xqc_wt_connect_headers_add(xqc_demo_wt_client.session,
+                                        keys[i], values[i]);
+        if (err != XQC_OK) {
+            xqc_demo_wt_client_fail("invalid WebTransport header", err);
+            return err;
+        }
     }
     xqc_demo_wt_client.schedule_send(xqc_demo_wt_client.user_data);
     return XQC_OK;

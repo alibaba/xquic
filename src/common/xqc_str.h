@@ -7,6 +7,8 @@
 
 #include <string.h>
 #include <stdint.h>
+#include <ctype.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <time.h>
 #include <stddef.h>
@@ -50,6 +52,41 @@ unsigned char *xqc_hex_dump(unsigned char *dst, const unsigned char *src, size_t
 unsigned char *xqc_vsprintf(unsigned char *buf, unsigned char *last, const char *fmt, va_list args);
 unsigned char *xqc_sprintf_num(unsigned char *buf, unsigned char *last,
     uint64_t ui64, unsigned char zero, uintptr_t hexadecimal, uintptr_t width);
+
+static inline xqc_bool_t
+xqc_has_prefix(const uint8_t *p, const uint8_t *e, const char *prefix)
+{
+    size_t len = strlen(prefix);
+
+    return (size_t)(e - p) >= len && memcmp(p, prefix, len) == 0;
+}
+
+/* what strtoul(p, NULL, XQC_DECIMAL) returns for the bytes before e */
+static inline unsigned long
+xqc_strntoul(const uint8_t *p, const uint8_t *e)
+{
+    unsigned long val = 0, digit;
+    xqc_bool_t    negative = XQC_FALSE;
+
+    while (p < e && isspace(*p)) {
+        p++;
+    }
+
+    if (p < e && (*p == '+' || *p == '-')) {
+        negative = *p == '-';
+        p++;
+    }
+
+    for (; p < e && isdigit(*p); p++) {
+        digit = *p - '0';
+        if (val > (ULONG_MAX - digit) / XQC_DECIMAL) {
+            return ULONG_MAX;
+        }
+        val = val * XQC_DECIMAL + digit;
+    }
+
+    return negative ? -val : val;
+}
 
 static inline int
 xqc_memcpy_with_cap(void *dst, size_t cap, const void *src, size_t n)

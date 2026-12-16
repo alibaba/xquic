@@ -7,9 +7,9 @@
 #include "src/common/utils/huffman/xqc_huffman.h"
 #include "src/common/utils/huffman/xqc_huffman_code.h"
 #include "src/common/utils/var_buf/xqc_var_buf.h"
+#include "tests/unittest/xqc_test_prng.h"
 #include <inttypes.h>
 #include <stdlib.h>
-#include <time.h>
 
 static uint8_t *
 old_xqc_huffman_encode_sym(uint8_t *dest, size_t *prembits, const xqc_huffman_enc_code_t *sym)
@@ -184,14 +184,14 @@ xqc_test_huffman_basic()
     xqc_huffman_dec_ctx ctx = {0};
     ssize_t nwrite = 0, processed, consumed;
 
-    srandom(time(NULL));
+    xqc_test_prng_t prng = {1};
 
     /* loop for 10000 times */
     for (i = 0; i < 10000; ++i) {
         /* generate random buffer with random length */
-        len = (random() & 255) + 1;
+        len = (xqc_test_prng_next(&prng) & 255) + 1;
         for (j = 0; j < len; ++j) {
-            raw[j] = (uint8_t)round(((double)random() / RAND_MAX * 255));
+            raw[j] = (uint8_t)xqc_test_prng_next(&prng);
         }
         end = xqc_huffman_enc(ebuf, raw, len);
 
@@ -229,14 +229,14 @@ xqc_test_huffman_len()
     xqc_huffman_dec_ctx ctx = {0}, old_ctx = {0};
     ssize_t nwrite = 0, processed, consumed, old_processed, old_consumed;
 
-    srandom(time(NULL));
+    xqc_test_prng_t prng = {1};
 
     /* loop for 10000 times */
     for (i = 0; i < 1000; ++i) {
         /* generate random buffer with random length */
         len = i + 1;
         for (j = 0; j < len; ++j) {
-            raw[j] = (uint8_t)round(((double)random() / RAND_MAX * 255));
+            raw[j] = (uint8_t)xqc_test_prng_next(&prng);
         }
         end = xqc_huffman_enc(ebuf, raw, len);
         old_end = old_xqc_http3_qpack_huffman_encode(old_ebuf, raw, len);

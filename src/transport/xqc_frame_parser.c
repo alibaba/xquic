@@ -20,65 +20,81 @@ static size_t xqc_write_packet_receive_timestamps_into_buf(xqc_connection_t *con
     xqc_recv_timestamps_info_t *recv_timestamps, uint64_t po_largest_ack);
 
 /*
- * RFC 9000 Section 19.3.1 subtracts the First ACK Range, each Gap and each
- * ACK Range Length from packet numbers: types of their own keep them from
- * being passed for each other or for a packet number.
+ * RFC 9000 Section 19.3: the ACK Delay field is multiplied by 2 to the power
+ * of ack_delay_exponent. A 62-bit field shifted by up to 20 bits can exceed
+ * 64 bits; saturate rather than keep the low 64 bits, so that the delay
+ * stays at least as large as the peer reported and max_ack_delay limits it.
  */
-typedef struct xqc_ack_range_len_s {
-    uint64_t value; /* First ACK Range, ACK Range Length */
-} xqc_ack_range_len_t;
-
-typedef struct xqc_ack_gap_s {
-    uint64_t                value;
-} xqc_ack_gap_t;
+static xqc_usec_t
+xqc_decode_ack_delay(uint64_t ack_delay, uint64_t ack_delay_exponent)
+{
+    if (ack_delay > (XQC_MAX_UINT64_VALUE >> ack_delay_exponent)) {
+        return XQC_MAX_UINT64_VALUE;
+    }
+    return ack_delay << ack_delay_exponent;
+}
 
 /*
- * draft-smith-quic-receive-ts-01 Section 5: the Extended Ack Features of
- * an ACK_EXTENDED frame, the bit set of the optional fields after it.
+ * The ACK frame types followed by ECN Counts: ACK_ECN (RFC 9000 Section
+ * 19.3.2), ACK_MP with ECN (draft-ietf-quic-multipath-10 Section 7.1), and
+ * the ACK and PATH_ACK frames with timestamps and ECN
+ * (draft-ietf-quic-receive-ts-04 Section 4).
  */
-typedef struct xqc_ack_ext_features_s {
-    uint64_t                bits;
-} xqc_ack_ext_features_t;
+static xqc_bool_t
+xqc_ack_frame_has_ecn_counts(uint64_t frame_type)
+{
+    return frame_type == XQC_FRAME_TYPE_ACK_ECN
+           || frame_type == XQC_TRANS_FRAME_TYPE_MP_ACK1
+           || frame_type == XQC_TRANS_FRAME_TYPE_ACK_TS_ECN
+           || frame_type == XQC_TRANS_FRAME_TYPE_PATH_ACK_TS_ECN;
+}
 
-/*
- * RFC 9000 Section 19.3: the ACK frame fields between the Type and the
- * ACK Ranges.  ACK_MP puts a Path Identifier before them.
- */
-typedef struct xqc_ack_frame_head_s {
-    xqc_packet_number_t largest_acked;
-    uint64_t            ack_delay; /* before scaling */
-    uint64_t            ack_range_count;
-    xqc_ack_range_len_t first_ack_range;
-} xqc_ack_frame_head_t;
+/* RFC 9000 Section 19.3.2: ECT(0) Count, ECT(1) Count, ECN-CE Count */
+static xqc_bool_t
+xqc_parse_ecn_counts(unsigned char **pos, const unsigned char *end,
+                     xqc_ecn_counts_t *ecn)
+{
+    uint64_t      *fields[] = {&ecn->ect0, &ecn->ect1, &ecn->ce};
+    unsigned char *p = *pos;
+    int            vlen;
 
-/*
- * xqc_parse_ack_frame_inner() is copied into each caller, where it is
- * specialized; compilers that would keep a single copy are told so.
- */
-#if defined(__GNUC__)
-#define xqc_ack_parser_inline inline __attribute__((always_inline))
-#else
-#define xqc_ack_parser_inline inline
-#endif
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+        vlen = xqc_vint_read(p, end, fields[i]);
+        if (vlen < 0) {
+            return XQC_FALSE;
+        }
+        p += vlen;
+    }
 
-static xqc_bool_t xqc_parse_vint(const unsigned char **pos,
-                                 const unsigned char *end, uint64_t *value);
-static xqc_bool_t xqc_ack_frame_has_ecn_counts(uint64_t frame_type);
-static xqc_bool_t xqc_parse_ack_frame_head(const unsigned char **pos,
-                                           const unsigned char  *end,
-                                           xqc_ack_frame_head_t *head);
-static xqc_bool_t xqc_parse_ecn_counts(const unsigned char **pos,
-                                       const unsigned char  *end,
-                                       xqc_ecn_counts_t     *ecn);
-static xqc_bool_t xqc_ack_range_smallest(xqc_packet_number_t  largest,
-                                         xqc_ack_range_len_t  ack_range,
-                                         xqc_packet_number_t *smallest);
-static xqc_bool_t xqc_ack_range_largest(xqc_packet_number_t  previous_smallest,
-                                        xqc_ack_gap_t        gap,
-                                        xqc_packet_number_t *largest);
-static xqc_ack_parser_inline xqc_int_t xqc_parse_ack_frame_inner(
-    xqc_packet_in_t *packet_in, xqc_connection_t *conn, uint64_t *path_id,
-    xqc_ack_ext_features_t *features, xqc_ack_info_t *ack_info);
+    *pos = p;
+    return XQC_TRUE;
+}
+
+/* write the ECN Counts of RFC 9000 Section 19.3.2; NULL if they do not fit */
+static unsigned char *
+xqc_write_ecn_counts(unsigned char *p, const unsigned char *end,
+                     const xqc_ecn_counts_t *ecn)
+{
+    const uint64_t counts[] = {ecn->ect0, ecn->ect1, ecn->ce};
+
+    for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); i++) {
+        unsigned bits = xqc_vint_get_2bit(counts[i]);
+        if ((size_t)(end - p) < xqc_vint_len(bits)) {
+            return NULL;
+        }
+        xqc_vint_write(p, counts[i], bits, xqc_vint_len(bits));
+        p += xqc_vint_len(bits);
+    }
+
+    return p;
+}
+
+/* the counts of a packet number space that received an ECT or CE mark */
+static const xqc_ecn_counts_t *
+xqc_ack_ecn_counts(const xqc_ecn_counts_t *ecn)
+{
+    return ecn != NULL && (ecn->ect0 || ecn->ect1 || ecn->ce) ? ecn : NULL;
+}
 
 /**
  * generate datagram frame
@@ -1197,7 +1213,8 @@ xqc_gen_ack_frame(xqc_connection_t *conn, xqc_packet_out_t *packet_out,
         return -XQC_ENULLPTR;
     }
 
-    ack_delay = (now - largest_pkt_recv_time);
+    /* 0 if the clock went back since the packet was received */
+    ack_delay = now > largest_pkt_recv_time ? now - largest_pkt_recv_time : 0;
     largest_recv = first_range->pktno_range.high;
     first_ack_range = largest_recv - first_range->pktno_range.low;
     prev_low = first_range->pktno_range.low;
@@ -1225,15 +1242,10 @@ xqc_gen_ack_frame(xqc_connection_t *conn, xqc_packet_out_t *packet_out,
      * RFC 9000 Section 13.4.1: once a packet of the space came with an ECT
      * or CE codepoint, report the counts, in ACK frames of type 0x03.
      */
-    if (ecn != NULL && (ecn->ect0 || ecn->ect1 || ecn->ce)) {
-        *dst_buf++ = 0x03;
-
-    } else if (conn->conn_settings.simulate_ecn) {
-        ecn = NULL;
-        *dst_buf++ = 0x03;
-
+    ecn = xqc_ack_ecn_counts(ecn);
+    if (ecn != NULL || conn->conn_settings.simulate_ecn) {
+        *dst_buf++ = XQC_FRAME_TYPE_ACK_ECN;
     } else {
-        ecn = NULL;
         *dst_buf++ = 0x02;
     }
 
@@ -1296,234 +1308,289 @@ xqc_gen_ack_frame(xqc_connection_t *conn, xqc_packet_out_t *packet_out,
     xqc_vint_write(p_range_count, range_count, 0, 1);
 
     if (ecn != NULL) {
-        const uint64_t counts[] = {ecn->ect0, ecn->ect1, ecn->ce};
-        for (int i = 0; i < 3; i++) {
-            unsigned bits = xqc_vint_get_2bit(counts[i]);
-            if (dst_buf + xqc_vint_len(bits) > end) {
-                return -XQC_ENOBUF;
-            }
-            xqc_vint_write(dst_buf, counts[i], bits, xqc_vint_len(bits));
-            dst_buf += xqc_vint_len(bits);
+        dst_buf = xqc_write_ecn_counts(dst_buf, end, ecn);
+        if (dst_buf == NULL) {
+            return -XQC_ENOBUF;
         }
 
     } else if (conn->conn_settings.simulate_ecn) {
         /* append dummy ECN counts for ACK_ECN simulation */
-        if (dst_buf + 3 > end) {
+        if ((size_t)(end - dst_buf) < XQC_SIMULATED_ECN_COUNTS_LEN) {
             return -XQC_ENOBUF;
         }
-        *dst_buf++ = 0x00;  /* ECT(0) Count = 0 */
-        *dst_buf++ = 0x00;  /* ECT(1) Count = 0 */
-        *dst_buf++ = 0x00;  /* ECN-CE Count = 0 */
+        xqc_memzero(dst_buf, XQC_SIMULATED_ECN_COUNTS_LEN);
+        dst_buf += XQC_SIMULATED_ECN_COUNTS_LEN;
     }
 
     packet_out->po_frame_types |= XQC_FRAME_BIT_ACK;
     return dst_buf - begin;
 }
 
-/**
- * parse ack frame to ack_info
+/*
+ * Section 4.1 permits previously acknowledged packets too. We retain no
+ * ACK history here, so omit samples evicted from the current range list.
  */
-xqc_int_t
-xqc_parse_ack_frame(xqc_packet_in_t *packet_in, xqc_connection_t *conn, xqc_ack_info_t *ack_info)
-{
-    return xqc_parse_ack_frame_inner(packet_in, conn, NULL, NULL, ack_info);
-}
-
-/* read the varint at *pos and step over it; false if it is cut short */
 static xqc_bool_t
-xqc_parse_vint(const unsigned char **pos, const unsigned char *end,
-               uint64_t *value)
+xqc_ack_covers_timestamp(xqc_recv_record_t *record, xqc_packet_number_t pn)
 {
-    int vlen;
-
-    vlen = xqc_vint_read(*pos, end, value);
-    if (vlen < 0) {
-        return XQC_FALSE;
+    xqc_list_head_t *pos;
+    xqc_list_for_each(pos, &record->list_head)
+    {
+        xqc_pktno_range_node_t *node
+            = xqc_list_entry(pos, xqc_pktno_range_node_t, list);
+        if (pn >= node->pktno_range.low) {
+            return pn <= node->pktno_range.high;
+        }
     }
-
-    *pos += vlen;
-    return XQC_TRUE;
+    return XQC_FALSE;
 }
 
 /*
- * The ACK frame types followed by ECN Counts: ACK_ECN (RFC 9000 Section
- * 19.3.2) and ACK_MP with ECN (draft-ietf-quic-multipath-10 Section 7.1).
+ * draft-ietf-quic-receive-ts-04, Sections 4.1 and 6.1. Quantize relative
+ * times before subtraction so truncation errors do not accumulate. Range
+ * starts refer to Largest Acknowledged, even across reordered packets.
  */
-static xqc_bool_t
-xqc_ack_frame_has_ecn_counts(uint64_t frame_type)
+static size_t
+xqc_write_ack_timestamps(unsigned char *p, const unsigned char *end,
+                         xqc_connection_t           *conn,
+                         xqc_recv_timestamps_info_t *info,
+                         xqc_packet_number_t largest, xqc_recv_record_t *record)
 {
-    return frame_type == XQC_FRAME_TYPE_ACK_ECN
-           || frame_type == XQC_TRANS_FRAME_TYPE_MP_ACK1;
-}
+    unsigned char *ranges = p++;
+    unsigned char *additional = NULL;
+    uint64_t       exponent = conn->conn_settings.receive_timestamps_exponent;
+    uint64_t       limit = conn->conn_settings.max_receive_timestamps_per_ack;
+    uint64_t       previous = XQC_VINT_MAX, previous_pn = 0;
+    uint32_t       count = 0;
 
-static xqc_bool_t
-xqc_parse_ack_frame_head(const unsigned char **pos, const unsigned char *end,
-                         xqc_ack_frame_head_t *head)
-{
-    return xqc_parse_vint(pos, end, &head->largest_acked)
-           && xqc_parse_vint(pos, end, &head->ack_delay)
-           && xqc_parse_vint(pos, end, &head->ack_range_count)
-           && xqc_parse_vint(pos, end, &head->first_ack_range.value);
-}
+    *ranges = 0;
+    for (uint32_t i = info->cur_len; i && count < limit; --i) {
+        xqc_packet_number_t pn;
+        xqc_usec_t          time;
+        xqc_recv_timestamps_info_fetch(info, i - 1, &pn, &time);
 
-static xqc_bool_t
-xqc_parse_ecn_counts(const unsigned char **pos, const unsigned char *end,
-                     xqc_ecn_counts_t *ecn)
-{
-    return xqc_parse_vint(pos, end, &ecn->ect0)
-           && xqc_parse_vint(pos, end, &ecn->ect1)
-           && xqc_parse_vint(pos, end, &ecn->ce);
-}
-
-/*
- * RFC 9000 Section 19.3.1: smallest = largest - ack_range; false if it
- * would be negative.
- */
-static xqc_bool_t
-xqc_ack_range_smallest(xqc_packet_number_t  largest,
-                       xqc_ack_range_len_t  ack_range,
-                       xqc_packet_number_t *smallest)
-{
-    if (ack_range.value > largest) {
-        return XQC_FALSE;
-    }
-
-    *smallest = largest - ack_range.value;
-    return XQC_TRUE;
-}
-
-/*
- * RFC 9000 Section 19.3.1: largest = previous_smallest - gap - 2; false
- * if it would be negative.
- */
-static xqc_bool_t
-xqc_ack_range_largest(xqc_packet_number_t previous_smallest, xqc_ack_gap_t gap,
-                      xqc_packet_number_t *largest)
-{
-    if (previous_smallest < 2 || gap.value > previous_smallest - 2) {
-        return XQC_FALSE;
-    }
-
-    *largest = previous_smallest - gap.value - 2;
-    return XQC_TRUE;
-}
-
-/*
- * Parse an ACK frame (RFC 9000 Section 19.3) into ack_info or, given
- * path_id, an ACK_MP frame, which draft-ietf-quic-multipath-10 Section
- * 7.1 defines as the ACK frame with a Path Identifier after the Type, or,
- * given features, the ACK part of an ACK_EXTENDED frame, which
- * draft-smith-quic-receive-ts-01 Section 5 defines as the ACK frame
- * followed by Extended Ack Features and the fields they announce: the ECN
- * Counts (bit 0), then the Receive Timestamps (bit 1) left to the caller.
- * A negative packet number is a FRAME_ENCODING_ERROR (RFC 9000 Section
- * 19.3.1), also in the ranges read past the XQC_MAX_ACK_RANGE_CNT kept.
- * Inline: each caller gets a copy specialized for path_id and features.
- */
-static xqc_ack_parser_inline xqc_int_t
-xqc_parse_ack_frame_inner(xqc_packet_in_t *packet_in, xqc_connection_t *conn,
-                          uint64_t *path_id, xqc_ack_ext_features_t *features,
-                          xqc_ack_info_t *ack_info)
-{
-    const unsigned char *p = packet_in->pos;
-    const unsigned char *end = packet_in->last;
-    xqc_ack_frame_head_t head;
-    xqc_packet_number_t  high, low;
-    xqc_ack_gap_t        gap;
-    xqc_ack_range_len_t  length;
-    uint64_t             frame_type, left;
-    unsigned             n_ranges;
-    xqc_bool_t           has_ecn;
-
-    if (!xqc_parse_vint(&p, end, &frame_type)) {
-        return -XQC_EVINTREAD;
-    }
-
-    if (path_id != NULL) {
-        if (!xqc_parse_vint(&p, end, path_id)) {
-            return -XQC_EVINTREAD;
+        if (time <= conn->conn_create_time
+            || !xqc_ack_covers_timestamp(record, pn))
+        {
+            continue;
         }
 
-        ack_info->path_id = *path_id;
+        uint64_t relative = time - conn->conn_create_time;
+        uint64_t ticks = relative >> exponent;
+        if (!ticks || relative > XQC_VINT_MAX || ticks > previous) {
+            continue;
+        }
 
-    } else {
-        /*
-         * mpquic draft-04: If the multipath extension has been successfully
-         * negotiated, ACK frames in 1-RTT packets acknowledge packets sent
-         * with the Connection ID having sequence number 0.
-         */
-        ack_info->path_id = 0;
+        uint64_t   delta = count ? previous - ticks : ticks;
+        xqc_bool_t new_range = !count || pn + 1 != previous_pn;
+        size_t     need = xqc_put_varint_len(delta);
+        if (new_range) {
+            need += xqc_put_varint_len(largest - pn) + 1;
+        }
+        if (need > (size_t)(end - p)) {
+            break;
+        }
+
+        if (new_range) {
+            p = xqc_put_varint(p, largest - pn);
+            additional = p++;
+            *additional = 0;
+            ++*ranges;
+
+        } else {
+            ++*additional;
+        }
+        p = xqc_put_varint(p, delta);
+        previous = ticks;
+        previous_pn = pn;
+        ++count;
     }
 
-    ack_info->pns = packet_in->pi_pkt.pkt_pns;
+    return count ? (size_t)(p - ranges) : 0;
+}
 
-    if (!xqc_parse_ack_frame_head(&p, end, &head)) {
+/*
+ * Upgrade an already encoded ACK only if a complete report fits. Leave
+ * its ranges, delay, path and recovery bookkeeping unchanged on fallback.
+ */
+size_t
+xqc_append_ack_timestamps(xqc_connection_t *conn, xqc_packet_out_t *po,
+                          size_t ack_len, xqc_path_ctx_t *path,
+                          xqc_recv_record_t  *record,
+                          xqc_packet_number_t largest)
+{
+    if (!conn->remote_settings.max_receive_timestamps_per_ack
+        || po->po_pkt.pkt_type != XQC_PTYPE_SHORT_HEADER
+        || !xqc_recv_timestamps_info_length(path->recv_ts_info))
+    {
+        return 0;
+    }
+
+    unsigned char *frame = po->po_buf + po->po_used_size;
+    xqc_bool_t mp = (po->po_frame_types & XQC_FRAME_BIT_ACK_MP) != 0;
+    uint64_t       written = 0;
+    if (xqc_vint_read(frame, frame + ack_len, &written) < 0) {
+        return 0;
+    }
+
+    /* the frame written carries ECN Counts, those received or simulated */
+    xqc_bool_t counts = xqc_ack_frame_has_ecn_counts(written);
+    xqc_bool_t ecn = counts || conn->conn_settings.simulate_ecn;
+    uint64_t   type
+        = mp ? XQC_TRANS_FRAME_TYPE_PATH_ACK_TS : XQC_TRANS_FRAME_TYPE_ACK_TS;
+    if (ecn) {
+        type = mp ? XQC_TRANS_FRAME_TYPE_PATH_ACK_TS_ECN
+                  : XQC_TRANS_FRAME_TYPE_ACK_TS_ECN;
+    }
+
+    /* ACK_MP already has a four-byte type, but no simulated ECN counts. */
+    size_t extra = mp ? 0 : xqc_put_varint_len(type) - 1;
+    /* RFC 9000 Section 19.3.2: ECT(0), ECT(1) and ECN-CE, all zero. */
+    size_t ecn_len = ecn && !counts ? XQC_SIMULATED_ECN_COUNTS_LEN : 0;
+    size_t space = xqc_get_po_remained_size_with_ack_spc(po);
+    if (space <= ack_len + extra + ecn_len) {
+        return 0;
+    }
+
+    size_t len = xqc_write_ack_timestamps(frame + ack_len + extra + ecn_len,
+                                          frame + space, conn,
+                                          path->recv_ts_info, largest, record);
+    if (!len) {
+        return 0;
+    }
+
+    if (extra) {
+        memmove(frame + extra + 1, frame + 1, ack_len - 1);
+    }
+    xqc_put_varint(frame, type);
+    if (ecn_len) {
+        xqc_memzero(frame + ack_len, ecn_len);
+    }
+    xqc_recv_timestamps_info_clear(path->recv_ts_info);
+    xqc_log(conn->log, XQC_LOG_DEBUG,
+            "|ack_ts_sent|type:%xL|path:%ui|bytes:%uz|", type, path->path_id,
+            len);
+    return extra + ecn_len + len;
+}
+
+/* Parse the shared ACK fields without committing a partial frame. */
+static xqc_int_t
+xqc_parse_ack_fields(unsigned char **pos, const unsigned char *end,
+                     xqc_connection_t *conn, uint64_t frame_type,
+                     xqc_ack_info_t *ack_info)
+{
+    unsigned char *p = *pos;
+    int            vlen;
+    uint64_t largest_acked;
+    uint64_t ack_range_count;   /* the actual range cnt */
+    uint64_t first_ack_range;
+    uint64_t range, gap, range_high, range_low, previous_low;
+
+    unsigned n_ranges = 0;      /* the range cnt stored */
+
+    vlen = xqc_vint_read(p, end, &largest_acked);
+    if (vlen < 0) {
         return -XQC_EVINTREAD;
     }
+    p += vlen;
+    ack_info->largest_acked = largest_acked;
 
-    ack_info->largest_acked = head.largest_acked;
-    ack_info->ack_delay = head.ack_delay
-                          << conn->remote_settings.ack_delay_exponent;
+    vlen = xqc_vint_read(p, end, &ack_info->ack_delay);
+    if (vlen < 0) {
+        return -XQC_EVINTREAD;
+    }
+    p += vlen;
 
-    high = head.largest_acked;
-    if (!xqc_ack_range_smallest(high, head.first_ack_range, &low)) {
+    ack_info->ack_delay = xqc_decode_ack_delay(
+        ack_info->ack_delay, conn->remote_settings.ack_delay_exponent);
+
+    vlen = xqc_vint_read(p, end, &ack_range_count);
+    if (vlen < 0) {
+        return -XQC_EVINTREAD;
+    }
+    p += vlen;
+
+    vlen = xqc_vint_read(p, end, &first_ack_range);
+    if (vlen < 0) {
+        return -XQC_EVINTREAD;
+    }
+    p += vlen;
+
+    /*
+     * RFC 9000 Section 19.3.1: a negative computed packet number is a
+     * FRAME_ENCODING_ERROR.
+     */
+    if (first_ack_range > largest_acked) {
         xqc_log(conn->log, XQC_LOG_ERROR,
                 "|invalid ACK range|largest_acked:%ui|first_ack_range:%ui|",
-                high, head.first_ack_range.value);
-        goto invalid_range;
+                largest_acked, first_ack_range);
+        XQC_CONN_ERR(conn, TRA_FRAME_ENCODING_ERROR);
+        return -XQC_EILLEGAL_FRAME;
     }
 
-    ack_info->ranges[0].high = high;
-    ack_info->ranges[0].low = low;
-    n_ranges = 1;
+    ack_info->ranges[n_ranges].high = largest_acked;
+    previous_low = largest_acked - first_ack_range;
+    ack_info->ranges[n_ranges].low = previous_low;
+    n_ranges++;
 
-    for (left = head.ack_range_count; left > 0; left--) {
-        if (!xqc_parse_vint(&p, end, &gap.value)
-            || !xqc_parse_vint(&p, end, &length.value))
-        {
+    for (int i = 0; i < ack_range_count; ++i) {
+        vlen = xqc_vint_read(p, end, &gap);
+        if (vlen < 0) {
             return -XQC_EVINTREAD;
         }
+        p += vlen;
 
-        if (!xqc_ack_range_largest(low, gap, &high)
-            || !xqc_ack_range_smallest(high, length, &low))
-        {
+        vlen = xqc_vint_read(p, end, &range);
+        if (vlen < 0) {
+            return -XQC_EVINTREAD;
+        }
+        p += vlen;
+
+        if (previous_low < 2 || gap > previous_low - 2) {
             xqc_log(conn->log, XQC_LOG_ERROR,
-                    "|invalid ACK range|previous_low:%ui|gap:%ui|length:%ui|",
-                    low, gap.value, length.value);
-            goto invalid_range;
+                    "|invalid ACK gap|previous_low:%ui|gap:%ui|",
+                    previous_low, gap);
+            XQC_CONN_ERR(conn, TRA_FRAME_ENCODING_ERROR);
+            return -XQC_EILLEGAL_FRAME;
         }
 
+        range_high = previous_low - gap - 2;
+        if (range > range_high) {
+            xqc_log(conn->log, XQC_LOG_ERROR,
+                    "|invalid ACK range|range_high:%ui|range:%ui|",
+                    range_high, range);
+            XQC_CONN_ERR(conn, TRA_FRAME_ENCODING_ERROR);
+            return -XQC_EILLEGAL_FRAME;
+        }
+
+        range_low = range_high - range;
         if (n_ranges < XQC_MAX_ACK_RANGE_CNT) {
-            ack_info->ranges[n_ranges].high = high;
-            ack_info->ranges[n_ranges].low = low;
+            ack_info->ranges[n_ranges].high = range_high;
+            ack_info->ranges[n_ranges].low = range_low;
             n_ranges++;
         }
+        previous_low = range_low;
     }
 
-    if (head.ack_range_count + 1 > XQC_MAX_ACK_RANGE_CNT) {
-        xqc_log(conn->log, XQC_LOG_ERROR,
-                "|ACK range exceed XQC_MAX_ACK_RANGE_CNT|");
+    /* 
+     * if the actual ack_range_count plus first ack_range is larger than
+     * the XQC_MAX_ACK_RANGE_CNT, ack_info don't have enough space to store
+     *  all the ack_ranges
+     */
+    if (ack_range_count + 1 > XQC_MAX_ACK_RANGE_CNT) {
+        xqc_log(conn->log, XQC_LOG_ERROR, "|ACK range exceed XQC_MAX_ACK_RANGE_CNT|");
     }
 
     ack_info->n_ranges = n_ranges;
 
-    if (features != NULL) {
-        if (!xqc_parse_vint(&p, end, &features->bits)) {
-            return -XQC_EVINTREAD;
-        }
-
-        has_ecn = (features->bits & XQC_ACK_EXT_FEATURE_BIT_ENC_COUNT) != 0;
-
-    } else {
-        has_ecn = xqc_ack_frame_has_ecn_counts(frame_type);
-    }
-
     /*
-     * RFC 9000 Section 19.3: the counts serve endpoints that have enabled
-     * ECN for the packets they send, which validate them (Section 13.4.2.1).
+     * RFC 9000 Section 19.3: the ECN Counts that follow the ACK Ranges serve
+     * endpoints that have enabled ECN for the packets they send, which
+     * validate them (Section 13.4.2.1); they are also read so that the next
+     * field or frame starts after them.
      */
-    ack_info->ecn_present = has_ecn;
-    if (has_ecn) {
+    ack_info->ecn_present = xqc_ack_frame_has_ecn_counts(frame_type);
+    if (ack_info->ecn_present) {
         if (!xqc_parse_ecn_counts(&p, end, &ack_info->ecn)) {
             return -XQC_EVINTREAD;
         }
@@ -1535,25 +1602,139 @@ xqc_parse_ack_frame_inner(xqc_packet_in_t *packet_in, xqc_connection_t *conn,
                 ack_info->ecn.ce);
     }
 
-    packet_in->pos = (unsigned char *)p;
+    *pos = p;
+    return XQC_OK;
+}
 
-    if (path_id != NULL) {
-        packet_in->pi_frame_types |= XQC_FRAME_BIT_ACK_MP;
-        xqc_log_event(conn->log, TRA_FRAMES_PROCESSED, XQC_FRAME_ACK_MP,
-                      ack_info);
+xqc_int_t
+xqc_parse_ack_frame(xqc_packet_in_t *packet_in, xqc_connection_t *conn,
+                    xqc_ack_info_t *ack_info)
+{
+    uint64_t       type;
+    unsigned char *p = packet_in->pos;
+    int            len = xqc_vint_read(p, packet_in->last, &type);
+    if (len < 0) {
+        return -XQC_EVINTREAD;
+    }
+    p += len;
 
-    } else {
-        packet_in->pi_frame_types |= XQC_FRAME_BIT_ACK;
-        xqc_log_event(conn->log, TRA_FRAMES_PROCESSED, XQC_FRAME_ACK, ack_info);
+    ack_info->path_id = XQC_INITIAL_PATH_ID;
+    ack_info->pns = packet_in->pi_pkt.pkt_pns;
+    xqc_int_t ret
+        = xqc_parse_ack_fields(&p, packet_in->last, conn, type, ack_info);
+    if (ret != XQC_OK) {
+        return ret;
     }
 
+    packet_in->pos = p;
+    packet_in->pi_frame_types |= XQC_FRAME_BIT_ACK;
+    xqc_log_event(conn->log, TRA_FRAMES_PROCESSED, XQC_FRAME_ACK, ack_info);
+    return XQC_OK;
+}
+
+
+static int
+xqc_read_ack_varint(unsigned char **pos, const unsigned char *end,
+                    uint64_t *value)
+{
+    int len = xqc_vint_read(*pos, end, value);
+    if (len < 0) {
+        return -XQC_EVINTREAD;
+    }
+    *pos += len;
+    return XQC_OK;
+}
+
+/* draft-ietf-quic-receive-ts-04, Sections 4, 4.1, 5, 6 and 6.1. */
+xqc_int_t
+xqc_parse_ack_timestamps(xqc_packet_in_t *packet_in, xqc_connection_t *conn,
+                         xqc_ack_info_t           *ack,
+                         xqc_ack_timestamp_info_t *timestamps)
+{
+    unsigned char       *p = packet_in->pos;
+    const unsigned char *end = packet_in->last;
+    uint64_t             type, ranges, gap, additional, delta;
+    uint64_t exponent = conn->local_settings.receive_timestamps_exponent;
+    uint64_t limit = conn->local_settings.max_receive_timestamps_per_ack;
+    uint64_t time = 0;
+    uint32_t count = 0;
+
+    timestamps->report_num = 0;
+    if (xqc_read_ack_varint(&p, end, &type) != XQC_OK) {
+        goto malformed;
+    }
+
+    xqc_bool_t mp = type == XQC_TRANS_FRAME_TYPE_PATH_ACK_TS
+                    || type == XQC_TRANS_FRAME_TYPE_PATH_ACK_TS_ECN;
+    if (packet_in->pi_pkt.pkt_type != XQC_PTYPE_SHORT_HEADER || !limit
+        || (mp && conn->enable_multipath != XQC_CONN_MP_ENABLED))
+    {
+        goto violation;
+    }
+
+    ack->path_id = XQC_INITIAL_PATH_ID;
+    ack->pns = XQC_PNS_APP_DATA;
+    if (mp && xqc_read_ack_varint(&p, end, &ack->path_id) != XQC_OK) {
+        goto malformed;
+    }
+    if (xqc_parse_ack_fields(&p, end, conn, type, ack) != XQC_OK
+        || xqc_read_ack_varint(&p, end, &ranges) != XQC_OK)
+    {
+        goto malformed;
+    }
+
+    limit = xqc_min(limit, XQC_RECV_TIMESTAMPS_INFO_MAX_LENGTH);
+    if (ranges > limit) {
+        goto violation;
+    }
+    for (uint64_t i = 0; i < ranges; ++i) {
+        if (xqc_read_ack_varint(&p, end, &gap) != XQC_OK
+            || xqc_read_ack_varint(&p, end, &additional) != XQC_OK)
+        {
+            goto malformed;
+        }
+        if (additional >= limit - count) {
+            goto violation;
+        }
+        if (gap > ack->largest_acked || additional > ack->largest_acked - gap) {
+            goto malformed;
+        }
+
+        uint64_t first = ack->largest_acked - gap;
+        for (uint64_t j = 0; j <= additional; ++j) {
+            if (xqc_read_ack_varint(&p, end, &delta) != XQC_OK
+                || delta > (XQC_VINT_MAX >> exponent))
+            {
+                goto malformed;
+            }
+            delta <<= exponent;
+            if (count && delta > time) {
+                goto malformed;
+            }
+            time = count ? time - delta : delta;
+            timestamps->pkt_nums[count] = first - j;
+            timestamps->recv_ts[count++] = time;
+        }
+    }
+
+    timestamps->report_num = count;
+    packet_in->pos = p;
+    packet_in->pi_frame_types |= mp ? XQC_FRAME_BIT_ACK_MP : XQC_FRAME_BIT_ACK;
+    xqc_log_event(conn->log, TRA_FRAMES_PROCESSED,
+                  mp ? XQC_FRAME_ACK_MP : XQC_FRAME_ACK, ack);
+    xqc_log(conn->log, XQC_LOG_DEBUG,
+            "|ack_ts_received|type:%xL|path:%ui|report_num:%ud|", type,
+            ack->path_id, count);
     return XQC_OK;
 
-invalid_range:
+violation:
+    XQC_CONN_ERR(conn, TRA_PROTOCOL_VIOLATION);
+    return -XQC_EPROTO;
+
+malformed:
     XQC_CONN_ERR(conn, TRA_FRAME_ENCODING_ERROR);
     return -XQC_EILLEGAL_FRAME;
 }
-
 
 /*
  *
@@ -2650,10 +2831,7 @@ xqc_gen_ack_mp_frame(xqc_connection_t *conn, uint64_t path_id,
     uint64_t frame_type;
 
     /* draft-ietf-quic-multipath-10 Section 7.1: with ECN Counts, 0x15228c01 */
-    if (ecn != NULL && !(ecn->ect0 || ecn->ect1 || ecn->ce)) {
-        ecn = NULL;
-    }
-
+    ecn = xqc_ack_ecn_counts(ecn);
     if (conn->conn_settings.multipath_version >= XQC_MULTIPATH_10) {
         frame_type = ecn != NULL ? XQC_TRANS_FRAME_TYPE_MP_ACK1
                                  : XQC_TRANS_FRAME_TYPE_MP_ACK0;
@@ -2688,7 +2866,8 @@ xqc_gen_ack_mp_frame(xqc_connection_t *conn, uint64_t path_id,
         return -XQC_ENULLPTR;
     }
 
-    ack_delay = (now - largest_pkt_recv_time);
+    /* 0 if the clock went back since the packet was received */
+    ack_delay = now > largest_pkt_recv_time ? now - largest_pkt_recv_time : 0;
     /*
      * Because the receiver doesn't use the ACK Delay for Initial and Handshake packets,
      * a sender SHOULD send a value of 0.
@@ -2790,14 +2969,9 @@ xqc_gen_ack_mp_frame(xqc_connection_t *conn, uint64_t path_id,
     xqc_vint_write(p_range_count, range_count, 0, 1);
 
     if (ecn != NULL) {
-        const uint64_t counts[] = {ecn->ect0, ecn->ect1, ecn->ce};
-        for (int i = 0; i < 3; i++) {
-            unsigned bits = xqc_vint_get_2bit(counts[i]);
-            if (dst_buf + xqc_vint_len(bits) > end) {
-                return -XQC_ENOBUF;
-            }
-            xqc_vint_write(dst_buf, counts[i], bits, xqc_vint_len(bits));
-            dst_buf += xqc_vint_len(bits);
+        dst_buf = xqc_write_ecn_counts(dst_buf, end, ecn);
+        if (dst_buf == NULL) {
+            return -XQC_ENOBUF;
         }
     }
 
@@ -2805,11 +2979,46 @@ xqc_gen_ack_mp_frame(xqc_connection_t *conn, uint64_t path_id,
     return dst_buf - begin;
 }
 
+/*
+ * draft-ietf-quic-multipath-10 Section 7.1: an ACK_MP frame is an ACK frame
+ * with a Path Identifier after the Type, parsed as one: a negative packet
+ * number is a FRAME_ENCODING_ERROR (RFC 9000 Section 19.3.1), and the type
+ * 0x15228c01 ends with ECN Counts.
+ */
 xqc_int_t
 xqc_parse_ack_mp_frame(xqc_packet_in_t *packet_in, xqc_connection_t *conn,
-    uint64_t *path_id, xqc_ack_info_t *ack_info)
+                       uint64_t *path_id, xqc_ack_info_t *ack_info)
 {
-    return xqc_parse_ack_frame_inner(packet_in, conn, path_id, NULL, ack_info);
+    unsigned char       *p = packet_in->pos;
+    const unsigned char *end = packet_in->last;
+    uint64_t             frame_type;
+    xqc_int_t            ret;
+    int                  vlen;
+
+    vlen = xqc_vint_read(p, end, &frame_type);
+    if (vlen < 0) {
+        return -XQC_EVINTREAD;
+    }
+    p += vlen;
+
+    vlen = xqc_vint_read(p, end, path_id);
+    if (vlen < 0) {
+        return -XQC_EVINTREAD;
+    }
+    p += vlen;
+
+    ack_info->path_id = *path_id;
+    ack_info->pns = packet_in->pi_pkt.pkt_pns;
+    ret = xqc_parse_ack_fields(&p, end, conn, frame_type, ack_info);
+    if (ret != XQC_OK) {
+        return ret;
+    }
+
+    packet_in->pos = p;
+    packet_in->pi_frame_types |= XQC_FRAME_BIT_ACK_MP;
+
+    xqc_log_event(conn->log, TRA_FRAMES_PROCESSED, XQC_FRAME_ACK_MP, ack_info);
+    return XQC_OK;
 }
 
 
@@ -3385,7 +3594,8 @@ xqc_gen_ack_ext_frame(xqc_connection_t *conn, xqc_packet_out_t *packet_out, xqc_
         return -XQC_ENULLPTR;
     }
 
-    ack_delay = (now - largest_pkt_recv_time);
+    /* 0 if the clock went back since the packet was received */
+    ack_delay = now > largest_pkt_recv_time ? now - largest_pkt_recv_time : 0;
     largest_recv = first_range->pktno_range.high;
     first_ack_range = largest_recv - first_range->pktno_range.low;
     prev_low = first_range->pktno_range.low;
@@ -3538,6 +3748,14 @@ xqc_write_packet_receive_timestamps_into_buf(xqc_connection_t *conn, unsigned ch
     xqc_packet_number_t cur_pkt_num, last_pkt_num = 0;
     xqc_usec_t cur_pkt_recv_time, last_pkt_recv_time = 0;
     uint32_t total_ts_len = xqc_recv_timestamps_info_length(recv_ts_info);
+    /*
+     * The Timestamp Range Count and each Timestamp Delta Count are written on
+     * one byte, so a frame carries 63 timestamps at most, whatever
+     * max_receive_timestamps_per_ack the peer asked for.
+     */
+    uint64_t max_report
+        = xqc_min(conn->conn_settings.max_receive_timestamps_per_ack,
+                  XQC_RECV_TIMESTAMPS_INFO_MAX_LENGTH - 1);
     int cur_idx = total_ts_len - 1;
     xqc_recv_timestamps_info_fetch(recv_ts_info, cur_idx, &cur_pkt_num, &cur_pkt_recv_time);
     while(cur_idx >= 0) {
@@ -3547,7 +3765,7 @@ xqc_write_packet_receive_timestamps_into_buf(xqc_connection_t *conn, unsigned ch
          * 2. currently, using one byte to write timestamp range count, 
          *    so timestamp_range_count need be small than 1 << 6 - 1
         */
-        if (total_report_num > conn->conn_settings.max_receive_timestamps_per_ack) {
+        if (total_report_num > max_report) {
             break;
         }
         if (is_first_pkt_in_cur_range) {
@@ -3614,6 +3832,11 @@ xqc_write_packet_receive_timestamps_into_buf(xqc_connection_t *conn, unsigned ch
                 cur_range_delta_count_pos = NULL;
                 is_first_pkt_in_cur_range = 1;
                 timestamp_range_count += 1;
+                /*
+                 * closing a range reports no timestamp: count this packet once,
+                 * in its new range
+                 */
+                total_report_num -= 1;
                 continue;
             }
             cur_timestamp_delta = (last_pkt_recv_time - cur_pkt_recv_time)
@@ -3777,20 +4000,55 @@ xqc_parse_timestamps_in_ack_ext(xqc_packet_in_t *packet_in, xqc_connection_t *co
     return XQC_OK;
 }
 
+/*
+ * draft-smith-quic-receive-ts-01 Section 5: an ACK_EXTENDED frame is an ACK
+ * frame followed by Extended Ack Features and the fields they announce: the
+ * ECN Counts (bit 0), then the Receive Timestamps (bit 1). Nothing is taken
+ * from a frame cut short before its timestamps.
+ */
 xqc_int_t
 xqc_parse_ack_ext_frame(xqc_packet_in_t *packet_in, xqc_connection_t *conn,
-    xqc_ack_info_t *ack_info, xqc_ack_timestamp_info_t *ack_ts_info)
+                        xqc_ack_info_t           *ack_info,
+                        xqc_ack_timestamp_info_t *ack_ts_info)
 {
-    xqc_ack_ext_features_t features;
-    xqc_int_t              ret;
+    unsigned char       *p = packet_in->pos;
+    const unsigned char *end = packet_in->last;
+    uint64_t             frame_type, ack_ext_feature;
+    xqc_int_t            ret;
+    int                  vlen;
 
-    ret = xqc_parse_ack_frame_inner(packet_in, conn, NULL, &features, ack_info);
+    vlen = xqc_vint_read(p, end, &frame_type);
+    if (vlen < 0) {
+        return -XQC_EVINTREAD;
+    }
+    p += vlen;
+
+    ack_info->path_id = XQC_INITIAL_PATH_ID;
+    ack_info->pns = packet_in->pi_pkt.pkt_pns;
+    ret = xqc_parse_ack_fields(&p, end, conn, frame_type, ack_info);
     if (ret != XQC_OK) {
         return ret;
     }
 
+    vlen = xqc_vint_read(p, end, &ack_ext_feature);
+    if (vlen < 0) {
+        return -XQC_EVINTREAD;
+    }
+    p += vlen;
+
+    if (ack_ext_feature & XQC_ACK_EXT_FEATURE_BIT_ENC_COUNT) {
+        if (!xqc_parse_ecn_counts(&p, end, &ack_info->ecn)) {
+            return -XQC_EVINTREAD;
+        }
+        ack_info->ecn_present = XQC_TRUE;
+    }
+
+    packet_in->pos = p;
+    packet_in->pi_frame_types |= XQC_FRAME_BIT_ACK;
+    xqc_log_event(conn->log, TRA_FRAMES_PROCESSED, XQC_FRAME_ACK, ack_info);
+
     /* parse timestamps */
-    if (features.bits & XQC_ACK_EXT_FEATURE_BIT_RECV_TS) {
+    if (ack_ext_feature & XQC_ACK_EXT_FEATURE_BIT_RECV_TS) {
         ret = xqc_parse_timestamps_in_ack_ext(packet_in, conn, ack_ts_info,
                                               ack_info->largest_acked);
         if (ret != XQC_OK) {

@@ -29,6 +29,13 @@
 
 #define XQC_TRANS_FRAME_TYPE_ACK_EXT                    0xB1
 
+/* draft-ietf-quic-receive-ts-04, Sections 4 and 5 */
+#define XQC_TRANS_FRAME_TYPE_ACK_TS 0x03178307
+#define XQC_TRANS_FRAME_TYPE_ACK_TS_ECN 0x03178308
+#define XQC_TRANS_FRAME_TYPE_PATH_ACK_TS 0x03178309
+#define XQC_TRANS_FRAME_TYPE_PATH_ACK_TS_ECN 0x0317830a
+#define XQC_SIMULATED_ECN_COUNTS_LEN 3
+
 /**
  * generate datagram frame
  */
@@ -73,6 +80,15 @@ ssize_t xqc_gen_ack_frame(xqc_connection_t *conn, xqc_packet_out_t *packet_out, 
                           xqc_packet_number_t *largest_ack);
 
 xqc_int_t xqc_parse_ack_frame(xqc_packet_in_t *packet_in, xqc_connection_t *conn, xqc_ack_info_t *ack_info);
+
+size_t xqc_append_ack_timestamps(xqc_connection_t *conn, xqc_packet_out_t *po,
+                                 size_t ack_len, xqc_path_ctx_t *path,
+                                 xqc_recv_record_t  *record,
+                                 xqc_packet_number_t largest);
+
+xqc_int_t xqc_parse_ack_timestamps(xqc_packet_in_t  *packet_in,
+                                   xqc_connection_t *conn, xqc_ack_info_t *ack,
+                                   xqc_ack_timestamp_info_t *timestamps);
 
 #define XQC_MAX_CONN_CLOSE_REASON_LEN 128
 

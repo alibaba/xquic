@@ -1,10 +1,13 @@
 #include <CUnit/CUnit.h>
 #include <string.h>
 #include <xquic/xquic.h>
+#include <xquic/xqc_http3.h>
 #include <xquic/xquic_typedef.h>
 #include "xqc_cid_test.h"
 #include "xqc_common_test.h"
 #include "src/common/xqc_malloc.h"
+#include "src/common/xqc_str.h"
+#include "xqc_ack_with_timestamp_test.h"
 #include "src/transport/xqc_recv_timestamps_info.h"
 #include "src/transport/xqc_packet_parser.h"
 #include "src/transport/xqc_frame_parser.h"
@@ -635,6 +638,68 @@ xqc_test_ack_with_timestamp_below_zero()
     }
 }
 
+/*
+ * max_receive_timestamps_per_ack bounds the timestamps in a frame: the
+ * ranges that gaps open do not use it up. Packets 1, 2, 4, 5, 7, 8 and 10
+ * with a limit of 5 report the newest 5: 10, 8, 7, 5 and 4.
+ */
+static void
+xqc_test_ack_with_timestamp_gaps_budget()
+{
+    const xqc_packet_number_t pkt_nums[] = {1, 2, 4, 5, 7, 8, 10};
+    const xqc_packet_number_t reported[] = {10, 8, 7, 5, 4};
+    const int                 npkts = sizeof(pkt_nums) / sizeof(pkt_nums[0]);
+    const int nreported = sizeof(reported) / sizeof(reported[0]);
+
+    xqc_packet_out_t *packet_out = xqc_packet_out_create(XQC_QUIC_MAX_MSS);
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_FATAL(conn != NULL);
+    xqc_recv_record_t record;
+    memset(&record, 0, sizeof(record));
+    xqc_init_list_head(&record.list_head);
+    xqc_recv_timestamps_info_t *ts_info = xqc_recv_timestamps_info_create();
+    for (int i = 0; i < npkts; i++) {
+        xqc_recv_record_add(&record, pkt_nums[i]);
+        xqc_recv_timestamps_info_add_pkt(ts_info, pkt_nums[i],
+                                         1000 * pkt_nums[i]);
+    }
+    conn->conn_settings.extended_ack_features = 2;
+    conn->conn_settings.max_receive_timestamps_per_ack = nreported;
+    conn->conn_settings.receive_timestamps_exponent = 0;
+    conn->local_settings.extended_ack_features = 2;
+    conn->local_settings.max_receive_timestamps_per_ack = nreported;
+    conn->local_settings.receive_timestamps_exponent = 0;
+    conn->conn_create_time = 0;
+
+    int                 has_gap;
+    xqc_packet_number_t largest_ack;
+    packet_out->po_used_size = 0;
+    ssize_t len = xqc_gen_ack_ext_frame(conn, packet_out, 10000, 0, &record,
+                                        10000, &has_gap, &largest_ack, ts_info);
+    CU_ASSERT_FATAL(len > 0);
+
+    xqc_packet_in_t packet_in;
+    memset(&packet_in, 0, sizeof(packet_in));
+    packet_in.buf = packet_out->po_buf;
+    packet_in.pos = packet_out->po_buf;
+    packet_in.last = packet_out->po_buf + len;
+    packet_in.pi_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    xqc_ack_info_t           ack_info;
+    xqc_ack_timestamp_info_t ack_ts;
+    ack_ts.report_num = 0;
+    CU_ASSERT(xqc_parse_ack_ext_frame(&packet_in, conn, &ack_info, &ack_ts)
+              == XQC_OK);
+    CU_ASSERT(ack_ts.report_num == nreported);
+    for (int i = 0; i < nreported && i < ack_ts.report_num; i++) {
+        CU_ASSERT(ack_ts.pkt_nums[i] == reported[i]);
+    }
+
+    xqc_engine_destroy(conn->engine);
+    xqc_packet_out_destroy(packet_out);
+    xqc_recv_record_destroy(&record);
+    xqc_recv_timestamps_info_destroy(ts_info);
+}
+
 void
 xqc_test_ack_with_timestamp()
 {
@@ -650,4 +715,392 @@ xqc_test_ack_with_timestamp()
     xqc_test_ack_with_timestamp_ring_full(2000);
     xqc_test_ack_with_timestamp_draft_encoding();
     xqc_test_ack_with_timestamp_below_zero();
+    xqc_test_ack_with_timestamp_gaps_budget();
+}
+
+static void
+xqc_test_ack_ts_legacy_fallback(xqc_bool_t peer_mp)
+{
+    xqc_engine_t *engine = test_create_engine();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(engine);
+    xqc_conn_settings_t   settings;
+    xqc_conn_ssl_config_t ssl;
+    xqc_memzero(&settings, sizeof(settings));
+    xqc_memzero(&ssl, sizeof(ssl));
+    settings.proto_version = XQC_VERSION_V1;
+    settings.enable_multipath = 1;
+    settings.extended_ack_features = XQC_ACK_EXT_FEATURE_BIT_RECV_TS;
+    settings.max_receive_timestamps_per_ack = 9;
+    settings.receive_timestamps_exponent = 2;
+    const xqc_cid_t *cid = xqc_connect(engine, &settings, NULL, 0, "", 0, &ssl,
+                                       NULL, 0, "transport", NULL);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(cid);
+    xqc_connection_t *conn = xqc_engine_conns_hash_find(engine, cid, 's');
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+
+    /* The client must offer both formats before it knows the path mode. */
+    uint8_t                wire[XQC_MAX_TRANSPORT_PARAM_BUF_LEN];
+    size_t                 len;
+    xqc_transport_params_t tp;
+    xqc_init_transport_params(&tp);
+    CU_ASSERT_EQUAL_FATAL(
+        xqc_conn_encode_local_tp(conn, wire, sizeof(wire), &len), XQC_OK);
+    CU_ASSERT_EQUAL_FATAL(
+        xqc_decode_transport_params(&tp, XQC_TP_TYPE_CLIENT_HELLO, wire, len),
+        XQC_OK);
+    CU_ASSERT_EQUAL(tp.enable_multipath, 1);
+    CU_ASSERT_EQUAL(tp.extended_ack_features, XQC_ACK_EXT_FEATURE_BIT_RECV_TS);
+    CU_ASSERT_EQUAL(tp.legacy_max_timestamps, 9);
+    CU_ASSERT_EQUAL(tp.legacy_ts_exponent, 2);
+    CU_ASSERT_EQUAL(tp.max_receive_timestamps_per_ack, 9);
+    CU_ASSERT_EQUAL(tp.receive_timestamps_exponent, 2);
+
+    /* A legacy peer requests reports in different units from ours. */
+    xqc_init_transport_params(&tp);
+    tp.initial_source_connection_id_present = 1;
+    xqc_cid_copy(&tp.initial_source_connection_id,
+                 &conn->dcid_set.current_dcid);
+    tp.original_dest_connection_id_present = 1;
+    xqc_cid_copy(&tp.original_dest_connection_id, &conn->original_dcid);
+    tp.enable_multipath = peer_mp;
+    tp.multipath_version = XQC_MULTIPATH_10;
+    tp.init_max_path_id = XQC_DEFAULT_INIT_MAX_PATH_ID;
+    tp.extended_ack_features = XQC_ACK_EXT_FEATURE_BIT_RECV_TS;
+    tp.legacy_max_timestamps = 7;
+    tp.legacy_ts_exponent = 5;
+    CU_ASSERT_EQUAL_FATAL(
+        xqc_encode_transport_params(&tp, XQC_TP_TYPE_ENCRYPTED_EXTENSIONS, wire,
+                                    sizeof(wire), &len),
+        XQC_OK);
+    xqc_conn_tls_cbs.tp_cb(wire, len, conn);
+    CU_ASSERT_EQUAL(conn->conn_err, 0);
+    CU_ASSERT_EQUAL(conn->enable_multipath, peer_mp);
+    CU_ASSERT_EQUAL(conn->conn_settings.extended_ack_features,
+                    peer_mp ? 0 : XQC_ACK_EXT_FEATURE_BIT_RECV_TS);
+    CU_ASSERT_EQUAL(conn->conn_settings.max_receive_timestamps_per_ack,
+                    peer_mp ? 0 : 7);
+    CU_ASSERT_EQUAL(conn->conn_settings.receive_timestamps_exponent,
+                    peer_mp ? 0 : 5);
+    xqc_h3_ctx_destroy(engine);
+    xqc_engine_destroy(engine);
+}
+
+void
+xqc_test_ack_timestamps_params(void)
+{
+    /* Section 6. Exponent precedes a limit larger than our local array. */
+    uint8_t                wire[] = {0x9f, 0xed, 0x53, 0x12, 1,    20,  0x9f,
+                                     0xed, 0x53, 0x11, 2,    0x40, 0x80};
+    xqc_transport_params_t tp;
+    xqc_transport_params_type_t ch = XQC_TP_TYPE_CLIENT_HELLO;
+    xqc_memzero(&tp, sizeof(tp));
+    CU_ASSERT_EQUAL(xqc_decode_transport_params(&tp, ch, wire, sizeof(wire)),
+                    XQC_OK);
+    CU_ASSERT_EQUAL(tp.max_receive_timestamps_per_ack, 128);
+    CU_ASSERT_EQUAL(tp.receive_timestamps_exponent, 20);
+    CU_ASSERT_EQUAL(tp.extended_ack_features, 0);
+
+    uint8_t out[256];
+    size_t  size;
+    CU_ASSERT_EQUAL_FATAL(
+        xqc_encode_transport_params(&tp, ch, out, sizeof(out), &size), XQC_OK);
+    uint8_t expected[] = {0x9f, 0xed, 0x53, 0x11, 2, 0x40, 0x80,
+                          0x9f, 0xed, 0x53, 0x12, 1, 20};
+    CU_ASSERT_FATAL(size >= sizeof(expected));
+    CU_ASSERT_EQUAL(
+        xqc_memcmp(out + size - sizeof(expected), expected, sizeof(expected)),
+        0);
+
+    wire[5] = 21;
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    xqc_conn_tls_cbs.tp_cb(wire, sizeof(wire), conn);
+    CU_ASSERT_EQUAL(conn->conn_err, TRA_TRANSPORT_PARAMETER_ERROR);
+    xqc_h3_ctx_destroy(conn->engine);
+    xqc_engine_destroy(conn->engine);
+    CU_ASSERT_NOT_EQUAL(
+        xqc_decode_transport_params(&tp, ch, wire, sizeof(wire)), XQC_OK);
+    CU_ASSERT_EQUAL(xqc_decode_transport_params(&tp, ch, wire, 6), XQC_OK);
+    CU_ASSERT_EQUAL(tp.receive_timestamps_exponent, 0);
+    wire[12] = 0;
+    CU_ASSERT_EQUAL(xqc_decode_transport_params(&tp, ch, wire, sizeof(wire)),
+                    XQC_OK);
+    CU_ASSERT_EQUAL(tp.receive_timestamps_exponent, 0);
+    wire[9] = 0x12;
+    CU_ASSERT_NOT_EQUAL(
+        xqc_decode_transport_params(&tp, ch, wire, sizeof(wire)), XQC_OK);
+    wire[9] = 0x11;
+    wire[11] = 1; /* Extra byte after the varint. */
+    CU_ASSERT_NOT_EQUAL(
+        xqc_decode_transport_params(&tp, ch, wire, sizeof(wire)), XQC_OK);
+
+    /* Both sets may be present with distinct limits and units. */
+    uint8_t both[]
+        = {0x9f, 0xed, 0x53, 0x11, 1, 9, 0x8f, 0xf0, 0xa0, 0x04, 1, 2,
+           0x8f, 0xf0, 0xa0, 0x02, 1, 7, 0x8f, 0xf0, 0xa0, 0x03, 1, 5};
+    CU_ASSERT_EQUAL(xqc_decode_transport_params(&tp, ch, both, sizeof(both)),
+                    XQC_OK);
+    CU_ASSERT_EQUAL(tp.max_receive_timestamps_per_ack, 9);
+    CU_ASSERT_EQUAL(tp.receive_timestamps_exponent, 0);
+    CU_ASSERT_EQUAL(tp.legacy_max_timestamps, 7);
+    CU_ASSERT_EQUAL(tp.legacy_ts_exponent, 5);
+
+    xqc_test_ack_ts_legacy_fallback(XQC_FALSE);
+    xqc_test_ack_ts_legacy_fallback(XQC_TRUE);
+}
+
+static void
+xqc_test_ack_ts_input(xqc_packet_in_t *pi, unsigned char *wire, size_t len)
+{
+    xqc_memzero(pi, sizeof(*pi));
+    pi->pos = wire;
+    pi->last = wire + len;
+    pi->pi_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+    pi->pi_pkt.pkt_pns = XQC_PNS_APP_DATA;
+}
+
+void
+xqc_test_ack_timestamps_wire(void)
+{
+    /* Sections 4.1 and 8. The newest range starts below the second one. */
+    unsigned char expected[] = {0x83, 0x17, 0x83, 0x07, 0x40, 100, 0, 0, 4, 2,
+                                3,    1,    36,   2,    0,    2,   2, 1, 1};
+    uint64_t      pn[] = {98, 99, 100, 96, 97};
+    uint64_t      us[] = {120, 124, 128, 136, 144};
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    xqc_path_ctx_t    *path = conn->conn_initial_path;
+    xqc_recv_record_t *record
+        = &path->path_pn_ctl->ctl_recv_record[XQC_PNS_APP_DATA];
+    path->recv_ts_info = xqc_recv_timestamps_info_create();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(path->recv_ts_info);
+    conn->conn_settings.extended_ack_features = XQC_ACK_EXT_FEATURE_BIT_RECV_TS;
+    conn->conn_settings.max_receive_timestamps_per_ack = 5;
+    conn->conn_settings.receive_timestamps_exponent = 2;
+    conn->remote_settings.max_receive_timestamps_per_ack = 5;
+    conn->local_settings.max_receive_timestamps_per_ack = 5;
+    conn->local_settings.receive_timestamps_exponent = 2;
+    xqc_packet_out_t *po = xqc_packet_out_create(XQC_QUIC_MAX_MSS);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(po);
+    po->po_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+    po->po_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    for (unsigned i = 0; i < 5; ++i) {
+        xqc_recv_record_add(record, pn[i]);
+        xqc_recv_timestamps_info_push(path->recv_ts_info, pn[i],
+                                      conn->conn_create_time + us[i]);
+    }
+
+    int      gap;
+    uint64_t largest;
+    ssize_t  len;
+
+    len = xqc_gen_ack_frame(conn, po, 1000, 0, record, NULL, 1000, &gap,
+                            &largest);
+    CU_ASSERT_EQUAL_FATAL(len, 6);
+    len += xqc_append_ack_timestamps(conn, po, len, path, record, largest);
+    CU_ASSERT_EQUAL(len, sizeof(expected));
+    CU_ASSERT_EQUAL(xqc_memcmp(po->po_buf, expected, sizeof(expected)), 0);
+    CU_ASSERT_EQUAL(path->recv_ts_info->cur_len, 0);
+
+    xqc_packet_in_t          pi;
+    xqc_ack_info_t           ack;
+    xqc_ack_timestamp_info_t ts;
+    xqc_test_ack_ts_input(&pi, expected, sizeof(expected));
+    CU_ASSERT_EQUAL_FATAL(xqc_parse_ack_timestamps(&pi, conn, &ack, &ts),
+                          XQC_OK);
+    CU_ASSERT(pi.pos == pi.last);
+    CU_ASSERT_EQUAL(pi.pi_frame_types, XQC_FRAME_BIT_ACK);
+    CU_ASSERT_EQUAL(ack.largest_acked, 100);
+    CU_ASSERT_EQUAL(ts.report_num, 5);
+    for (unsigned i = 0; i < 5; ++i) {
+        CU_ASSERT_EQUAL(ts.pkt_nums[i], pn[4 - i]);
+        CU_ASSERT_EQUAL(ts.recv_ts[i], us[4 - i]);
+    }
+
+    /* Three ECN varints, zero timestamp ranges, then a separate PING. */
+    unsigned char ecn[]
+        = {0x83, 0x17, 0x83, 0x08, 7, 0, 0, 0, 1, 0x40, 77, 3, 0, 1};
+    xqc_test_ack_ts_input(&pi, ecn, sizeof(ecn));
+    CU_ASSERT_EQUAL(xqc_parse_ack_timestamps(&pi, conn, &ack, &ts), XQC_OK);
+    CU_ASSERT_EQUAL(ts.report_num, 0);
+    CU_ASSERT(pi.pos == pi.last - 1);
+
+    /* Section 5. The acknowledged path can differ from the receive path. */
+    conn->enable_multipath = XQC_CONN_MP_ENABLED;
+    conn->conn_settings.multipath_version = XQC_MULTIPATH_10;
+    for (unsigned i = 0; i < 2; ++i) {
+        conn->conn_settings.simulate_ecn = i;
+        po->po_frame_types = 0;
+        xqc_recv_timestamps_info_push(path->recv_ts_info, 99,
+                                      conn->conn_create_time + 123);
+        len = xqc_gen_ack_mp_frame(conn, 7, po, 1000, 0, record, NULL, 1000,
+                                   &gap, &largest);
+        CU_ASSERT_EQUAL_FATAL(len, 10);
+        len += xqc_append_ack_timestamps(conn, po, len, path, record, largest);
+        CU_ASSERT_EQUAL(po->po_buf[3], 0x09 + i);
+        xqc_test_ack_ts_input(&pi, po->po_buf, len);
+        CU_ASSERT_EQUAL(xqc_parse_ack_timestamps(&pi, conn, &ack, &ts), XQC_OK);
+        CU_ASSERT(pi.pos == pi.last);
+        CU_ASSERT_EQUAL(pi.pi_frame_types, XQC_FRAME_BIT_ACK_MP);
+        CU_ASSERT_EQUAL(ack.path_id, 7);
+        CU_ASSERT_EQUAL(ts.report_num, 1);
+        CU_ASSERT_EQUAL(ts.pkt_nums[0], 99);
+        CU_ASSERT_EQUAL(ts.recv_ts[0], 120);
+    }
+    xqc_packet_out_destroy(po);
+    xqc_h3_ctx_destroy(conn->engine);
+    xqc_engine_destroy(conn->engine);
+}
+
+void
+xqc_test_ack_timestamps_limits(void)
+{
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    xqc_path_ctx_t    *path = conn->conn_initial_path;
+    xqc_recv_record_t *record
+        = &path->path_pn_ctl->ctl_recv_record[XQC_PNS_APP_DATA];
+    path->recv_ts_info = xqc_recv_timestamps_info_create();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(path->recv_ts_info);
+    conn->conn_settings.extended_ack_features = XQC_ACK_EXT_FEATURE_BIT_RECV_TS;
+    conn->remote_settings.max_receive_timestamps_per_ack = 3;
+    conn->conn_settings.max_receive_timestamps_per_ack = 3;
+    conn->local_settings.max_receive_timestamps_per_ack = 3;
+    for (unsigned i = 0; i < 100; ++i) {
+        xqc_recv_record_add(record, i);
+        xqc_recv_timestamps_info_push(path->recv_ts_info, i,
+                                      conn->conn_create_time + i + 1);
+    }
+    CU_ASSERT_EQUAL(path->recv_ts_info->cur_len, 63);
+
+    xqc_packet_out_t *po = xqc_packet_out_create(XQC_QUIC_MAX_MSS);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(po);
+    po->po_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+    po->po_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    xqc_packet_in_t          pi;
+    xqc_ack_info_t           ack;
+    xqc_ack_timestamp_info_t ts;
+    int                      gap;
+    uint64_t                 largest;
+    /* A long ACK delay leaves insufficient space even for one sample. */
+    po->po_buf_size = 0;
+    ssize_t len = xqc_gen_ack_frame(conn, po, 1ULL << 31, 0, record, NULL, 0,
+                                    &gap, &largest);
+    CU_ASSERT_EQUAL_FATAL(len, 14);
+    CU_ASSERT_EQUAL(
+        xqc_append_ack_timestamps(conn, po, len, path, record, largest), 0);
+    CU_ASSERT_EQUAL(po->po_buf[0], 0x02);
+    CU_ASSERT_EQUAL(path->recv_ts_info->cur_len, 63);
+
+    /* The 16-byte ACK reserve fits exactly two of three allowed samples. */
+    len = xqc_gen_ack_frame(conn, po, 1000, 0, record, NULL, 1000, &gap,
+                            &largest);
+    CU_ASSERT_EQUAL_FATAL(len, 7);
+    len += xqc_append_ack_timestamps(conn, po, len, path, record, largest);
+    CU_ASSERT_EQUAL(len, XQC_ACK_SPACE);
+    xqc_test_ack_ts_input(&pi, po->po_buf, len);
+    CU_ASSERT_EQUAL(xqc_parse_ack_timestamps(&pi, conn, &ack, &ts), XQC_OK);
+    CU_ASSERT_EQUAL(ts.report_num, 2);
+    CU_ASSERT_EQUAL(ts.pkt_nums[0], 99);
+    CU_ASSERT_EQUAL(ts.pkt_nums[1], 98);
+    CU_ASSERT_EQUAL(ts.recv_ts[1], 99);
+    CU_ASSERT(pi.pos == pi.last);
+
+    /* With room to spare, enforce the peer limit across disjoint ranges. */
+    po->po_buf_size = XQC_QUIC_MAX_MSS;
+    for (unsigned i = 0; i < 5; ++i) {
+        xqc_recv_timestamps_info_push(path->recv_ts_info, i * 2,
+                                      conn->conn_create_time + 1 + i);
+    }
+    len = xqc_gen_ack_frame(conn, po, 1000, 0, record, NULL, 1000, &gap,
+                            &largest);
+    CU_ASSERT_EQUAL_FATAL(len, 7);
+    len += xqc_append_ack_timestamps(conn, po, len, path, record, largest);
+    xqc_test_ack_ts_input(&pi, po->po_buf, len);
+    CU_ASSERT_EQUAL(xqc_parse_ack_timestamps(&pi, conn, &ack, &ts), XQC_OK);
+    CU_ASSERT_EQUAL(ts.report_num, 3);
+    CU_ASSERT_EQUAL(ts.pkt_nums[2], 4);
+    CU_ASSERT(pi.pos == pi.last);
+
+    /* An ACK gap and a timestamp offset can both exceed 32 bits. */
+    uint64_t high = 1ULL << 34;
+    xqc_recv_record_add(record, high);
+    xqc_recv_timestamps_info_push(path->recv_ts_info, 1,
+                                  conn->conn_create_time + 9);
+    /* An evicted sample in the gap cannot be included. */
+    xqc_recv_timestamps_info_push(path->recv_ts_info, 500,
+                                  conn->conn_create_time + 12);
+    len = xqc_gen_ack_frame(conn, po, 1000, 0, record, NULL, 1000, &gap,
+                            &largest);
+    CU_ASSERT_FATAL(len > 0);
+    len += xqc_append_ack_timestamps(conn, po, len, path, record, largest);
+    xqc_test_ack_ts_input(&pi, po->po_buf, len);
+    CU_ASSERT_EQUAL(xqc_parse_ack_timestamps(&pi, conn, &ack, &ts), XQC_OK);
+    CU_ASSERT_EQUAL(ack.ranges[1].high, 99);
+    CU_ASSERT_EQUAL(ts.report_num, 1);
+    CU_ASSERT_EQUAL(ts.pkt_nums[0], 1);
+    xqc_packet_out_destroy(po);
+    xqc_h3_ctx_destroy(conn->engine);
+    xqc_engine_destroy(conn->engine);
+}
+
+static void
+xqc_test_reject_ack_ts(unsigned char *wire, size_t size, xqc_pkt_type_t type,
+                       unsigned limit, uint64_t error)
+{
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    conn->local_settings.max_receive_timestamps_per_ack = limit;
+    conn->local_settings.receive_timestamps_exponent = 1;
+    xqc_packet_in_t pi;
+    xqc_test_ack_ts_input(&pi, wire, size);
+    pi.pi_pkt.pkt_type = type;
+    CU_ASSERT_NOT_EQUAL(xqc_process_frames(conn, &pi), XQC_OK);
+    CU_ASSERT_EQUAL(conn->conn_err, error);
+    CU_ASSERT_EQUAL(pi.pi_frame_types, 0);
+    CU_ASSERT(pi.pos == wire);
+    xqc_h3_ctx_destroy(conn->engine);
+    xqc_engine_destroy(conn->engine);
+}
+
+void
+xqc_test_ack_timestamps_errors(void)
+{
+    unsigned char  empty[] = {0x83, 0x17, 0x83, 7, 1, 0, 0, 0, 0};
+    xqc_pkt_type_t one = XQC_PTYPE_SHORT_HEADER;
+    xqc_test_reject_ack_ts(empty, sizeof(empty), one, 0,
+                           TRA_PROTOCOL_VIOLATION);
+    xqc_test_reject_ack_ts(empty, sizeof(empty), XQC_PTYPE_0RTT, 1,
+                           TRA_PROTOCOL_VIOLATION);
+    xqc_test_reject_ack_ts(empty, sizeof(empty), XQC_PTYPE_HSK, 1,
+                           TRA_PROTOCOL_VIOLATION);
+    empty[3] = 9;
+    xqc_test_reject_ack_ts(empty, sizeof(empty), one, 1,
+                           TRA_PROTOCOL_VIOLATION);
+
+    unsigned char ranges[]
+        = {0x83, 0x17, 0x83, 7, 3, 0, 0, 3, 2, 0, 1, 8, 1, 2, 0, 2};
+    xqc_test_reject_ack_ts(ranges, sizeof(ranges), one, 2,
+                           TRA_PROTOCOL_VIOLATION);
+    xqc_test_reject_ack_ts(ranges, sizeof(ranges) - 1, one, 3,
+                           TRA_FRAME_ENCODING_ERROR);
+    ranges[15] = 8; /* Cumulative delta would precede the basis. */
+    xqc_test_reject_ack_ts(ranges, sizeof(ranges), one, 3,
+                           TRA_FRAME_ENCODING_ERROR);
+    ranges[15] = 2;
+    ranges[13] = 4;
+    xqc_test_reject_ack_ts(ranges, sizeof(ranges), one, 3,
+                           TRA_FRAME_ENCODING_ERROR);
+    ranges[13] = 3;
+    ranges[14] = 1;
+    xqc_test_reject_ack_ts(ranges, sizeof(ranges), one, 4,
+                           TRA_FRAME_ENCODING_ERROR);
+
+    /* A 62-bit varint can exceed the decoded limit after scaling. */
+    unsigned char overflow[]
+        = {0x83, 0x17, 0x83, 7, 2, 0, 0, 0, 1, 0, 0, 0xe0, 0, 0, 0, 0, 0, 0, 0};
+    xqc_test_reject_ack_ts(overflow, sizeof(overflow), one, 1,
+                           TRA_FRAME_ENCODING_ERROR);
+    unsigned char ecn[] = {0x83, 0x17, 0x83, 8, 7, 0, 0, 0, 1, 2};
+    xqc_test_reject_ack_ts(ecn, sizeof(ecn), one, 1, TRA_FRAME_ENCODING_ERROR);
 }

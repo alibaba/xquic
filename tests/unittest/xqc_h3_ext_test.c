@@ -227,3 +227,148 @@ xqc_test_h3_ext_bytestream_read_frees_message(void)
 #endif
     }
 }
+
+/*
+ * RFC 9114 Section 7.1: "When a stream terminates cleanly, if the last
+ * frame on the stream was truncated, this MUST be treated as a connection
+ * error of type H3_FRAME_ERROR." A bytestream ends after its DATA frame, or
+ * inside its length or its payload, with the FIN in the last read or in an
+ * empty read after it.
+ */
+void
+xqc_test_h3_ext_bytestream_fin_inside_frame(void)
+{
+    static const struct {
+        unsigned char data[4];
+        size_t        len;
+        xqc_bool_t    complete;
+    } cases[] = {
+        {{XQC_H3_FRM_DATA, 0x02, 'a', 'b'}, 4, XQC_TRUE},
+        {{XQC_H3_FRM_DATA, 0x40}, 2, XQC_FALSE},
+        {{XQC_H3_FRM_DATA, 0x05, 'a', 'b'}, 4, XQC_FALSE},
+    };
+    unsigned char            buf[sizeof(cases[0].data)];
+    xqc_connection_t        *conn;
+    xqc_stream_t            *stream;
+    xqc_h3_conn_t           *h3c;
+    xqc_h3_stream_t         *h3s;
+    xqc_h3_ext_bytestream_t *bs;
+    xqc_int_t                ret;
+    size_t                   i;
+    int                      empty_fin;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (empty_fin = 0; empty_fin <= 1; empty_fin++) {
+            conn = test_engine_connect();
+            CU_ASSERT_FATAL(conn != NULL);
+            if (conn->alpn) {
+                xqc_free(conn->alpn);
+            }
+            conn->alpn_len = strlen(XQC_ALPN_H3);
+            conn->alpn = xqc_calloc(1, conn->alpn_len + 1);
+            CU_ASSERT_FATAL(conn->alpn != NULL);
+            xqc_memcpy(conn->alpn, XQC_ALPN_H3, conn->alpn_len);
+
+            stream = xqc_create_stream_with_conn(conn, XQC_UNDEFINE_STREAM_ID,
+                                                 XQC_CLI_BID, NULL, NULL);
+            CU_ASSERT_FATAL(stream != NULL);
+            h3c = xqc_h3_conn_create(conn, NULL);
+            CU_ASSERT_FATAL(h3c != NULL);
+            h3s = xqc_h3_stream_create(h3c, stream,
+                                       XQC_H3_STREAM_TYPE_BYTESTEAM, NULL);
+            CU_ASSERT_FATAL(h3s != NULL);
+            bs = xqc_h3_ext_bytestream_create_passive(h3c, h3s, NULL);
+            CU_ASSERT_FATAL(bs != NULL);
+
+            xqc_memcpy(buf, cases[i].data, cases[i].len);
+            ret = xqc_h3_stream_process_in(h3s, buf, cases[i].len, !empty_fin);
+            if (empty_fin) {
+                CU_ASSERT(ret == XQC_OK);
+                CU_ASSERT(conn->conn_err == 0);
+                ret = xqc_h3_stream_process_in(h3s, buf, 0, XQC_TRUE);
+            }
+
+            if (cases[i].complete) {
+                CU_ASSERT(ret == XQC_OK);
+                CU_ASSERT(conn->conn_err == 0);
+
+            } else {
+                CU_ASSERT(ret < 0);
+                CU_ASSERT(XQC_CONN_ERR_CODE(conn->conn_err) == H3_FRAME_ERROR);
+                CU_ASSERT(XQC_CONN_ERR_IS_APPLICATION(conn->conn_err));
+                CU_ASSERT((conn->conn_flag & XQC_CONN_FLAG_ERROR) != 0);
+            }
+
+            xqc_h3_stream_destroy(h3s);
+            xqc_h3_conn_destroy(h3c);
+            xqc_destroy_stream(stream);
+            xqc_engine_destroy(conn->engine);
+        }
+    }
+}
+
+/*
+ * With the extension enabled, the first frame of a bidirectional stream
+ * decides its type. A stream that ends inside that frame, its type, its
+ * length or the payload of a BIDI_STREAM_TYPE frame, is cut too.
+ */
+void
+xqc_test_h3_ext_first_frame_cut_by_fin(void)
+{
+    static const struct {
+        unsigned char data[2];
+        size_t        len;
+    } cases[] = {
+        {{0x40}, 1},
+        {{XQC_H3_EXT_FRM_BIDI_STREAM_TYPE}, 1},
+        {{XQC_H3_EXT_FRM_BIDI_STREAM_TYPE, 0x01}, 2},
+    };
+    unsigned char     buf[sizeof(cases[0].data)];
+    xqc_connection_t *conn;
+    xqc_stream_t     *stream;
+    xqc_h3_conn_t    *h3c;
+    xqc_h3_stream_t  *h3s;
+    xqc_int_t         ret;
+    size_t            i;
+    int               empty_fin;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (empty_fin = 0; empty_fin <= 1; empty_fin++) {
+            conn = test_engine_connect();
+            CU_ASSERT_FATAL(conn != NULL);
+            if (conn->alpn) {
+                xqc_free(conn->alpn);
+            }
+            conn->alpn_len = strlen(XQC_ALPN_H3);
+            conn->alpn = xqc_calloc(1, conn->alpn_len + 1);
+            CU_ASSERT_FATAL(conn->alpn != NULL);
+            xqc_memcpy(conn->alpn, XQC_ALPN_H3, conn->alpn_len);
+
+            stream = xqc_create_stream_with_conn(conn, XQC_UNDEFINE_STREAM_ID,
+                                                 XQC_CLI_BID, NULL, NULL);
+            CU_ASSERT_FATAL(stream != NULL);
+            h3c = xqc_h3_conn_create(conn, NULL);
+            CU_ASSERT_FATAL(h3c != NULL);
+            h3c->flags |= XQC_H3_CONN_FLAG_EXT_ENABLED;
+            h3s = xqc_h3_stream_create(h3c, stream, XQC_H3_STREAM_TYPE_UNKNOWN,
+                                       NULL);
+            CU_ASSERT_FATAL(h3s != NULL);
+
+            xqc_memcpy(buf, cases[i].data, cases[i].len);
+            ret = xqc_h3_stream_process_in(h3s, buf, cases[i].len, !empty_fin);
+            if (empty_fin) {
+                CU_ASSERT(ret == XQC_OK);
+                CU_ASSERT(conn->conn_err == 0);
+                ret = xqc_h3_stream_process_in(h3s, buf, 0, XQC_TRUE);
+            }
+            CU_ASSERT(ret < 0);
+            CU_ASSERT(XQC_CONN_ERR_CODE(conn->conn_err) == H3_FRAME_ERROR);
+            CU_ASSERT(XQC_CONN_ERR_IS_APPLICATION(conn->conn_err));
+
+            xqc_h3_stream_destroy(h3s);
+            xqc_h3_conn_destroy(h3c);
+            xqc_destroy_stream(stream);
+            xqc_engine_destroy(conn->engine);
+        }
+    }
+}

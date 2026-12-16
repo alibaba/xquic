@@ -64,6 +64,9 @@ void xqc_test_h3_request_frame_unexpected();
 /* issue #742: RFC 9114 §4.1 request-stream frame sequence */
 void xqc_test_h3_data_after_headers_accepted();
 void xqc_test_h3_data_before_headers_rejected();
+void xqc_test_h3_request_fin_between_frames(void);
+void xqc_test_h3_request_fin_inside_frame(void);
+void xqc_test_h3_request_fin_after_blocked_headers(void);
 
 /* issue #849: RFC 9114 §7.2.5 PUSH_PROMISE sender role */
 void xqc_test_h3_server_reserved_request_frame_accepted();

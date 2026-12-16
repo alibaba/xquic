@@ -946,6 +946,62 @@ else
 fi
 }
 
+case_http3_core_h3_request_fin_after_frame()
+{
+case_test_stop_server
+clear_log
+rm -f test_session xqc_token tp_localhost h3_request_fin_server.log
+case_test_start_server ${SERVER_BIN} -l d -e -x 1028 \
+    > h3_request_fin_server.log
+sleep 1
+echo -e "HTTP/3 request ending after its DATA frame gets its response ...\c"
+${CLIENT_BIN} -s 2 -l d -t 1 -E -x 1028 > stdlog
+sent=`grep "\[h3-request-fin-test\]|truncated:0|ret:0|" stdlog`
+truncated=`grep -a "|stream ends inside a frame|" slog`
+result=`grep ">>>>>>>> pass:1" stdlog`
+errlog=`grep_err_log`
+if [ -n "$sent" ] && [ -z "$truncated" ] && [ -n "$result" ] \
+    && [ -z "$errlog" ]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "h3_request_fin_after_frame" "pass"
+else
+    echo ">>>>>>>> pass:0"
+    case_print_result "h3_request_fin_after_frame" "fail"
+fi
+}
+
+case_http3_core_h3_request_fin_inside_frame()
+{
+case_test_stop_server
+clear_log
+rm -f test_session xqc_token tp_localhost h3_request_fin_server.log
+case_test_start_server ${SERVER_BIN} -l d -e -x 1029 \
+    > h3_request_fin_server.log
+sleep 1
+echo -e "HTTP/3 request ending inside its DATA frame gets H3_FRAME_ERROR ...\c"
+${CLIENT_BIN} -s 2 -l d -t 1 -E -x 1029 > stdlog
+for wait_idx in 1 2 3 4 5 6 7 8 9 10; do
+    server_err=`grep "\[h3-request-fin-test\]|conn_err:262|" \
+        h3_request_fin_server.log`
+    [ -n "$server_err" ] && break
+    sleep 0.2
+done
+sent=`grep "\[h3-request-fin-test\]|truncated:1|ret:0|" stdlog`
+truncated=`grep -a "|stream ends inside a frame|" slog`
+wire_err=`grep -a "err:0x106" slog`
+client_err=`grep -E "(conn errno:262|conn_err:262)" stdlog`
+application_type=`grep "conn_err_type:2" stdlog`
+if [ -n "$sent" ] && [ -n "$server_err" ] && [ -n "$truncated" ] \
+    && [ -n "$wire_err" ] && [ -n "$client_err" ] \
+    && [ -n "$application_type" ]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "h3_request_fin_inside_frame" "pass"
+else
+    echo ">>>>>>>> pass:0"
+    case_print_result "h3_request_fin_inside_frame" "fail"
+fi
+}
+
 case_http3_core_h3_client_push_promise_rejected()
 {
 
@@ -1531,6 +1587,10 @@ case_test_case "h3_reserved_request_frame_accepted" --id native --mode self-repo
 case_test_case "h3_h2_reserved_request_frame_rejected" --id 1015 --mode self-reporting --run case_http3_core_h3_h2_reserved_request_frame_rejected
 case_test_case "h3_data_before_headers_rejected" --id 1021 \
     --mode self-reporting --run case_http3_core_h3_data_before_headers_rejected
+case_test_case "h3_request_fin_after_frame" --id 1028 \
+    --mode self-reporting --run case_http3_core_h3_request_fin_after_frame
+case_test_case "h3_request_fin_inside_frame" --id 1029 \
+    --mode self-reporting --run case_http3_core_h3_request_fin_inside_frame
 case_test_case "h3_client_push_promise_rejected" --id native --mode self-reporting --run case_http3_core_h3_client_push_promise_rejected
 case_test_case "h3_max_push_id_increase_accepted" --id native --mode self-reporting --run case_http3_core_h3_max_push_id_increase_accepted
 case_test_case "h3_max_push_id_decrease_rejected" --id native --mode self-reporting --run case_http3_core_h3_max_push_id_decrease_rejected

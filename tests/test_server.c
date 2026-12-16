@@ -96,6 +96,8 @@ printf_null(const char *format, ...)
 #define XQC_TEST_CASE_H3_DATA_BEFORE_HEADERS 1021
 #define XQC_TEST_CASE_H3_CUSTOM_SETTINGS_ACCEPT 1026
 #define XQC_TEST_CASE_H3_CUSTOM_SETTINGS_REJECT 1027
+#define XQC_TEST_CASE_H3_REQUEST_FIN_AFTER_FRAME 1028
+#define XQC_TEST_CASE_H3_REQUEST_FIN_INSIDE_FRAME 1029
 #define XQC_TEST_CASE_AEAD_CONFIDENTIALITY_BELOW_LIMIT 902
 #define XQC_TEST_CASE_AEAD_CONFIDENTIALITY_AT_LIMIT 903
 #define XQC_TEST_CASE_CRYPTO_PREVIOUS_LEVEL_BOUNDARY 720
@@ -1295,6 +1297,12 @@ xqc_server_h3_conn_close_notify(xqc_h3_conn_t *h3_conn, const xqc_cid_t *cid, vo
     } else if (g_test_case == XQC_TEST_CASE_H3_CLIENT_PUSH_PROMISE) {
         printf("[h3-request-frame-test]|push-promise|conn_err:%d|\n",
                stats.conn_err);
+        fflush(stdout);
+
+    } else if (g_test_case == XQC_TEST_CASE_H3_REQUEST_FIN_AFTER_FRAME
+               || g_test_case == XQC_TEST_CASE_H3_REQUEST_FIN_INSIDE_FRAME)
+    {
+        printf("[h3-request-fin-test]|conn_err:%d|\n", stats.conn_err);
         fflush(stdout);
 
     } else if (g_test_case == XQC_TEST_CASE_H3_SINGLE_VINT_VALID

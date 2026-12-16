@@ -108,6 +108,8 @@ printf_null(const char *format, ...)
 #define XQC_TEST_CASE_H3_DATA_BEFORE_HEADERS 1021
 #define XQC_TEST_CASE_H3_CUSTOM_SETTINGS_ACCEPT 1026
 #define XQC_TEST_CASE_H3_CUSTOM_SETTINGS_REJECT 1027
+#define XQC_TEST_CASE_H3_REQUEST_FIN_AFTER_FRAME 1028
+#define XQC_TEST_CASE_H3_REQUEST_FIN_INSIDE_FRAME 1029
 #define XQC_TEST_CASE_AEAD_CONFIDENTIALITY_BELOW_LIMIT 902
 #define XQC_TEST_CASE_AEAD_CONFIDENTIALITY_AT_LIMIT 903
 /* the client sets no cert_verify_cb */
@@ -4091,6 +4093,53 @@ xqc_client_try_inject_mp_frozen(user_stream_t *user_stream)
     }
 }
 
+/*
+ * RFC 9114 Section 7.1: after the request headers, a DATA frame with the 2
+ * bytes of the request body, and the FIN in the same write. Truncated, the
+ * frame announces 5 bytes and the stream ends after 2, inside the frame.
+ */
+static xqc_int_t
+xqc_client_send_test_data_fin(xqc_h3_request_t *h3_request, const char *body,
+                              size_t body_len, xqc_bool_t truncated)
+{
+    xqc_h3_stream_t *h3_stream = h3_request->h3_stream;
+    unsigned char    frame[4] = {XQC_H3_FRM_DATA, 0x02};
+    xqc_var_buf_t   *buf;
+    xqc_int_t        ret;
+
+    if (body == NULL || body_len != 2) {
+        return -XQC_EPARAM;
+    }
+    if (truncated) {
+        frame[1] = 0x05;
+    }
+    memcpy(frame + 2, body, 2);
+
+    buf = xqc_var_buf_create(sizeof(frame));
+    if (buf == NULL) {
+        return -XQC_EMALLOC;
+    }
+
+    ret = xqc_var_buf_save_data(buf, frame, sizeof(frame));
+    if (ret == XQC_OK) {
+        buf->fin_flag = 1;
+        ret = xqc_list_buf_to_tail(&h3_stream->send_buf, buf);
+    }
+
+    if (ret != XQC_OK) {
+        xqc_var_buf_free(buf);
+        return ret;
+    }
+
+    ret = xqc_h3_stream_send_buffer(h3_stream);
+    if (ret == -XQC_EAGAIN) {
+        ret = XQC_OK;
+    }
+
+    printf("[h3-request-fin-test]|truncated:%d|ret:%d|\n", truncated, ret);
+    return ret;
+}
+
 int
 xqc_client_request_send(xqc_h3_request_t *h3_request, user_stream_t *user_stream)
 {
@@ -4435,6 +4484,25 @@ xqc_client_request_send(xqc_h3_request_t *h3_request, user_stream_t *user_stream
     if (g_is_get) {
          header[0].value.iov_base = "GET";
          header[0].value.iov_len = sizeof("GET") - 1;
+    }
+
+    if (g_test_case == XQC_TEST_CASE_H3_REQUEST_FIN_AFTER_FRAME
+        || g_test_case == XQC_TEST_CASE_H3_REQUEST_FIN_INSIDE_FRAME)
+    {
+        if (user_stream->header_sent) {
+            return 0;
+        }
+
+        ret = xqc_h3_request_send_headers(h3_request, &headers, 0);
+        if (ret < 0) {
+            printf("xqc_h3_request_send_headers error %zd\n", ret);
+            return ret;
+        }
+        user_stream->header_sent = 1;
+
+        return xqc_client_send_test_data_fin(
+            h3_request, user_stream->send_body, user_stream->send_body_len,
+            g_test_case == XQC_TEST_CASE_H3_REQUEST_FIN_INSIDE_FRAME);
     }
 
     /* send header */

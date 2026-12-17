@@ -6,6 +6,9 @@
 #define XQC_CONN_TEST_H
 
 void xqc_test_conn_create();
+void xqc_test_conn_destroy_stats_null_safety(void);
+void xqc_test_engine_destroy_live_conn_requeue_guard(void);
+void xqc_test_conn_destroy_null_log_cleanup(void);
 void xqc_test_conn_client_peer_addr(void);
 void xqc_test_conn_client_peer_addr_too_long(void);
 void xqc_test_datagram_transport_param_65536(void);

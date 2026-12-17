@@ -705,6 +705,27 @@ xqc_test_moqt_session_lifecycle(void)
     CU_ASSERT_EQUAL(f.session->stream_count, XQC_MOQT_CONTROL_STREAM_COUNT);
     CU_ASSERT_FALSE(f.session->closed);
     xqc_test_moqt_destroy(&f);
+
+    /* A live transport must wake to send the application error. */
+    xqc_test_moqt_init(&f, 0);
+    xqc_moqt_session_close(f.session, XQC_MOQT_INTERNAL_ERROR);
+    CU_ASSERT_EQUAL(f.closed, 1);
+    CU_ASSERT(f.conn->conn_flag & XQC_CONN_FLAG_TICKING);
+    CU_ASSERT(f.conn->conn_flag & XQC_CONN_FLAG_ERROR);
+    xqc_test_moqt_destroy(&f);
+
+    /* Teardown still notifies the session without scheduling a new close. */
+    xqc_test_moqt_init(&f, 0);
+    xqc_engine_remove_wakeup_queue(f.engine, f.conn);
+    f.conn->conn_flag |= XQC_CONN_FLAG_DESTROYING;
+    xqc_moqt_session_close(f.session, XQC_MOQT_INTERNAL_ERROR);
+    CU_ASSERT_EQUAL(f.closed, 1);
+    CU_ASSERT_EQUAL(f.error, XQC_MOQT_INTERNAL_ERROR);
+    CU_ASSERT_FALSE(f.conn->conn_flag & XQC_CONN_FLAG_TICKING);
+    CU_ASSERT_FALSE(f.conn->conn_flag & XQC_CONN_FLAG_ERROR);
+    f.conn->conn_flag &= ~XQC_CONN_FLAG_DESTROYING;
+    xqc_engine_add_wakeup_queue(f.engine, f.conn);
+    xqc_test_moqt_destroy(&f);
 }
 
 void

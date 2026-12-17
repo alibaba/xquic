@@ -306,11 +306,13 @@ xqc_moqt_session_close(xqc_moqt_session_t *s, uint64_t error)
         return;
     }
 #endif
-    xqc_conn_close_with_error(s->conn, error);
-    /* close_with_error records the error; wake an otherwise idle connection. */
-    xqc_engine_remove_wakeup_queue(s->conn->engine, s->conn);
-    xqc_engine_add_active_queue(s->conn->engine, s->conn);
-    xqc_engine_wakeup_once(s->conn->engine);
+    if (s->conn != NULL && !(s->conn->conn_flag & XQC_CONN_FLAG_DESTROYING)) {
+        xqc_conn_close_with_error(s->conn, error);
+        /* Wake an idle connection to send the recorded error. */
+        xqc_engine_remove_wakeup_queue(s->conn->engine, s->conn);
+        xqc_engine_add_active_queue(s->conn->engine, s->conn);
+        xqc_engine_wakeup_once(s->conn->engine);
+    }
     xqc_moqt_notify_closed(s, error);
 }
 

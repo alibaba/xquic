@@ -490,6 +490,13 @@ main(int argc, char *argv[])
                         "xqc_test_rebinding_mtu_probe_response_mismatch",
                         xqc_test_rebinding_mtu_probe_response_mismatch)
         || !CU_add_test(pSuite, "xqc_test_conn_create", xqc_test_conn_create)
+        || !CU_add_test(pSuite, "xqc_test_conn_destroy_stats_null_safety",
+                        xqc_test_conn_destroy_stats_null_safety)
+        || !CU_add_test(pSuite,
+                        "xqc_test_engine_destroy_live_conn_requeue_guard",
+                        xqc_test_engine_destroy_live_conn_requeue_guard)
+        || !CU_add_test(pSuite, "xqc_test_conn_destroy_null_log_cleanup",
+                        xqc_test_conn_destroy_null_log_cleanup)
         || !CU_add_test(pSuite, "xqc_test_conn_client_peer_addr",
                         xqc_test_conn_client_peer_addr)
         || !CU_add_test(pSuite, "xqc_test_conn_client_peer_addr_too_long",

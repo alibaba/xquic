@@ -670,10 +670,12 @@ xqc_tls_destroy(xqc_tls_t *tls)
     if (tls) {
         if (tls->ssl) {
             SSL_free(tls->ssl);
+            tls->ssl = NULL;
         }
 
         for (xqc_encrypt_level_t lv = 0; lv < XQC_ENC_LEV_MAX; lv++) {
             xqc_crypto_destroy(tls->crypto[lv]);
+            tls->crypto[lv] = NULL;
         }
 
         xqc_free(tls);
@@ -1385,12 +1387,20 @@ void
 xqc_tls_get_selected_alpn(xqc_tls_t *tls, const char **out_alpn,
                           size_t *out_len)
 {
-    if (NULL == tls) {
-        return;
+    const uint8_t *alpn = NULL;
+    unsigned       len = 0;
+
+    if (tls != NULL && tls->ssl != NULL && out_alpn != NULL && out_len != NULL)
+    {
+        SSL_get0_alpn_selected(tls->ssl, &alpn, &len);
     }
 
-    SSL_get0_alpn_selected(tls->ssl, (const uint8_t **)out_alpn,
-                           (unsigned *)out_len);
+    if (out_alpn != NULL) {
+        *out_alpn = (const char *)alpn;
+    }
+    if (out_len != NULL) {
+        *out_len = len;
+    }
 }
 
 void *

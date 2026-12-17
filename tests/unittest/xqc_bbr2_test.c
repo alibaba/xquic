@@ -13,6 +13,7 @@
 #include "src/transport/xqc_multipath.h"
 #include "src/transport/xqc_send_ctl.h"
 #include "xqc_common_test.h"
+#include "xqc_test_clock.h"
 #include "xqc_bbr2_test.h"
 
 #ifdef XQC_ENABLE_BBR2
@@ -194,6 +195,157 @@ bbr2_test_probe_up_log(xqc_bool_t queuing, const char *expected)
 }
 
 #endif
+
+#ifdef XQC_ENABLE_BBR2
+
+/*
+ * Sparse traffic on a 10 ms path: one packet at a time, every 50 ms, which
+ * the peer acknowledges when its ACK timer fires, max_ack_delay (25 ms)
+ * after the packet came.
+ */
+#define XQC_BBR2_TEST_SPARSE_PATH_RTT 10000
+#define XQC_BBR2_TEST_SPARSE_ACK_DELAY 25000
+#define XQC_BBR2_TEST_SPARSE_GAP 50000
+#define XQC_BBR2_TEST_SPARSE_SEC 1000000
+
+typedef struct {
+    xqc_engine_t   *engine;
+    xqc_send_ctl_t *ctl;
+    xqc_bbr2_t     *bbr2;
+    uint64_t        delivered;
+} bbr2_sparse_path_t;
+
+static void bbr2_sparse_path_init(bbr2_sparse_path_t *p);
+static void bbr2_sparse_path_free(bbr2_sparse_path_t *p);
+static void bbr2_sparse_send(bbr2_sparse_path_t *p, xqc_usec_t rtt,
+                             uint32_t ack_delayed);
+
+/*
+ * A client connection whose BBRv2, on the test clock until
+ * bbr2_sparse_path_free(), has the path's RTT as its min_rtt and leaves
+ * DRAIN for PROBE_BW, as after a transfer.
+ */
+static void
+bbr2_sparse_path_init(bbr2_sparse_path_t *p)
+{
+    xqc_conn_settings_t   settings;
+    xqc_conn_ssl_config_t ssl_config;
+    xqc_connection_t     *conn;
+    xqc_sample_t          sampler;
+    const xqc_cid_t      *cid;
+    xqc_usec_t            now;
+
+    memset(p, 0, sizeof(*p));
+    xqc_test_clock_start();
+    p->engine = test_create_engine();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(p->engine);
+
+    memset(&settings, 0, sizeof(settings));
+    settings.proto_version = XQC_VERSION_V1;
+    settings.cong_ctrl_callback = xqc_bbr2_cb;
+
+    memset(&ssl_config, 0, sizeof(ssl_config));
+    cid = xqc_connect(p->engine, &settings, NULL, 0, "", 0, &ssl_config, NULL,
+                      0, "transport", NULL);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(cid);
+    conn = xqc_engine_conns_hash_find(p->engine, cid, 's');
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+
+    p->ctl = conn->conn_initial_path->path_send_ctl;
+    p->bbr2 = (xqc_bbr2_t *)p->ctl->ctl_cong;
+    now = xqc_test_clock_now();
+
+    p->bbr2->mode = BBR2_DRAIN;
+    p->bbr2->full_bandwidth_reached = TRUE;
+    p->bbr2->bw_hi[0] = 1250000;
+    p->bbr2->min_rtt = XQC_BBR2_TEST_SPARSE_PATH_RTT;
+    p->bbr2->min_rtt_stamp = now;
+    p->bbr2->probe_rtt_min_us = XQC_BBR2_TEST_SPARSE_PATH_RTT;
+    p->bbr2->probe_rtt_min_us_stamp = now;
+
+    memset(&sampler, 0, sizeof(sampler));
+    sampler.send_ctl = p->ctl;
+    sampler.now = now;
+    sampler.rtt = XQC_BBR2_TEST_SPARSE_PATH_RTT;
+    sampler.srtt = XQC_BBR2_TEST_SPARSE_PATH_RTT;
+    xqc_bbr2_cb.xqc_cong_ctl_on_ack_multiple_pkts(p->bbr2, &sampler);
+    CU_ASSERT_EQUAL(p->bbr2->mode, BBR2_PROBE_BW);
+}
+
+static void
+bbr2_sparse_path_free(bbr2_sparse_path_t *p)
+{
+    xqc_engine_destroy(p->engine);
+    xqc_test_clock_stop();
+}
+
+/*
+ * One packet that an application-limited sender sends alone, with nothing
+ * in flight, acknowledged rtt later by an ACK that the peer delayed or
+ * not; the next packet goes XQC_BBR2_TEST_SPARSE_GAP after this one.
+ */
+static void
+bbr2_sparse_send(bbr2_sparse_path_t *p, xqc_usec_t rtt, uint32_t ack_delayed)
+{
+    xqc_sample_t sampler;
+
+    xqc_bbr2_cb.xqc_cong_ctl_restart_from_idle(p->bbr2, p->delivered);
+
+    memset(&sampler, 0, sizeof(sampler));
+    sampler.send_ctl = p->ctl;
+    sampler.now = xqc_test_clock_now() + rtt;
+    sampler.po_sent_time = xqc_test_clock_now();
+    sampler.prior_delivered = p->delivered;
+    p->delivered += XQC_MSS;
+    sampler.total_acked = p->delivered;
+    sampler.acked = XQC_MSS;
+    sampler.delivered = XQC_MSS;
+    sampler.interval = rtt;
+    sampler.rtt = rtt;
+    sampler.is_ack_delayed = ack_delayed;
+    sampler.srtt = XQC_BBR2_TEST_SPARSE_PATH_RTT;
+    sampler.prior_inflight = XQC_MSS;
+    sampler.tx_in_flight = XQC_MSS;
+    sampler.is_app_limited = 1;
+
+    xqc_test_clock_advance(rtt);
+    xqc_bbr2_cb.xqc_cong_ctl_on_ack_multiple_pkts(p->bbr2, &sampler);
+    xqc_test_clock_advance(XQC_BBR2_TEST_SPARSE_GAP - rtt);
+}
+
+#endif
+
+/*
+ * Sparse traffic after a transfer: the peer acknowledges each packet when
+ * its ACK timer fires, so every RTT sample also holds its max_ack_delay.
+ * When the 2.5 s window of probe_rtt_min_us ends, min_rtt must keep the
+ * path's RTT rather than take such a sample, as Google's BBRv2 skips the
+ * samples of delayed ACKs there (is_ack_delayed); the first sample from an
+ * ACK sent at once replaces it, here after the path's RTT rose to 40 ms.
+ */
+void
+xqc_test_bbr2_min_rtt_delayed_ack(void)
+{
+#ifdef XQC_ENABLE_BBR2
+    bbr2_sparse_path_t p;
+    xqc_usec_t         end;
+    uint64_t           max_min_rtt = 0;
+
+    bbr2_sparse_path_init(&p);
+    end = xqc_test_clock_now() + 3 * XQC_BBR2_TEST_SPARSE_SEC;
+    while (xqc_test_clock_now() < end) {
+        bbr2_sparse_send(
+            &p, XQC_BBR2_TEST_SPARSE_PATH_RTT + XQC_BBR2_TEST_SPARSE_ACK_DELAY,
+            1);
+        max_min_rtt = xqc_max(max_min_rtt, p.bbr2->min_rtt);
+    }
+    CU_ASSERT_EQUAL(max_min_rtt, XQC_BBR2_TEST_SPARSE_PATH_RTT);
+
+    bbr2_sparse_send(&p, 4 * XQC_BBR2_TEST_SPARSE_PATH_RTT, 0);
+    CU_ASSERT_EQUAL(p.bbr2->min_rtt, 4 * XQC_BBR2_TEST_SPARSE_PATH_RTT);
+    bbr2_sparse_path_free(&p);
+#endif
+}
 
 /*
  * Fast convergence probes again after a few round trips. The wait was

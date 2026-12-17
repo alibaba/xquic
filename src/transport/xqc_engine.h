@@ -18,6 +18,7 @@
 typedef enum {
     XQC_ENG_FLAG_RUNNING    = 1 << 0,
     XQC_ENG_FLAG_NO_DESTROY = 1 << 1,
+    XQC_ENG_FLAG_DESTROYING = 1 << 2,
 } xqc_engine_flag_t;
 
 

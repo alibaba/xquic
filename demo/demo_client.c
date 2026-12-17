@@ -237,6 +237,9 @@ typedef struct xqc_demo_cli_quic_config_s {
     xqc_msec_t path1_rebind_time;
     uint8_t read_old_sockets;
 
+    /* migrate to the server's preferred address */
+    uint8_t preferred_address;
+
 } xqc_demo_cli_quic_config_t;
 
 
@@ -1846,6 +1849,8 @@ xqc_demo_cli_init_conneciton_settings(xqc_conn_settings_t* settings,
     settings->max_udp_payload_size = args->quic_cfg.max_pkt_sz;
     settings->adaptive_ack_frequency = 1;
     settings->init_max_path_id = args->quic_cfg.init_max_path_id;
+    settings->enable_preferred_address_migration
+        = args->quic_cfg.preferred_address;
     if (args->req_cfg.throttled_req != -1) {
         settings->enable_stream_rate_limit = 1;
         settings->recv_rate_bytes_per_sec = 0;
@@ -2081,7 +2086,9 @@ xqc_demo_cli_usage(int argc, char *argv[])
         "   -Y              cid retirement after x ms\n"
         "   -f              max path id\n"
         "   -5              use X25519 group as the first choice\n"
-        , prog);
+           "   -X              Migrate to the server's preferred address (RFC "
+           "9000 9.6)\n",
+           prog);
 }
 
 int
@@ -2102,7 +2109,9 @@ xqc_demo_cli_parse_args(int argc, char *argv[],
                         "v:J:"
 #endif
 #endif
-                        , long_options, NULL)) != -1)
+                             "X",
+                             long_options, NULL))
+           != -1)
     {
         switch (ch) {
 #ifdef XQC_ENABLE_WEBTRANSPORT
@@ -2419,6 +2428,11 @@ xqc_demo_cli_parse_args(int argc, char *argv[],
         case 'O':
             printf("also read from old sockets after rebinding\n");
             args->quic_cfg.read_old_sockets = 1;
+            break;
+
+        case 'X':
+            printf("migrate to the server's preferred address\n");
+            args->quic_cfg.preferred_address = 1;
             break;
 
         case 'F':

@@ -47,10 +47,14 @@ typedef enum xqc_timer_type {
     XQC_TIMER_KEY_UPDATE,
     XQC_TIMER_PMTUD_PROBING,
     XQC_TIMER_QUEUE_FIN,
+    XQC_TIMER_PREFERRED_ADDR,
 
     XQC_TIMER_N,
 
 } xqc_timer_type_t;
+
+/* the first connection timer: the path timers come before */
+#define XQC_TIMER_CONN_FIRST XQC_TIMER_CONN_IDLE
 
 typedef int32_t xqc_gp_timer_id_t;
 
@@ -222,11 +226,17 @@ xqc_timer_update(xqc_timer_manager_t *manager, xqc_timer_type_t type, xqc_usec_t
 }
 
 
+/*
+ * The timers of manager from first to before end that are due at now go
+ * off, then its general purpose timers. A connection's manager holds only
+ * connection timers, and a path's only path timers: each visits its own.
+ */
 static inline void
-xqc_timer_expire(xqc_timer_manager_t *manager, xqc_usec_t now)
+xqc_timer_expire_range(xqc_timer_manager_t *manager, xqc_timer_type_t first,
+                       xqc_timer_type_t end, xqc_usec_t now)
 {
     xqc_timer_t *timer;
-    for (xqc_timer_type_t type = 0; type < XQC_TIMER_N; ++type) {
+    for (xqc_timer_type_t type = first; type < end; ++type) {
         timer = &manager->timer[type];
         if (timer->timer_is_set && timer->expire_time <= now) {
             if (type == XQC_TIMER_CONN_IDLE) {
@@ -269,6 +279,12 @@ xqc_timer_expire(xqc_timer_manager_t *manager, xqc_usec_t now)
             }
         }
     }
+}
+
+static inline void
+xqc_timer_expire(xqc_timer_manager_t *manager, xqc_usec_t now)
+{
+    xqc_timer_expire_range(manager, 0, XQC_TIMER_N, now);
 }
 
 /*

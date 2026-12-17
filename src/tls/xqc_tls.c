@@ -8,6 +8,7 @@
 #include "xqc_ssl_cbs.h"
 #include "xqc_crypto.h"
 #include "src/common/xqc_common.h"
+#include <limits.h>
 #include <openssl/rand.h>
 #include <openssl/hmac.h>
 
@@ -16,6 +17,12 @@
 #define XQC_EARLY_DATA_TP_RESET_STREAM_AT  0
 #define XQC_EARLY_DATA_TP_LEN              1
 
+/*
+ * Offset of the legacy_session_id length byte in a ClientHello handshake
+ * message: 4-byte handshake header + 2-byte legacy_version + 32-byte random.
+ * Only BoringSSL needs it, see xqc_ssl_msg_cb().
+ */
+#define XQC_TLS_CH_SID_LEN_OFFSET 38
 
 typedef enum xqc_tls_flag_e {
     /* initial state */
@@ -33,6 +40,12 @@ typedef enum xqc_tls_flag_e {
     /* TLS is processing an incoming NewSessionTicket */
     XQC_TLS_FLAG_RECV_NST               = 1 << 2,
 
+    /*
+     * the rejected ClientHello carried a non-empty legacy_session_id. The TLS
+     * stack fails the handshake with SSL_AD_ILLEGAL_PARAMETER, which
+     * xqc_tls_send_alert() keeps from being reported as a TLS error.
+     */
+    XQC_TLS_FLAG_CH_LEGACY_SESSION_ID = 1 << 3,
 } xqc_tls_flag_t;
 
 
@@ -205,6 +218,125 @@ xqc_tls_set_alpn(SSL *ssl, const char *alpn)
     return XQC_OK;
 }
 
+
+/*
+ * RFC 9001 section 4.6. Probe a private TLS client so an unusable ticket
+ * cannot install remembered transport limits on the real connection.
+ * Only the early write callback matters. No handshake data is transmitted.
+ */
+typedef struct {
+    xqc_bool_t early_data_write_secret;
+} xqc_0rtt_validation_tls_state_t;
+
+static int
+xqc_0rtt_validation_set_read_secret(SSL *ssl, enum ssl_encryption_level_t level,
+                                    const SSL_CIPHER *cipher,
+                                    const uint8_t *secret, size_t secret_len)
+{
+    return XQC_SSL_SUCCESS;
+}
+
+static int
+xqc_0rtt_validation_set_write_secret(SSL                        *ssl,
+                                     enum ssl_encryption_level_t level,
+                                     const SSL_CIPHER           *cipher,
+                                     const uint8_t *secret, size_t secret_len)
+{
+    xqc_0rtt_validation_tls_state_t *state = SSL_get_app_data(ssl);
+    if (state != NULL && level == ssl_encryption_early_data) {
+        state->early_data_write_secret = XQC_TRUE;
+    }
+    return XQC_SSL_SUCCESS;
+}
+
+static int
+xqc_0rtt_validation_add_handshake_data(SSL                        *ssl,
+                                       enum ssl_encryption_level_t level,
+                                       const uint8_t *data, size_t len)
+{
+    return XQC_SSL_SUCCESS;
+}
+
+static int
+xqc_0rtt_validation_flush_flight(SSL *ssl)
+{
+    return XQC_SSL_SUCCESS;
+}
+
+static int
+xqc_0rtt_validation_send_alert(SSL *ssl, enum ssl_encryption_level_t level,
+                               uint8_t alert)
+{
+    return XQC_SSL_SUCCESS;
+}
+
+static SSL_QUIC_METHOD xqc_0rtt_validation_quic_method = {
+    .set_read_secret = xqc_0rtt_validation_set_read_secret,
+    .set_write_secret = xqc_0rtt_validation_set_write_secret,
+    .add_handshake_data = xqc_0rtt_validation_add_handshake_data,
+    .flush_flight = xqc_0rtt_validation_flush_flight,
+    .send_alert = xqc_0rtt_validation_send_alert,
+};
+
+xqc_bool_t
+xqc_tls_can_resume_early(const char *data, size_t len, const char *alpn,
+                         const char *sni)
+{
+    if (data == NULL || len == 0 || len > INT_MAX || alpn == NULL) {
+        return XQC_FALSE;
+    }
+
+    xqc_0rtt_validation_tls_state_t state = {0};
+    SSL_CTX                        *ctx = NULL;
+    SSL                            *ssl = NULL;
+    BIO                            *bio = BIO_new_mem_buf(data, (int)len);
+    if (bio == NULL) {
+        return XQC_FALSE;
+    }
+    SSL_SESSION *session = PEM_read_bio_SSL_SESSION(bio, NULL, 0, NULL);
+    BIO_free(bio);
+    if (session == NULL || !xqc_tls_check_session_ticket_timeout(session)
+        || !SSL_SESSION_is_resumable(session)
+        || !SSL_SESSION_has_ticket(session)
+        || !xqc_ssl_session_is_early_data_enabled(session))
+    {
+        goto end;
+    }
+
+    ctx = SSL_CTX_new(TLS_method());
+    if (ctx == NULL || !SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION)
+        || !SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION)
+        || !SSL_CTX_set1_curves_list(ctx, XQC_TLS_GROUPS)
+        || xqc_ssl_ctx_set_cipher_suites(ctx, XQC_TLS_CIPHERS) != XQC_OK)
+    {
+        goto end;
+    }
+    static const uint8_t params[] = {0};
+    ssl = SSL_new(ctx);
+    if (ssl == NULL || !SSL_set_app_data(ssl, &state)
+        || !SSL_set_quic_method(ssl, &xqc_0rtt_validation_quic_method)
+        || !SSL_set_quic_transport_params(ssl, params, sizeof(params)))
+    {
+        goto end;
+    }
+    SSL_set_connect_state(ssl);
+    const char *host = sni && *sni ? sni : "localhost";
+    if (!SSL_set_tlsext_host_name(ssl, host)
+        || xqc_tls_set_alpn(ssl, alpn) != XQC_OK
+        || !SSL_set_session(ssl, session))
+    {
+        goto end;
+    }
+    xqc_ssl_enable_max_early_data(ssl);
+    SSL_do_handshake(ssl);
+
+end:
+    SSL_free(ssl);
+    SSL_CTX_free(ctx);
+    SSL_SESSION_free(session);
+    ERR_clear_error();
+    return state.early_data_write_secret;
+}
 
 xqc_int_t
 xqc_tls_init_client_ssl(xqc_tls_t *tls, xqc_tls_config_t *cfg)
@@ -658,10 +790,12 @@ xqc_tls_destroy(xqc_tls_t *tls)
     if (tls) {
         if (tls->ssl) {
             SSL_free(tls->ssl);
+            tls->ssl = NULL;
         }
 
         for (xqc_encrypt_level_t lv = 0; lv < XQC_ENC_LEV_MAX; lv++) {
             xqc_crypto_destroy(tls->crypto[lv]);
+            tls->crypto[lv] = NULL;
         }
 
         xqc_free(tls);
@@ -959,6 +1093,44 @@ xqc_ssl_keylog_cb(const SSL *ssl, const char *line)
     }
 }
 
+/*
+ * RFC 9001 Section 8.4: a server SHOULD treat a ClientHello with a
+ * non-empty legacy_session_id as a connection error of type
+ * PROTOCOL_VIOLATION. QUIC prohibits TLS middlebox compatibility mode, and
+ * OpenSSL and BabaSSL accept the field, so the server has to reject it.
+ * The caller makes the TLS stack fail the handshake, which keeps Handshake
+ * keys from being installed, so the CONNECTION_CLOSE goes out in an Initial
+ * packet the client can decrypt.
+ */
+static void
+xqc_tls_reject_legacy_session_id(xqc_tls_t *tls, size_t session_id_len)
+{
+    xqc_log(tls->log, XQC_LOG_ERROR,
+            "|non-empty legacy_session_id in ClientHello|sid_len:%uz|",
+            session_id_len);
+    tls->flag |= XQC_TLS_FLAG_CH_LEGACY_SESSION_ID;
+    tls->cbs->transport_error_cb(TRA_PROTOCOL_VIOLATION, tls->user_data);
+}
+
+#ifndef OPENSSL_IS_BORINGSSL
+int
+xqc_ssl_client_hello_cb(SSL *ssl, int *al, void *arg)
+{
+    xqc_tls_t           *tls = (xqc_tls_t *)SSL_get_app_data(ssl);
+    const unsigned char *session_id = NULL;
+    size_t session_id_len = SSL_client_hello_get0_session_id(ssl, &session_id);
+
+    if (session_id_len == 0 || tls->cbs->transport_error_cb == NULL) {
+        return SSL_CLIENT_HELLO_SUCCESS;
+    }
+
+    /* the callback runs before any extension, ALPN or key derivation */
+    xqc_tls_reject_legacy_session_id(tls, session_id_len);
+    *al = SSL_AD_ILLEGAL_PARAMETER;
+    return SSL_CLIENT_HELLO_ERROR;
+}
+#endif
+
 void
 xqc_ssl_msg_cb(int write_p, int version, int content_type, 
     const void *buf, size_t len, SSL *ssl, void *arg)
@@ -979,6 +1151,27 @@ xqc_ssl_msg_cb(int write_p, int version, int content_type,
 
         if (*p == SSL3_MT_CLIENT_HELLO && !write_p) {
             /* Incoming ClientHello. */
+
+#ifdef OPENSSL_IS_BORINGSSL
+            /*
+             * RFC 9001 Section 8.4: a server SHOULD treat a ClientHello
+             * with a non-empty legacy_session_id as a connection error of
+             * type PROTOCOL_VIOLATION. BoringSSL offers no ClientHello
+             * callback and rejects the field itself with
+             * SSL_AD_ILLEGAL_PARAMETER, so the check only has to report the
+             * transport error; xqc_tls_send_alert() maps the alert.
+             * A message too short to hold the length byte is left to the
+             * TLS stack to reject.
+             */
+            if (tls->type == XQC_TLS_TYPE_SERVER && tls->cbs->transport_error_cb
+                && len > XQC_TLS_CH_SID_LEN_OFFSET
+                && p[XQC_TLS_CH_SID_LEN_OFFSET] > 0)
+            {
+                xqc_tls_reject_legacy_session_id(tls,
+                                                 p[XQC_TLS_CH_SID_LEN_OFFSET]);
+            }
+#endif
+
             if (tls->cbs->msg_cb) {
                 tls->cbs->msg_cb(XQC_TLS_1_3_CLIENT_HELLO,
                                  buf, len, tls->user_data);
@@ -1314,12 +1507,20 @@ void
 xqc_tls_get_selected_alpn(xqc_tls_t *tls, const char **out_alpn,
                           size_t *out_len)
 {
-    if (NULL == tls) {
-        return;
+    const uint8_t *alpn = NULL;
+    unsigned       len = 0;
+
+    if (tls != NULL && tls->ssl != NULL && out_alpn != NULL && out_len != NULL)
+    {
+        SSL_get0_alpn_selected(tls->ssl, &alpn, &len);
     }
 
-    SSL_get0_alpn_selected(tls->ssl, (const uint8_t **)out_alpn,
-                           (unsigned *)out_len);
+    if (out_alpn != NULL) {
+        *out_alpn = (const char *)alpn;
+    }
+    if (out_len != NULL) {
+        *out_len = len;
+    }
 }
 
 void *
@@ -1456,6 +1657,14 @@ xqc_tls_send_alert(SSL *ssl, enum ssl_encryption_level_t level, uint8_t alert)
 
     xqc_log(tls->log, XQC_LOG_ERROR, "|ssl alert|level:%d|alert:%d|error:%s",
             level, alert, ERR_error_string(ERR_get_error(), NULL));
+
+    if (tls->type == XQC_TLS_TYPE_SERVER
+        && (tls->flag & XQC_TLS_FLAG_CH_LEGACY_SESSION_ID)
+        && alert == SSL_AD_ILLEGAL_PARAMETER)
+    {
+        /* RFC 9001 Section 8.4 requires PROTOCOL_VIOLATION, sent above. */
+        return XQC_SSL_SUCCESS;
+    }
 
     if (tls->type == XQC_TLS_TYPE_CLIENT
         && (tls->flag & XQC_TLS_FLAG_RECV_NST)

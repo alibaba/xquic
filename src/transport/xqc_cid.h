@@ -52,6 +52,7 @@ typedef struct xqc_cid_set_inner_s {
     };
     xqc_cid_set_state_t set_state;
     uint32_t            acked_unused;
+    uint8_t             cid_ever_inserted;
 } xqc_cid_set_inner_t;
 
 typedef struct xqc_cid_set_s {

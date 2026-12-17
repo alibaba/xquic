@@ -6,6 +6,8 @@
 #include "src/common/xqc_str.h"
 #include "xqc_moqt_session.h"
 #include "src/transport/xqc_stream.h"
+#include "src/transport/xqc_transport_params.h"
+#include "src/tls/xqc_tls.h"
 
 xqc_int_t
 xqc_moqt_config_init(xqc_moqt_config_t *config, xqc_moqt_version_t version)
@@ -67,18 +69,45 @@ xqc_moqt_connect(xqc_engine_t *engine, const xqc_moqt_config_t *config,
         return NULL;
     }
 
-    /* No implicit reuse of legacy resumption state (draft-22 section 6.3.1). */
-    if (ssl_config->session_ticket_data != NULL
-        || ssl_config->session_ticket_len != 0
-        || ssl_config->transport_parameter_data != NULL
-        || ssl_config->transport_parameter_data_len != 0)
-    {
+    if (config->startup_flags & ~XQC_MOQT_STARTUP_FLAGS_MASK) {
         return NULL;
     }
 
+    xqc_conn_ssl_config_t effective = *ssl_config;
+    if (!(config->startup_flags & XQC_MOQT_EARLY_DATA)) {
+        /* No implicit reuse of legacy resumption state (section 6.3.1). */
+        if (ssl_config->session_ticket_data != NULL
+            || ssl_config->session_ticket_len != 0
+            || ssl_config->transport_parameter_data != NULL
+            || ssl_config->transport_parameter_data_len != 0)
+        {
+            return NULL;
+        }
+
+    } else {
+        xqc_transport_params_t tp;
+        xqc_init_transport_params(&tp);
+        if (effective.transport_parameter_data == NULL
+            || effective.transport_parameter_data_len == 0
+            || xqc_read_transport_params(effective.transport_parameter_data,
+                                         effective.transport_parameter_data_len,
+                                         &tp)
+                   != XQC_OK
+            || tp.max_datagram_frame_size == 0
+            || !xqc_tls_can_resume_early(effective.session_ticket_data,
+                                         effective.session_ticket_len, alpn,
+                                         server_host))
+        {
+            effective.session_ticket_data = NULL;
+            effective.session_ticket_len = 0;
+            effective.transport_parameter_data = NULL;
+            effective.transport_parameter_data_len = 0;
+        }
+    }
+
     return xqc_connect(engine, settings, token, token_len, server_host,
-                       XQC_FALSE, ssl_config, peer_addr, peer_addrlen,
-                       alpn, user_data);
+                       XQC_FALSE, &effective, peer_addr, peer_addrlen, alpn,
+                       user_data);
 }
 
 xqc_moqt_stream_t *
@@ -178,6 +207,10 @@ xqc_moqt_stream_read(xqc_stream_t *transport, void *data)
         {
             return XQC_OK;
         }
+        xqc_moqt_session_start_deferred(s);
+        if (s->closed) {
+            return XQC_OK;
+        }
         size_t limit = s->config.max_streams - (s->control_tx == NULL);
         xqc_bool_t admit = s->stream_count < limit;
         if (admit && s->control_rx == NULL && s->stream_count == limit - 1) {
@@ -208,11 +241,18 @@ xqc_moqt_stream_read(xqc_stream_t *transport, void *data)
     if (st->reading) {
         return XQC_OK;
     }
+    xqc_moqt_session_start_deferred(st->session);
+    if (st->session->closed || st->discarded) {
+        return XQC_OK;
+    }
     xqc_int_t ret = XQC_OK;
     st->reading = 1;
     while (!st->session->closed && !st->discarded) {
         size_t cap = xqc_min(sizeof(buf), XQC_MOQT_RX_LIMIT - st->rx.data_len);
-        if (cap == 0 && st->kind == XQC_MOQT_STREAM_FETCH) {
+        if (cap == 0
+            && (st->kind == XQC_MOQT_STREAM_FETCH
+                || (st->kind == XQC_MOQT_STREAM_SUBGROUP && st->deferred)))
+        {
             xqc_moqt_stream_cancel(st, XQC_MOQT_RESET_EXCESSIVE_LOAD);
             break;
         }
@@ -238,6 +278,10 @@ xqc_moqt_stream_read(xqc_stream_t *transport, void *data)
         }
         ret = xqc_moqt_stream_input(st, buf, n, fin);
         if (ret != XQC_OK || fin || n == 0) {
+            if (ret == -XQC_EMALLOC && !st->session->closed && st->discarded) {
+                /* Stream-isolated budget failure already reset this stream. */
+                ret = XQC_OK;
+            }
             break;
         }
     }
@@ -315,6 +359,12 @@ xqc_moqt_stream_closed(xqc_stream_t *transport, void *data)
          */
         return XQC_OK;
     }
+    if (transport != NULL && s->conn->conn_state == XQC_CONN_STATE_CLOSED
+        && !s->closed)
+    {
+        /* Transport teardown is not a peer FIN/reset of a MoQT stream. */
+        xqc_moqt_notify_closed(s, xqc_conn_get_errno(s->conn));
+    }
     if (!s->closed && st->kind == XQC_MOQT_STREAM_CONTROL
         && s->conn->conn_state < XQC_CONN_STATE_CLOSING)
     {
@@ -337,6 +387,10 @@ xqc_moqt_stream_closed(xqc_stream_t *transport, void *data)
         if (!st->state.data.fetch->ready) {
             return XQC_OK;
         }
+    }
+    /* Deferred Subgroup data/FIN remains bounded until SETUP/Alias arrives. */
+    if (!s->closed && !st->discarded && st->deferred) {
+        return XQC_OK;
     }
     st->discarded = 1;
     /* Reentrant callbacks may release other streams while this one closes. */

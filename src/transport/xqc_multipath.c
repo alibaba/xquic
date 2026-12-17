@@ -38,6 +38,7 @@ xqc_path_schedule_buf_destroy(xqc_path_ctx_t *path)
     }
 
     path->path_schedule_bytes = 0;
+    path->path_schedule_copies = 0;
 }
 
 void
@@ -48,6 +49,7 @@ xqc_path_schedule_buf_pre_destroy(xqc_send_queue_t *send_queue, xqc_path_ctx_t *
     }
 
     path->path_schedule_bytes = 0;
+    path->path_schedule_copies = 0;
 }
 
 void 
@@ -103,6 +105,19 @@ xqc_path_create(xqc_connection_t *conn, xqc_cid_t *scid, xqc_cid_t *dcid, uint64
     path->app_path_status_send_seq_num = 0;
     path->app_path_status_recv_seq_num = 0;
     path->path_id = path_id;
+
+    /*
+     * RFC 9000 Section 8.2.1 requires unpredictable challenge data.
+     * Generate it before claiming either CID so a failed read can be retried.
+     */
+    if (path_id != XQC_INITIAL_PATH_ID) {
+        xqc_int_t ret = xqc_generate_path_challenge_data(conn, path);
+        if (ret != XQC_OK) {
+            xqc_log(conn->log, XQC_LOG_ERROR,
+                    "|xqc_generate_path_challenge_data error|%d|", ret);
+            goto err;
+        }
+    }
 
     path->path_pn_ctl = xqc_pn_ctl_create(conn);
     if (path->path_pn_ctl == NULL) {
@@ -600,13 +615,6 @@ xqc_path_init(xqc_path_ctx_t *path, xqc_connection_t *conn)
         conn->validated_path_count++;
 
     } else {
-        /* generate random data for path challenge, store it to validate path_response */
-        ret = xqc_generate_path_challenge_data(conn, path);
-        if (ret != XQC_OK) {
-            xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_generate_path_challenge_data error|%d|", ret);
-            return ret;
-        }
-
         /* write path challenge frame & send immediately */
         ret = xqc_write_path_challenge_frame_to_packet(conn, path, path->app_path_status == XQC_APP_PATH_STATUS_STANDBY);
         if (ret != XQC_OK) {
@@ -982,8 +990,11 @@ xqc_conn_destroy_paths_list(xqc_connection_t *conn)
 
     xqc_list_for_each_safe(pos, next, &conn->conn_paths_list) {
         path = xqc_list_entry(pos, xqc_path_ctx_t, path_list);
+        xqc_list_del_init(&path->path_list);
         xqc_path_destroy(path);
     }
+
+    conn->conn_initial_path = NULL;
 }
 
 xqc_path_ctx_t *
@@ -1066,12 +1077,13 @@ xqc_conn_path_metrics_print(xqc_connection_t *conn, xqc_conn_stats_t *stats)
 
     xqc_list_for_each_safe(pos, next, &conn->conn_paths_list) {
         path = xqc_list_entry(pos, xqc_path_ctx_t, path_list);
-        if (path->path_state >= XQC_PATH_STATE_ACTIVE && paths_num < XQC_MAX_PATHS_COUNT) {
+        if (path == NULL || path->path_send_ctl == NULL) {
+            continue;
+        }
 
-            if (path == NULL || path->path_send_ctl == NULL) {
-                continue;
-            }
-
+        if (path->path_state >= XQC_PATH_STATE_ACTIVE
+            && paths_num < XQC_MAX_PATHS_COUNT)
+        {
             stats->paths_info[paths_num].path_id = path->path_id;
             stats->paths_info[paths_num].path_pkt_recv_count = path->path_send_ctl->ctl_recv_count;
             stats->paths_info[paths_num].path_pkt_send_count = path->path_send_ctl->ctl_send_count;
@@ -1117,7 +1129,9 @@ xqc_request_path_metrics_print(xqc_connection_t *conn, xqc_h3_stream_t *h3_strea
             uint64_t send_bytes = h3_stream->paths_info[path->path_id].path_send_bytes;
             uint64_t recv_bytes = h3_stream->paths_info[path->path_id].path_recv_bytes;
 
-            h3_stream->paths_info[path->path_id].path_srtt = path->path_send_ctl->ctl_srtt;
+            h3_stream->paths_info[path->path_id].path_srtt
+                = path->path_send_ctl != NULL ? path->path_send_ctl->ctl_srtt
+                                              : 0;
             h3_stream->paths_info[path->path_id].path_app_status = path->app_path_status;
 
             if (send_bytes > 0 || recv_bytes > 0) {
@@ -1192,6 +1206,9 @@ xqc_stream_path_metrics_print(xqc_connection_t *conn, xqc_stream_t *stream, char
             }
 
             send_ctl = path->path_send_ctl;
+            if (send_ctl == NULL || send_ctl->ctl_cong_callback == NULL) {
+                continue;
+            }
 
             cwnd = send_ctl->ctl_cong_callback->xqc_cong_ctl_get_cwnd(send_ctl->ctl_cong);
 
@@ -1270,6 +1287,9 @@ xqc_path_send_buffer_append(xqc_path_ctx_t *path, xqc_packet_out_t *packet_out, 
 
     if (!(packet_out->po_flag & XQC_POF_IN_PATH_BUF_LIST)) {
         packet_out->po_flag |= XQC_POF_IN_PATH_BUF_LIST;
+        if (packet_out->po_origin) {
+            path->path_schedule_copies++;
+        }
 
         packet_out->po_cc_size = packet_out->po_used_size;
         if (XQC_IS_ACK_ELICITING(packet_out->po_frame_types)) {
@@ -1285,6 +1305,9 @@ xqc_path_send_buffer_remove(xqc_path_ctx_t *path, xqc_packet_out_t *packet_out)
 
     if (packet_out->po_flag & XQC_POF_IN_PATH_BUF_LIST) {
         packet_out->po_flag &= ~XQC_POF_IN_PATH_BUF_LIST;
+        if (packet_out->po_origin) {
+            path->path_schedule_copies--;
+        }
 
         if (XQC_IS_ACK_ELICITING(packet_out->po_frame_types)) {
             path->path_schedule_bytes -= packet_out->po_cc_size;
@@ -1601,8 +1624,7 @@ xqc_path_get_local_addr(xqc_connection_t *conn, uint64_t path_id,
     return XQC_OK;
 }
 
-
-void 
+void
 xqc_path_record_info(xqc_path_ctx_t *path, xqc_path_info_t *path_info)
 {
     if (path_info == NULL) {
@@ -1618,26 +1640,40 @@ xqc_path_record_info(xqc_path_ctx_t *path, xqc_path_info_t *path_info)
     path_info->path_id = path->path_id;
     path_info->path_state = (uint8_t)path->path_state;
     path_info->app_path_status = (uint8_t)path->app_path_status;
-    path_info->path_bytes_send = path->path_send_ctl->ctl_bytes_send;
-    path_info->path_bytes_recv = path->path_send_ctl->ctl_bytes_recv;
 
-    path_info->path_create_time = (path->path_create_time - path->parent_conn->conn_create_time)/1000;
-    if (path->path_destroy_time > 0) {
-        path_info->path_destroy_time = (path->path_destroy_time - path->parent_conn->conn_create_time)/1000;
+    if (path->parent_conn != NULL) {
+        if (path->path_create_time > path->parent_conn->conn_create_time) {
+            path_info->path_create_time
+                = (path->path_create_time - path->parent_conn->conn_create_time)
+                  / 1000;
+        }
+        if (path->path_destroy_time > path->parent_conn->conn_create_time) {
+            path_info->path_destroy_time
+                = (path->path_destroy_time
+                   - path->parent_conn->conn_create_time)
+                  / 1000;
+        }
     }
 
     path_info->standby_probe_count = path->standby_probe_count;
-    path_info->app_path_status_changed_count = path->app_path_status_changed_count;
+    path_info->app_path_status_changed_count
+        = path->app_path_status_changed_count;
 
-    path_info->pkt_recv_cnt = path->path_send_ctl->ctl_recv_count;
-    path_info->pkt_send_cnt = path->path_send_ctl->ctl_send_count;
-    path_info->dgram_recv_cnt = path->path_send_ctl->ctl_dgram_recv_count;
-    path_info->dgram_send_cnt = path->path_send_ctl->ctl_dgram_send_count;
-    path_info->red_dgram_recv_cnt = path->path_send_ctl->ctl_reinj_dgram_recv_count;
-    path_info->red_dgram_send_cnt = path->path_send_ctl->ctl_reinj_dgram_send_count;
-    path_info->srtt = path->path_send_ctl->ctl_srtt;
-    path_info->loss_cnt = path->path_send_ctl->ctl_lost_count;
-    path_info->tlp_cnt = path->path_send_ctl->ctl_tlp_count;
+    if (path->path_send_ctl != NULL) {
+        path_info->path_bytes_send = path->path_send_ctl->ctl_bytes_send;
+        path_info->path_bytes_recv = path->path_send_ctl->ctl_bytes_recv;
+        path_info->pkt_recv_cnt = path->path_send_ctl->ctl_recv_count;
+        path_info->pkt_send_cnt = path->path_send_ctl->ctl_send_count;
+        path_info->dgram_recv_cnt = path->path_send_ctl->ctl_dgram_recv_count;
+        path_info->dgram_send_cnt = path->path_send_ctl->ctl_dgram_send_count;
+        path_info->red_dgram_recv_cnt
+            = path->path_send_ctl->ctl_reinj_dgram_recv_count;
+        path_info->red_dgram_send_cnt
+            = path->path_send_ctl->ctl_reinj_dgram_send_count;
+        path_info->srtt = path->path_send_ctl->ctl_srtt;
+        path_info->loss_cnt = path->path_send_ctl->ctl_lost_count;
+        path_info->tlp_cnt = path->path_send_ctl->ctl_tlp_count;
+    }
 }
 
 xqc_bool_t 

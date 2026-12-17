@@ -175,6 +175,9 @@ xqc_encrypt_level_t xqc_tls_get_read_level(xqc_tls_t *tls);
  */
 xqc_bool_t xqc_tls_is_ready_to_send_early_data(xqc_tls_t *tls);
 
+xqc_bool_t xqc_tls_can_resume_early(const char *data, size_t len,
+                                    const char *alpn, const char *sni);
+
 /**
  * @brief check if early data is accepted
  */

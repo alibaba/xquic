@@ -6,6 +6,9 @@
 #define XQC_CONN_TEST_H
 
 void xqc_test_conn_create();
+void xqc_test_conn_destroy_stats_null_safety(void);
+void xqc_test_engine_destroy_live_conn_requeue_guard(void);
+void xqc_test_conn_destroy_null_log_cleanup(void);
 void xqc_test_conn_client_peer_addr(void);
 void xqc_test_conn_client_peer_addr_too_long(void);
 void xqc_test_datagram_transport_param_65536(void);
@@ -31,12 +34,16 @@ void xqc_test_conn_sched_min_srtt_skips_inactive_paths(void);
 /* RFC 9000 §20.1 CRYPTO_ERROR dynamic construction */
 void xqc_test_conn_tls_error_cb_constructs_crypto_error();
 void xqc_test_conn_crypto_error_base_value();
+void xqc_test_burst_pacing_charges_in_flight_only(void);
 void xqc_test_transport_error_code_passthrough(void);
 void xqc_test_0rtt_error_wire_codes(void);
 void xqc_test_conn_close_transport_crypto_namespace(void);
 void xqc_test_conn_session_ticket_saved(void);
 void xqc_test_conn_session_ticket_without_save_session_cb(void);
 void xqc_test_conn_close_application_namespace(void);
+void xqc_test_conn_linger_close_extended_by_ack(void);
+void xqc_test_conn_linger_close_not_shortened(void);
+void xqc_test_conn_linger_close_timeout_kept(void);
 void xqc_test_conn_close_reason_phrase(void);
 void xqc_test_conn_close_reason_no_space(void);
 void xqc_test_conn_close_reason_too_long(void);

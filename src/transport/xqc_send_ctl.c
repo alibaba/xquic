@@ -1001,7 +1001,13 @@ xqc_send_ctl_on_ack_received(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc
     }
 
     if (update_largest_ack && has_ack_eliciting && ack_on_same_path) {
-        if (!ignore_rtt) {
+        if (ack_recv_time < send_ctl->ctl_largest_acked_sent_time[pns]) {
+            /* the clock went backwards since the packet was sent: no sample */
+            xqc_log(conn->log, XQC_LOG_WARN,
+                    "|clock went backwards|ack_recv_time:%ui|sent_time:%ui|",
+                    ack_recv_time, send_ctl->ctl_largest_acked_sent_time[pns]);
+
+        } else if (!ignore_rtt) {
             /* 更新 ctl_latest_rtt */
             send_ctl->ctl_latest_rtt = ack_recv_time - send_ctl->ctl_largest_acked_sent_time[pns];
             /* 更新rtt */
@@ -1043,6 +1049,10 @@ xqc_send_ctl_on_ack_received(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc
 
     xqc_log(conn->log, XQC_LOG_DEBUG, "|xqc_send_ctl_set_loss_detection_timer|acked|pto_count:%ud|", send_ctl->ctl_pto_count);
     xqc_send_ctl_set_loss_detection_timer(send_ctl);
+
+    if (has_ack_eliciting) {
+        xqc_conn_extend_linger_close(conn, ack_recv_time);
+    }
 
     /* Clear app-limited field if the bubble is gone. */
     /* @NOTE: we need to clear it for Cubic/Reno as well. */
@@ -1533,7 +1543,9 @@ xqc_send_ctl_in_persistent_congestion(xqc_send_ctl_t *send_ctl, xqc_packet_out_t
     if (send_ctl->ctl_pto_count >= XQC_CONSECUTIVE_PTO_THRESH) {
         xqc_usec_t duration = (send_ctl->ctl_srtt + xqc_max(send_ctl->ctl_rttvar << 2, XQC_kGranularity * 1000)
             + send_ctl->ctl_conn->remote_settings.max_ack_delay * 1000) * XQC_kPersistentCongestionThreshold;
-        if (now - largest_lost->po_sent_time > duration) {
+        if (now > largest_lost->po_sent_time
+            && now - largest_lost->po_sent_time > duration)
+        {
             return XQC_TRUE;
         }
     }
@@ -1844,8 +1856,14 @@ xqc_send_ctl_set_loss_detection_timer(xqc_send_ctl_t *send_ctl)
     xqc_usec_t now = xqc_monotonic_timestamp();
     xqc_usec_t interval = 0;
 
+    /*
+     * A deadline that has passed fires at once, but 1 us from now rather
+     * than at now: when OnLossDetectionTimeout re-arms the timer from its
+     * callback, xqc_timer_expire() unsets a timer that expires at its now,
+     * which left the packets in flight without a loss detection timer.
+     */
     xqc_usec_t loss_time = xqc_send_ctl_get_earliest_loss_time(send_ctl, &pns);
-    interval = (loss_time > now) ? (loss_time - now) : 0;
+    interval = (loss_time > now) ? (loss_time - now) : 1;
     if (loss_time != 0) {
         xqc_log(conn->log, XQC_LOG_DEBUG, "|xqc_timer_set|earliest loss time|XQC_TIMER_LOSS_DETECTION|"
                 "conn:%p|path:%ui|pns:%d|expire:%ui|now:%ui|interval:%ui|", conn, path->path_id, pns, loss_time, now, interval);
@@ -1875,7 +1893,7 @@ xqc_send_ctl_set_loss_detection_timer(xqc_send_ctl_t *send_ctl)
 
     /* get PTO timeout and update loss detection timer */
     xqc_usec_t timeout = xqc_send_ctl_get_pto_time_and_space(send_ctl, now, &pns);
-    interval = (timeout > now) ? (timeout - now) : 0;
+    interval = (timeout > now) ? (timeout - now) : 1;
     xqc_timer_set(&send_ctl->path_timer_manager, XQC_TIMER_LOSS_DETECTION, now, interval);
 
     xqc_log(conn->log, XQC_LOG_DEBUG, "|xqc_timer_set|update|PTO|XQC_TIMER_LOSS_DETECTION"

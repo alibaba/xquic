@@ -54,6 +54,18 @@ To disable qlog, using "--qlog_disable":
 ```
 
 ### JSON format serialization
+
+Use [qlog_parser.py](../scripts/qlog_parser.py) to convert XQUIC event logs
+to qlog JSON. The script sets `qlog_version` to `0.4` by default, as defined in
+[draft-ietf-quic-qlog-main-schema-07, Section 3](https://www.ietf.org/archive/id/draft-ietf-quic-qlog-main-schema-07.html#section-3).
+
+The script converts a subset of events and fields in `connectivity`, `quic`,
+`recovery`, and `h3`. It skips `security` and `qpack` events. See `parse_line()`
+in the script for the supported events.
+
+From the build directory, specify the client log with `--clog`, the server log
+with `--slog`, or both as shown below.
+
 ```shell
 python ../scripts/qlog_parser.py --clog clog --slog slog --qlog_path demo_qlog.json
 ```

@@ -694,6 +694,8 @@ int main(int argc, char *argv[])
     xqc_mini_cli_args_t *args = NULL;
     xqc_mini_cli_user_conn_t *user_conn = NULL;
 
+    int status = EXIT_FAILURE;
+
     args = calloc(1, sizeof(xqc_mini_cli_args_t));
     if (args == NULL) {
         printf("[error] calloc args failed\n");
@@ -730,16 +732,22 @@ int main(int argc, char *argv[])
     }
 
     /* cli main process: build connection, process request, etc. */
-    xqc_mini_cli_main_process(user_conn, ctx);
+    ret = xqc_mini_cli_main_process(user_conn, ctx);
+    if (ret < 0) {
+        goto exit;
+    }
 
     /* start event loop */
     event_base_dispatch(ctx->eb);
+    status = EXIT_SUCCESS;
 
 exit:
     xqc_engine_destroy(ctx->engine);
-    xqc_mini_cli_on_connection_finish(user_conn);
+    if (user_conn) {
+        xqc_mini_cli_on_connection_finish(user_conn);
+        xqc_mini_cli_free_user_conn(user_conn);
+    }
     xqc_mini_cli_free_ctx(ctx);
-    xqc_mini_cli_free_user_conn(user_conn);
 
-    return 0;
+    return status;
 }

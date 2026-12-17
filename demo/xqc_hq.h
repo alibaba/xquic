@@ -140,6 +140,11 @@ xqc_hq_request_send_req(xqc_hq_request_t *hqr, const char *resource);
 ssize_t
 xqc_hq_request_recv_req(xqc_hq_request_t *hqr, char *res_buf, size_t buf_sz, uint8_t *fin);
 
+/*
+ * Return sent response bytes, 0 when the stream cannot take any now, or a
+ * negative error. A FIN without data that the stream cannot take now
+ * returns -XQC_EAGAIN, since 0 also reports one that was sent.
+ */
 ssize_t
 xqc_hq_request_send_rsp(xqc_hq_request_t *hqr, const uint8_t *res_buf, size_t res_buf_len,
     uint8_t fin);

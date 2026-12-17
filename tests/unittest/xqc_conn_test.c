@@ -17,6 +17,7 @@
 #include "src/common/xqc_str.h"
 #include "src/common/xqc_list.h"
 #include "src/common/xqc_time.h"
+#include "src/http3/xqc_h3_stream.h"
 #include "src/congestion_control/xqc_new_reno.h"
 #include "xqc_common_test.h"
 #include "xqc_test_clock.h"
@@ -154,6 +155,220 @@ xqc_test_conn_create()
     const xqc_cid_t *cid = test_cid_connect(engine);
     CU_ASSERT_NOT_EQUAL(cid, NULL);
 
+    xqc_engine_destroy(engine);
+}
+
+typedef struct {
+    xqc_connection_t *sibling;
+    unsigned          stream_closes;
+    unsigned          conn_closes;
+    unsigned          timers;
+} xqc_test_destroy_ctx_t;
+
+static void          xqc_test_destroy_timer(xqc_usec_t delay, void *data);
+static void          xqc_test_destroy_reenter(xqc_connection_t *conn);
+static xqc_int_t     xqc_test_destroy_stream_close(xqc_stream_t *stream,
+                                                   void         *data);
+static xqc_int_t     xqc_test_destroy_close(xqc_connection_t *conn,
+                                            const xqc_cid_t *cid, void *data,
+                                            void *proto_data);
+static xqc_stream_t *xqc_test_destroy_stream(xqc_connection_t       *conn,
+                                             xqc_test_destroy_ctx_t *ctx);
+
+static void
+xqc_test_destroy_timer(xqc_usec_t delay, void *data)
+{
+    xqc_test_destroy_ctx_t *ctx = data;
+    ctx->timers++;
+}
+
+static void
+xqc_test_destroy_reenter(xqc_connection_t *conn)
+{
+    xqc_engine_t *engine = conn->engine;
+
+    CU_ASSERT_EQUAL(conn->conn_state, XQC_CONN_STATE_CLOSED);
+    CU_ASSERT((conn->conn_flag & XQC_CONN_FLAG_DESTROYING) != 0);
+    CU_ASSERT_EQUAL(xqc_conn_close(engine, &conn->scid_set.user_scid), XQC_OK);
+    xqc_engine_add_active_queue(engine, conn);
+    xqc_engine_add_wakeup_queue(engine, conn);
+    xqc_conn_continue_send_by_conn(conn);
+    xqc_engine_conn_logic(engine, conn);
+    CU_ASSERT_FALSE(conn->conn_flag & XQC_CONN_FLAG_TICKING);
+    CU_ASSERT_FALSE(conn->conn_flag & XQC_CONN_FLAG_WAIT_WAKEUP);
+    xqc_conn_destroy(conn);
+}
+
+static xqc_int_t
+xqc_test_destroy_stream_close(xqc_stream_t *stream, void *data)
+{
+    xqc_test_destroy_ctx_t *ctx = data;
+    ctx->stream_closes++;
+    xqc_test_destroy_reenter(stream->stream_conn);
+    return XQC_OK;
+}
+
+static xqc_int_t
+xqc_test_destroy_close(xqc_connection_t *conn, const xqc_cid_t *cid, void *data,
+                       void *proto_data)
+{
+    xqc_test_destroy_ctx_t *ctx = proto_data;
+    xqc_conn_stats_t        stats = xqc_conn_get_stats(conn->engine, cid);
+
+    ctx->conn_closes++;
+    CU_ASSERT_EQUAL(ctx->stream_closes, ctx->conn_closes);
+    CU_ASSERT_STRING_EQUAL(stats.alpn, "-1");
+    xqc_test_destroy_reenter(conn);
+    if (conn->engine->eng_flag & XQC_ENG_FLAG_DESTROYING) {
+        xqc_engine_finish_send(conn->engine);
+        CU_ASSERT_PTR_NULL(test_cid_connect(conn->engine));
+    }
+
+    if (ctx->sibling != NULL) {
+        xqc_connection_t *sibling = ctx->sibling;
+        ctx->sibling = NULL;
+        CU_ASSERT_PTR_NOT_EQUAL(conn, sibling);
+        CU_ASSERT(sibling->conn_flag & XQC_CONN_FLAG_WAIT_WAKEUP);
+        xqc_conn_close(conn->engine, &sibling->scid_set.user_scid);
+        CU_ASSERT(sibling->conn_flag & XQC_CONN_FLAG_TICKING);
+    }
+    return XQC_OK;
+}
+
+static xqc_stream_t *
+xqc_test_destroy_stream(xqc_connection_t *conn, xqc_test_destroy_ctx_t *ctx)
+{
+    conn->app_proto_cbs.conn_cbs.conn_close_notify = xqc_test_destroy_close;
+    conn->app_proto_cbs.stream_cbs.stream_close_notify
+        = xqc_test_destroy_stream_close;
+    conn->proto_data = ctx;
+    conn->conn_flag |= XQC_CONN_FLAG_UPPER_CONN_EXIST;
+    return xqc_create_stream_with_conn(conn, XQC_UNDEFINE_STREAM_ID,
+                                       XQC_CLI_BID, NULL, ctx);
+}
+
+void
+xqc_test_conn_destroy_stats_null_safety(void)
+{
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    xqc_path_ctx_t *path = conn->conn_initial_path;
+    CU_ASSERT_PTR_NOT_NULL_FATAL(path);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(path->path_send_ctl);
+    xqc_test_destroy_ctx_t ctx = {0};
+    xqc_stream_t          *stream = xqc_test_destroy_stream(conn, &ctx);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+
+    xqc_path_info_t     info;
+    xqc_h3_stream_t     h3 = {0};
+    xqc_request_stats_t request = {0};
+    xqc_conn_stats_t    stats = {0};
+    char                metrics[512] = {0};
+    const char         *alpn = "stale";
+    size_t              len = SIZE_MAX;
+
+    conn->enable_multipath = 1;
+    path->path_send_ctl->ctl_bytes_send = 1234;
+    path->path_send_ctl->ctl_bytes_recv = 5678;
+    path->path_send_ctl->ctl_srtt = 90;
+    xqc_path_record_info(path, &info);
+    CU_ASSERT_EQUAL(info.path_bytes_send, 1234);
+    CU_ASSERT_EQUAL(info.path_bytes_recv, 5678);
+    xqc_request_path_metrics_print(conn, &h3, &request);
+    CU_ASSERT_EQUAL(h3.paths_info[0].path_srtt, 90);
+    xqc_stream_path_metrics_print(conn, stream, metrics, sizeof(metrics));
+    CU_ASSERT_EQUAL(metrics[0], '#');
+
+    xqc_tls_get_selected_alpn(conn->tls, &alpn, &len);
+    CU_ASSERT_EQUAL(len, 0);
+    alpn = "stale";
+    len = SIZE_MAX;
+    xqc_tls_get_selected_alpn(NULL, &alpn, &len);
+    CU_ASSERT_PTR_NULL(alpn);
+    CU_ASSERT_EQUAL(len, 0);
+    len = SIZE_MAX;
+    xqc_tls_get_selected_alpn(conn->tls, NULL, &len);
+    CU_ASSERT_EQUAL(len, 0);
+
+    xqc_send_ctl_destroy(path->path_send_ctl);
+    path->path_send_ctl = NULL;
+    xqc_tls_destroy(conn->tls);
+    conn->tls = NULL;
+    xqc_path_record_info(path, &info);
+    CU_ASSERT_EQUAL(info.path_id, path->path_id);
+    CU_ASSERT_EQUAL(info.path_bytes_send, 0);
+    CU_ASSERT_EQUAL(info.path_bytes_recv, 0);
+    xqc_request_path_metrics_print(conn, &h3, &request);
+    CU_ASSERT_EQUAL(h3.paths_info[0].path_srtt, 0);
+    metrics[0] = '\0';
+    xqc_stream_path_metrics_print(conn, stream, metrics, sizeof(metrics));
+    CU_ASSERT_EQUAL(metrics[0], '\0');
+    xqc_conn_get_stats_internal(conn, &stats);
+    CU_ASSERT_STRING_EQUAL(stats.alpn, "-1");
+    CU_ASSERT(stats.conn_info[0] != '\0');
+
+    xqc_engine_destroy(conn->engine);
+    CU_ASSERT_EQUAL(ctx.stream_closes, 1);
+    CU_ASSERT_EQUAL(ctx.conn_closes, 1);
+}
+
+void
+xqc_test_engine_destroy_live_conn_requeue_guard(void)
+{
+    xqc_engine_t *engine = test_create_engine();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(engine);
+    xqc_test_destroy_ctx_t ctx = {0};
+
+    /*
+     * The first wakeup callback moves the second connection to the active
+     * queue after the engine has already drained it.
+     */
+    for (unsigned i = 0; i < 2; i++) {
+        const xqc_cid_t *cid = test_cid_connect(engine);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(cid);
+        xqc_connection_t *conn = xqc_engine_get_conn_by_scid(engine, cid);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+        conn->conn_state = XQC_CONN_STATE_ESTABED;
+        CU_ASSERT_PTR_NOT_NULL_FATAL(xqc_test_destroy_stream(conn, &ctx));
+        xqc_engine_remove_wakeup_queue(engine, conn);
+        xqc_engine_remove_active_queue(engine, conn);
+        conn->next_tick_time = i + 1;
+        CU_ASSERT_EQUAL(xqc_engine_add_wakeup_queue(engine, conn), XQC_OK);
+        if (i == 1) {
+            ctx.sibling = conn;
+        }
+    }
+
+    engine->eng_callback.set_event_timer = xqc_test_destroy_timer;
+    engine->user_data = &ctx;
+    xqc_engine_destroy(engine);
+    CU_ASSERT_EQUAL(ctx.stream_closes, 2);
+    CU_ASSERT_EQUAL(ctx.conn_closes, 2);
+    CU_ASSERT_EQUAL(ctx.timers, 0);
+}
+
+void
+xqc_test_conn_destroy_null_log_cleanup(void)
+{
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    xqc_engine_t          *engine = conn->engine;
+    xqc_test_destroy_ctx_t ctx = {0};
+    CU_ASSERT_PTR_NOT_NULL_FATAL(xqc_test_destroy_stream(conn, &ctx));
+
+    xqc_log_t *log = conn->log;
+    conn->log = NULL;
+    /* The writable stream keeps the connection active until the next tick. */
+    CU_ASSERT_FATAL(conn->conn_flag & XQC_CONN_FLAG_TICKING);
+    xqc_conn_destroy(conn);
+    CU_ASSERT_EQUAL(ctx.conn_closes, 0);
+    CU_ASSERT_EQUAL(conn->conn_state, XQC_CONN_STATE_CLOSED);
+    CU_ASSERT((conn->conn_flag & XQC_CONN_FLAG_DESTROYING) == 0);
+    xqc_engine_main_logic(engine);
+    xqc_log_release(log);
+    CU_ASSERT_EQUAL(ctx.stream_closes, 1);
+    CU_ASSERT_EQUAL(ctx.conn_closes, 1);
+    CU_ASSERT_PTR_NOT_NULL(test_cid_connect(engine));
     xqc_engine_destroy(engine);
 }
 
@@ -1139,6 +1354,69 @@ xqc_test_conn_crypto_error_base_value()
 }
 
 
+/* a value of last_sent_time that the pacer never sets itself */
+#define XQC_TEST_BURST_PACING_MARK 1
+#define XQC_TEST_BURST_PACING_PKT_SIZE 100
+
+/* static in xqc_conn.c in all but name */
+void xqc_on_packets_send_burst(xqc_connection_t *conn, xqc_path_ctx_t *path,
+                               ssize_t sent, xqc_usec_t now,
+                               xqc_send_type_t send_type);
+
+/*
+ * the sendmmsg sender has sent a packet with these frames, the first of the
+ * high priority buffer of the path
+ */
+static void
+xqc_test_burst_pacing_sent(xqc_connection_t    *conn,
+                           xqc_frame_type_bit_t frame_types)
+{
+    xqc_path_ctx_t  *path = conn->conn_initial_path;
+    xqc_list_head_t *buf
+        = &path->path_schedule_buf[XQC_SEND_TYPE_NORMAL_HIGH_PRI];
+    xqc_packet_out_t *po = xqc_packet_out_get_and_insert_send(
+        conn->conn_send_queue, XQC_PTYPE_INIT);
+
+    CU_ASSERT_PTR_NOT_NULL_FATAL(po);
+    CU_ASSERT_FATAL(xqc_list_empty(buf));
+    po->po_pkt.pkt_pns = XQC_PNS_INIT;
+    po->po_frame_types = frame_types;
+    po->po_used_size = XQC_TEST_BURST_PACING_PKT_SIZE;
+    xqc_path_send_buffer_append(path, po, buf);
+    xqc_on_packets_send_burst(conn, path, 1, xqc_test_clock_now(),
+                              XQC_SEND_TYPE_NORMAL_HIGH_PRI);
+    CU_ASSERT(xqc_list_empty(buf));
+}
+
+/*
+ * RFC 9002 Section 7.7: the pacer spreads the in-flight packets, and does
+ * not delay ACK-only ones, so these do not use its budget either. As the
+ * per-packet sender does, the sendmmsg sender charges the pacer only with
+ * the packets in flight.
+ */
+void
+xqc_test_burst_pacing_charges_in_flight_only(void)
+{
+    xqc_connection_t *conn;
+    xqc_pacing_t     *pacing;
+
+    xqc_test_clock_start();
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    pacing = &conn->conn_initial_path->path_send_ctl->ctl_pacing;
+    pacing->pacing_on = 1;
+    pacing->last_sent_time = XQC_TEST_BURST_PACING_MARK;
+
+    xqc_test_burst_pacing_sent(conn, XQC_FRAME_BIT_ACK);
+    CU_ASSERT_EQUAL(pacing->last_sent_time, XQC_TEST_BURST_PACING_MARK);
+
+    xqc_test_burst_pacing_sent(conn, XQC_FRAME_BIT_PING);
+    CU_ASSERT_NOT_EQUAL(pacing->last_sent_time, XQC_TEST_BURST_PACING_MARK);
+
+    xqc_engine_destroy(conn->engine);
+    xqc_test_clock_stop();
+}
+
 void
 xqc_test_transport_error_code_passthrough(void)
 {
@@ -1332,6 +1610,154 @@ xqc_test_conn_close_application_namespace(void)
     xqc_engine_destroy(conn->engine);
 }
 
+
+/* A PING packet of 1200 bytes sent at sent_time, not acknowledged yet. */
+static void
+xqc_test_linger_sent_packet(xqc_connection_t *conn, xqc_packet_number_t pn,
+                            xqc_usec_t sent_time)
+{
+    xqc_path_ctx_t   *path = conn->conn_initial_path;
+    xqc_send_queue_t *sq = conn->conn_send_queue;
+    xqc_packet_out_t *po = xqc_packet_out_get(sq);
+
+    CU_ASSERT_FATAL(po != NULL);
+    po->po_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+    po->po_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    po->po_pkt.pkt_num = pn;
+    po->po_path_id = path->path_id;
+    po->po_frame_types = XQC_FRAME_BIT_PING;
+    po->po_used_size = 1200;
+    po->po_sent_time = sent_time;
+    xqc_send_ctl_on_packet_sent(path->path_send_ctl, xqc_get_pn_ctl(conn, path),
+                                po, sent_time);
+    xqc_send_queue_insert_unacked(
+        po, &sq->sndq_unacked_packets[XQC_PNS_APP_DATA], sq);
+}
+
+static void
+xqc_test_linger_ack(xqc_connection_t *conn, xqc_packet_number_t pn,
+                    xqc_usec_t recv_time)
+{
+    xqc_path_ctx_t *path = conn->conn_initial_path;
+    xqc_ack_info_t  ack_info;
+
+    memset(&ack_info, 0, sizeof(ack_info));
+    ack_info.pns = XQC_PNS_APP_DATA;
+    ack_info.n_ranges = 1;
+    ack_info.ranges[0].low = pn;
+    ack_info.ranges[0].high = pn;
+    ack_info.largest_acked = pn;
+    CU_ASSERT(xqc_send_ctl_on_ack_received(
+                  path->path_send_ctl, xqc_get_pn_ctl(conn, path),
+                  conn->conn_send_queue, &ack_info, recv_time, XQC_TRUE)
+              == XQC_OK);
+}
+
+/*
+ * Two packets sent at sent_time and in flight when the application closes
+ * the connection with linger on. Returns the end of the linger wait.
+ */
+static xqc_usec_t
+xqc_test_linger_close(xqc_connection_t *conn, xqc_usec_t sent_time)
+{
+    xqc_timer_t *linger
+        = &conn->conn_timer_manager.timer[XQC_TIMER_LINGER_CLOSE];
+
+    conn->conn_settings.linger.linger_on = 1;
+    xqc_test_linger_sent_packet(conn, 1, sent_time);
+    xqc_test_linger_sent_packet(conn, 2, sent_time);
+
+    CU_ASSERT(xqc_conn_close(conn->engine, &conn->scid_set.user_scid)
+              == XQC_OK);
+    CU_ASSERT_FATAL(conn->conn_flag & XQC_CONN_FLAG_LINGER_CLOSING);
+    CU_ASSERT_FATAL(linger->timer_is_set);
+    return linger->expire_time;
+}
+
+/*
+ * Without a linger_timeout of its own, a linger close gives up after 3*PTO
+ * without an acknowledgment of new packets: the data it waits for can take
+ * longer than 3*PTO to be sent and acknowledged. An acknowledgment just
+ * before the deadline keeps it going past the deadline, until 3*PTO after
+ * that acknowledgment.
+ */
+void
+xqc_test_conn_linger_close_extended_by_ack(void)
+{
+    xqc_connection_t *conn;
+    xqc_timer_t      *linger;
+    xqc_usec_t        deadline;
+
+    xqc_test_clock_start();
+    conn = test_engine_connect();
+    CU_ASSERT_FATAL(conn != NULL);
+    linger = &conn->conn_timer_manager.timer[XQC_TIMER_LINGER_CLOSE];
+    deadline = xqc_test_linger_close(conn, xqc_test_clock_now());
+    xqc_test_linger_ack(conn, 1, deadline - 1);
+    CU_ASSERT(linger->timer_is_set && linger->expire_time > deadline);
+
+    xqc_conn_timer_expire(conn, deadline);
+    CU_ASSERT(conn->conn_flag & XQC_CONN_FLAG_LINGER_CLOSING);
+    CU_ASSERT(conn->conn_state < XQC_CONN_STATE_CLOSING);
+
+    xqc_conn_timer_expire(conn, linger->expire_time);
+    CU_ASSERT(!(conn->conn_flag & XQC_CONN_FLAG_LINGER_CLOSING));
+    CU_ASSERT(conn->conn_state == XQC_CONN_STATE_CLOSING);
+
+    xqc_engine_destroy(conn->engine);
+    xqc_test_clock_stop();
+}
+
+/*
+ * An acknowledgment never brings the end of the wait forward: here the
+ * first RTT sample, 1 ms, makes 3*PTO from that acknowledgment end long
+ * before the 3*PTO from the initial RTT that xqc_conn_close() set.
+ */
+void
+xqc_test_conn_linger_close_not_shortened(void)
+{
+    xqc_connection_t *conn;
+    xqc_timer_t      *linger;
+    xqc_usec_t        sent_time, deadline;
+
+    xqc_test_clock_start();
+    conn = test_engine_connect();
+    CU_ASSERT_FATAL(conn != NULL);
+    linger = &conn->conn_timer_manager.timer[XQC_TIMER_LINGER_CLOSE];
+    sent_time = xqc_test_clock_now();
+    deadline = xqc_test_linger_close(conn, sent_time);
+    xqc_test_linger_ack(conn, 1, sent_time + 1000);
+    CU_ASSERT(sent_time + 1000 + 3 * xqc_conn_get_max_pto(conn) < deadline);
+    CU_ASSERT(linger->timer_is_set && linger->expire_time == deadline);
+
+    xqc_engine_destroy(conn->engine);
+    xqc_test_clock_stop();
+}
+
+/* A linger_timeout set by the application is the longest wait still. */
+void
+xqc_test_conn_linger_close_timeout_kept(void)
+{
+    xqc_connection_t *conn;
+    xqc_timer_t      *linger;
+    xqc_usec_t        deadline;
+
+    xqc_test_clock_start();
+    conn = test_engine_connect();
+    CU_ASSERT_FATAL(conn != NULL);
+    linger = &conn->conn_timer_manager.timer[XQC_TIMER_LINGER_CLOSE];
+    conn->conn_settings.linger.linger_timeout = 100000;
+    deadline = xqc_test_linger_close(conn, xqc_test_clock_now());
+    xqc_test_linger_ack(conn, 1, deadline - 1);
+    CU_ASSERT(linger->timer_is_set && linger->expire_time == deadline);
+
+    xqc_conn_timer_expire(conn, deadline);
+    CU_ASSERT(!(conn->conn_flag & XQC_CONN_FLAG_LINGER_CLOSING));
+    CU_ASSERT(conn->conn_state == XQC_CONN_STATE_CLOSING);
+
+    xqc_engine_destroy(conn->engine);
+    xqc_test_clock_stop();
+}
 
 void
 xqc_test_conn_close_reason_phrase(void)

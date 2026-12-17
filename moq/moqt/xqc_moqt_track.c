@@ -418,6 +418,17 @@ xqc_moqt_request_subscription(const xqc_moqt_request_t *r)
 }
 
 xqc_int_t
+xqc_moqt_subscription_publish_early(const xqc_moqt_subscription_t *sub)
+{
+    return sub != NULL && !sub->closed && !sub->stopped
+           && sub->track->local_publisher
+           && (sub->session->config.startup_flags & XQC_MOQT_PUBLISH_EARLY)
+           && sub->request != NULL && sub->request->local
+           && sub->request->initial_type == XQC_MOQT_MSG_PUBLISH
+           && !sub->request->failed;
+}
+
+xqc_int_t
 xqc_moqt_subscription_is_matching(const xqc_moqt_subscription_t *sub,
     const xqc_moqt_location_t *location)
 {
@@ -425,7 +436,9 @@ xqc_moqt_subscription_is_matching(const xqc_moqt_subscription_t *sub,
         return XQC_FALSE;
     }
     /* Pending, stopped and paused interests cannot receive new objects. */
-    if (!sub->established || sub->stopped || !sub->forward) {
+    if ((!sub->established && !xqc_moqt_subscription_publish_early(sub))
+        || sub->stopped || !sub->forward)
+    {
         return XQC_FALSE;
     }
     xqc_int_t start = xqc_moqt_location_compare(location, &sub->start);

@@ -705,6 +705,27 @@ xqc_test_moqt_session_lifecycle(void)
     CU_ASSERT_EQUAL(f.session->stream_count, XQC_MOQT_CONTROL_STREAM_COUNT);
     CU_ASSERT_FALSE(f.session->closed);
     xqc_test_moqt_destroy(&f);
+
+    /* A live transport must wake to send the application error. */
+    xqc_test_moqt_init(&f, 0);
+    xqc_moqt_session_close(f.session, XQC_MOQT_INTERNAL_ERROR);
+    CU_ASSERT_EQUAL(f.closed, 1);
+    CU_ASSERT(f.conn->conn_flag & XQC_CONN_FLAG_TICKING);
+    CU_ASSERT(f.conn->conn_flag & XQC_CONN_FLAG_ERROR);
+    xqc_test_moqt_destroy(&f);
+
+    /* Teardown still notifies the session without scheduling a new close. */
+    xqc_test_moqt_init(&f, 0);
+    xqc_engine_remove_wakeup_queue(f.engine, f.conn);
+    f.conn->conn_flag |= XQC_CONN_FLAG_DESTROYING;
+    xqc_moqt_session_close(f.session, XQC_MOQT_INTERNAL_ERROR);
+    CU_ASSERT_EQUAL(f.closed, 1);
+    CU_ASSERT_EQUAL(f.error, XQC_MOQT_INTERNAL_ERROR);
+    CU_ASSERT_FALSE(f.conn->conn_flag & XQC_CONN_FLAG_TICKING);
+    CU_ASSERT_FALSE(f.conn->conn_flag & XQC_CONN_FLAG_ERROR);
+    f.conn->conn_flag &= ~XQC_CONN_FLAG_DESTROYING;
+    xqc_engine_add_wakeup_queue(f.engine, f.conn);
+    xqc_test_moqt_destroy(&f);
 }
 
 void
@@ -5172,5 +5193,712 @@ xqc_test_moqt_tracks_budget(void)
     CU_ASSERT_TRUE(r->failed);
     CU_ASSERT_EQUAL(r->error.code, XQC_MOQT_RESET_EXCESSIVE_LOAD);
     CU_ASSERT_FALSE(f.session->closed);
+    xqc_test_moqt_destroy(&f);
+}
+
+static void
+xqc_test_moqt_startup_init(moqt_fixture_t *f, xqc_int_t server, uint8_t flags)
+{
+    xqc_test_moqt_init(f, server);
+    f->session->config.startup_flags = flags;
+    f->session->callbacks.on_authorize = xqc_test_moqt_authorize_notify;
+    f->session->callbacks.on_message = xqc_test_moqt_message_notify;
+    f->session->callbacks.on_request_closed
+        = xqc_test_moqt_request_closed_notify;
+    f->session->callbacks.on_object = xqc_test_moqt_subgroup_object;
+    f->session->callbacks.on_stream_closed = xqc_test_moqt_subgroup_closed;
+    f->conn->conn_flow_ctl.fc_max_streams_bidi_can_send
+        = XQC_MOQT_DEFAULT_STREAMS;
+}
+
+void
+xqc_test_moqt_startup_pipeline(void)
+{
+    /* Client pipelines SETUP + SUBSCRIBE/PUBLISH before peer SETUP. */
+    moqt_fixture_t f;
+    xqc_test_moqt_startup_init(&f, 0,
+                               XQC_MOQT_PIPELINE | XQC_MOQT_EARLY_DATA
+                                   | XQC_MOQT_PUBLISH_EARLY);
+    f.conn->conn_flag |= XQC_CONN_FLAG_CAN_SEND_1RTT;
+    CU_ASSERT_EQUAL(xqc_moqt_session_start(f.session), XQC_OK);
+    CU_ASSERT_TRUE(f.session->started);
+    CU_ASSERT_TRUE(f.session->setup_sent);
+    CU_ASSERT_FALSE(f.session->ready);
+    CU_ASSERT_EQUAL(f.ready, 0);
+
+    xqc_moqt_message_t sub = {0};
+    sub.type = XQC_MOQT_MSG_SUBSCRIBE;
+    sub.track_namespace.count = 1;
+    sub.track_namespace.fields[0] = (struct iovec){"live", 4};
+    sub.track_name = (struct iovec){"v", 1};
+    xqc_moqt_request_t *r_sub = xqc_moqt_request_open(f.session, &sub);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(r_sub);
+
+    xqc_moqt_message_t pub = sub;
+    pub.type = XQC_MOQT_MSG_PUBLISH;
+    xqc_moqt_request_t *r_pub = xqc_moqt_request_open(f.session, &pub);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(r_pub);
+
+    /* Peer SETUP before handshake does not emit on_ready yet. */
+    CU_ASSERT_EQUAL(xqc_test_moqt_options(xqc_test_moqt_incoming(&f), NULL, 0),
+                    XQC_OK);
+    CU_ASSERT_TRUE(f.session->setup_received);
+    CU_ASSERT_FALSE(f.session->ready);
+    CU_ASSERT_EQUAL(f.ready, 0);
+
+    /* Handshake calls start again without sending a second SETUP. */
+    xqc_moqt_stream_t *saved_control = f.session->control_tx;
+    f.conn->conn_flag |= XQC_CONN_FLAG_HANDSHAKE_COMPLETED;
+    CU_ASSERT_EQUAL(xqc_moqt_session_start(f.session), XQC_OK);
+    CU_ASSERT_PTR_EQUAL(f.session->control_tx, saved_control);
+    CU_ASSERT_TRUE(f.session->ready);
+    CU_ASSERT_EQUAL(f.ready, 1);
+    xqc_test_moqt_destroy(&f);
+
+    /* Server defers control_tx until CAN_SEND_1RTT and dispatches 0-RTT pub. */
+    xqc_test_moqt_startup_init(&f, 1,
+                               XQC_MOQT_PIPELINE | XQC_MOQT_EARLY_DATA
+                                   | XQC_MOQT_PUBLISH_EARLY);
+    f.reply = 1;
+    CU_ASSERT_EQUAL(xqc_moqt_session_start(f.session), XQC_OK);
+    CU_ASSERT_TRUE(f.session->started);
+    CU_ASSERT_PTR_NULL(f.session->control_tx);
+    CU_ASSERT_TRUE(
+        !!(f.conn->stream_credit_notify_mask & XQC_STREAM_CREDIT_NOTIFY_UNI));
+    CU_ASSERT_FALSE(!!(f.conn->conn_flag & XQC_CONN_FLAG_DGRAM_WAIT_FOR_1RTT));
+
+    f.conn->conn_flag |= XQC_CONN_FLAG_CAN_SEND_1RTT;
+    xqc_conn_process_stream_credit(f.conn);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(f.session->control_tx);
+    CU_ASSERT_TRUE(f.session->setup_sent);
+
+    /* Buffered PUBLISH and PUBLISH_NAMESPACE arrive before Client SETUP. */
+    xqc_moqt_stream_t *pub_st = xqc_test_moqt_request_stream(&f);
+    xqc_moqt_stream_t *ns_st = xqc_test_moqt_request_stream(&f);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(pub_st);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(ns_st);
+    pub.request_id = 0;
+    pub.track_alias = 7;
+    CU_ASSERT_EQUAL(xqc_test_moqt_request_input(pub_st, &pub, pub.type, 0),
+                    XQC_OK);
+    xqc_moqt_message_t ns
+        = {.type = XQC_MOQT_MSG_PUBLISH_NAMESPACE, .request_id = 2};
+    CU_ASSERT_EQUAL(xqc_test_moqt_request_input(ns_st, &ns, ns.type, 0),
+                    XQC_OK);
+    CU_ASSERT_EQUAL(f.messages, 0);
+
+    /* Client SETUP arrives before handshake: PUBLISH dispatches, NS waits. */
+    CU_ASSERT_EQUAL(xqc_test_moqt_options(xqc_test_moqt_incoming(&f), NULL, 0),
+                    XQC_OK);
+    CU_ASSERT_EQUAL(f.messages, 1);
+    CU_ASSERT_EQUAL(f.last_type, XQC_MOQT_MSG_PUBLISH);
+    CU_ASSERT_EQUAL(f.ready, 0);
+    CU_ASSERT_TRUE(ns_st->deferred);
+
+    /* Handshake completes: on_ready fires once and NS dispatches. */
+    f.conn->conn_flag |= XQC_CONN_FLAG_HANDSHAKE_COMPLETED;
+    CU_ASSERT_EQUAL(xqc_moqt_session_start(f.session), XQC_OK);
+    CU_ASSERT_EQUAL(f.ready, 1);
+    CU_ASSERT_EQUAL(f.messages, 2);
+    CU_ASSERT_EQUAL(f.last_type, XQC_MOQT_MSG_PUBLISH_NAMESPACE);
+    CU_ASSERT_FALSE(ns_st->deferred);
+    xqc_test_moqt_destroy(&f);
+
+    /* Standalone XQC_MOQT_EARLY_DATA starts SETUP early without PIPELINE. */
+    xqc_test_moqt_startup_init(&f, 0, XQC_MOQT_EARLY_DATA);
+    f.conn->conn_flag |= XQC_CONN_FLAG_CAN_SEND_1RTT;
+    CU_ASSERT_EQUAL(xqc_moqt_session_start(f.session), XQC_OK);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(f.session->control_tx);
+    CU_ASSERT_TRUE(f.session->setup_sent);
+    CU_ASSERT_EQUAL(f.ready, 0);
+    /* Without PIPELINE, pre-ready SUBSCRIBE is still rejected. */
+    xqc_moqt_message_t early_sub = {0};
+    early_sub.type = XQC_MOQT_MSG_SUBSCRIBE;
+    early_sub.track_namespace.count = 1;
+    early_sub.track_namespace.fields[0] = (struct iovec){"live", 4};
+    early_sub.track_name = (struct iovec){"v", 1};
+    CU_ASSERT_PTR_NULL(xqc_moqt_request_open(f.session, &early_sub));
+    f.conn->conn_flag &= ~XQC_CONN_FLAG_CAN_SEND_1RTT;
+    f.conn->conn_flow_ctl.fc_max_data_can_send
+        = f.conn->conn_flow_ctl.fc_data_sent;
+    uint8_t byte = 'a';
+    CU_ASSERT_EQUAL(xqc_moqt_transport_send(f.session->control_tx, &byte, 1, 0),
+                    -XQC_EAGAIN);
+    xqc_test_moqt_destroy(&f);
+
+    /*
+     * RFC 9000 7.4.1: stream creation must apply the stream's actual
+     * direction window from remembered TP and preserve a legal zero uni cap.
+     */
+    xqc_test_moqt_startup_init(&f, 0, XQC_MOQT_PIPELINE | XQC_MOQT_EARLY_DATA);
+    xqc_transport_params_t tp;
+    xqc_init_transport_params(&tp);
+    tp.initial_max_data = 8192;
+    tp.initial_max_stream_data_bidi_local = 2048;
+    tp.initial_max_stream_data_bidi_remote = 4096;
+    tp.initial_max_stream_data_uni = 8;
+    tp.initial_max_streams_bidi = 4;
+    tp.initial_max_streams_uni = 4;
+    tp.max_datagram_frame_size = XQC_MAX_PACKET_OUT_SIZE;
+    CU_ASSERT_EQUAL(xqc_conn_set_early_remote_transport_params(f.conn, &tp),
+                    XQC_OK);
+    xqc_moqt_stream_t *early_uni
+        = xqc_moqt_transport_open(f.session, XQC_STREAM_UNI);
+    xqc_moqt_stream_t *early_bidi
+        = xqc_moqt_transport_open(f.session, XQC_STREAM_BIDI);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(early_uni);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(early_bidi);
+    xqc_stream_t *uni_raw = early_uni->transport_stream;
+    xqc_stream_t *bidi_raw = early_bidi->transport_stream;
+    CU_ASSERT_EQUAL(uni_raw->stream_flow_ctl.fc_max_stream_data_can_send, 8);
+    CU_ASSERT_EQUAL(bidi_raw->stream_flow_ctl.fc_max_stream_data_can_send,
+                    4096);
+
+    tp.initial_max_stream_data_uni = 0;
+    CU_ASSERT_EQUAL(xqc_conn_set_early_remote_transport_params(f.conn, &tp),
+                    XQC_OK);
+    xqc_moqt_stream_t *zero_uni
+        = xqc_moqt_transport_open(f.session, XQC_STREAM_UNI);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(zero_uni);
+    xqc_stream_t *zero_raw = zero_uni->transport_stream;
+    CU_ASSERT_EQUAL(zero_raw->stream_flow_ctl.fc_max_stream_data_can_send, 0);
+    CU_ASSERT_EQUAL(xqc_moqt_transport_send(zero_uni, &byte, 1, 0),
+                    -XQC_EAGAIN);
+    xqc_test_moqt_destroy(&f);
+
+    /*
+     * Valid 0-RTT cache with initial_max_streams_uni=0 waits for handshake
+     * TP credit instead of closing the session with INTERNAL_ERROR.
+     */
+    xqc_test_moqt_startup_init(&f, 0, XQC_MOQT_PIPELINE | XQC_MOQT_EARLY_DATA);
+    tp.initial_max_stream_data_uni = 4096;
+    tp.initial_max_streams_uni = 0;
+    CU_ASSERT_EQUAL(xqc_conn_set_early_remote_transport_params(f.conn, &tp),
+                    XQC_OK);
+    CU_ASSERT_EQUAL(xqc_moqt_session_start(f.session), XQC_OK);
+    CU_ASSERT_FALSE(f.session->closed);
+    CU_ASSERT_PTR_NULL(f.session->control_tx);
+    CU_ASSERT_PTR_NOT_NULL(f.session->setup);
+    CU_ASSERT_TRUE(
+        !!(f.conn->stream_credit_notify_mask & XQC_STREAM_CREDIT_NOTIFY_UNI));
+    CU_ASSERT_FALSE(!!(f.conn->conn_flag & XQC_CONN_FLAG_DGRAM_WAIT_FOR_1RTT));
+
+    tp.initial_max_streams_uni = 4;
+    CU_ASSERT_EQUAL(xqc_conn_set_early_remote_transport_params(f.conn, &tp),
+                    XQC_OK);
+    CU_ASSERT_EQUAL(f.conn->conn_flow_ctl.fc_uni_streams_blocked,
+                    XQC_STREAMS_BLOCKED_NONE);
+    f.conn->conn_flag |= XQC_CONN_FLAG_CAN_SEND_1RTT;
+    xqc_conn_process_stream_credit(f.conn);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(f.session->control_tx);
+    CU_ASSERT_TRUE(f.session->setup_sent);
+    CU_ASSERT_EQUAL(xqc_test_moqt_options(xqc_test_moqt_incoming(&f), NULL, 0),
+                    XQC_OK);
+    f.conn->conn_flag |= XQC_CONN_FLAG_HANDSHAKE_COMPLETED;
+    CU_ASSERT_EQUAL(xqc_moqt_session_start(f.session), XQC_OK);
+    CU_ASSERT_TRUE(f.session->ready);
+    CU_ASSERT_EQUAL(f.ready, 1);
+    xqc_test_moqt_destroy(&f);
+
+    /*
+     * Handshake completing with initial_max_streams_uni=0 keeps waiting,
+     * lets QUIC manage STREAMS_BLOCKED/retry, and opens control_tx via the
+     * QUIC stream-credit notification once MAX_STREAMS(UNI) grants credit.
+     */
+    xqc_test_moqt_startup_init(&f, 0, XQC_MOQT_EARLY_DATA);
+    tp.initial_max_streams_uni = 0;
+    CU_ASSERT_EQUAL(xqc_conn_set_early_remote_transport_params(f.conn, &tp),
+                    XQC_OK);
+    CU_ASSERT_EQUAL(xqc_moqt_session_start(f.session), XQC_OK);
+    CU_ASSERT_FALSE(f.session->closed);
+    CU_ASSERT_PTR_NULL(f.session->control_tx);
+
+    /* Calling transport_open without uni credit returns retryable BLOCKED. */
+    xqc_int_t err = XQC_OK;
+    CU_ASSERT_PTR_NULL(
+        xqc_moqt_transport_open_ex(f.session, XQC_STREAM_UNI, &err));
+    CU_ASSERT_EQUAL(err, -XQC_ESTREAM_BLOCKED);
+    CU_ASSERT_EQUAL(f.conn->conn_flow_ctl.fc_uni_streams_blocked,
+                    XQC_STREAMS_BLOCKED_PENDING);
+
+    f.conn->conn_flag
+        |= XQC_CONN_FLAG_CAN_SEND_1RTT | XQC_CONN_FLAG_HANDSHAKE_COMPLETED;
+    /* QUIC retries deferred STREAMS_BLOCKED when 1-RTT becomes writable. */
+    xqc_conn_process_stream_credit(f.conn);
+    CU_ASSERT_EQUAL(f.conn->conn_flow_ctl.fc_uni_streams_blocked,
+                    XQC_STREAMS_BLOCKED_SENT);
+    CU_ASSERT_EQUAL(xqc_moqt_session_start(f.session), XQC_OK);
+    CU_ASSERT_FALSE(f.session->closed);
+    CU_ASSERT_PTR_NULL(f.session->control_tx);
+    CU_ASSERT_EQUAL(xqc_test_moqt_options(xqc_test_moqt_incoming(&f), NULL, 0),
+                    XQC_OK);
+    CU_ASSERT_EQUAL(f.ready, 0);
+
+    unsigned char   ms_frame[] = {0x13, 0x02}; /* MAX_STREAMS(UNI, 2) */
+    xqc_packet_in_t pkt_in;
+    xqc_memzero(&pkt_in, sizeof(pkt_in));
+    pkt_in.pos = ms_frame;
+    pkt_in.last = ms_frame + sizeof(ms_frame);
+    CU_ASSERT_EQUAL(xqc_process_max_streams_frame(f.conn, &pkt_in), XQC_OK);
+    CU_ASSERT_EQUAL(f.conn->conn_flow_ctl.fc_max_streams_uni_can_send, 2);
+    CU_ASSERT_EQUAL(f.conn->conn_flow_ctl.fc_uni_streams_blocked,
+                    XQC_STREAMS_BLOCKED_NONE);
+    CU_ASSERT_TRUE(
+        !!(f.conn->stream_credit_notify_mask & XQC_STREAM_CREDIT_NOTIFY_UNI));
+    CU_ASSERT_FALSE(!!(f.conn->conn_flag & XQC_CONN_FLAG_DGRAM_WAIT_FOR_1RTT));
+    xqc_conn_process_stream_credit(f.conn);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(f.session->control_tx);
+    CU_ASSERT_TRUE(f.session->setup_sent);
+    CU_ASSERT_TRUE(f.session->ready);
+    CU_ASSERT_EQUAL(f.ready, 1);
+    xqc_test_moqt_destroy(&f);
+}
+
+void
+xqc_test_moqt_startup_pipeline_errors(void)
+{
+    /* Invalid startup_flags bits and WebTransport exclusion. */
+    moqt_fixture_t f;
+    xqc_test_moqt_init(&f, 0);
+    xqc_moqt_session_destroy(f.session);
+    f.session = NULL;
+    f.closed = 0;
+
+    xqc_moqt_config_t bad = f.config;
+    bad.startup_flags = 0x80;
+    CU_ASSERT_PTR_NULL(
+        xqc_moqt_session_create(f.conn, &bad, &moqt_callbacks, &f));
+    bad.startup_flags = XQC_MOQT_EARLY_DATA;
+    CU_ASSERT_PTR_NULL(xqc_moqt_session_create_transport(
+        f.conn, &bad, &moqt_callbacks, &f, XQC_TRUE));
+    bad.startup_flags = XQC_MOQT_PIPELINE;
+    CU_ASSERT_PTR_NULL(xqc_moqt_session_create_transport(
+        f.conn, &bad, &moqt_callbacks, &f, XQC_TRUE));
+    bad.startup_flags = XQC_MOQT_PUBLISH_EARLY;
+    CU_ASSERT_PTR_NULL(xqc_moqt_session_create_transport(
+        f.conn, &bad, &moqt_callbacks, &f, XQC_TRUE));
+    bad.startup_flags = XQC_MOQT_PIPELINE;
+
+    /* Recreate valid pipelined session to test pre-SETUP restrictions. */
+    f.session = xqc_moqt_session_create(f.conn, &bad, &moqt_callbacks, &f);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(f.session);
+    f.conn->conn_flow_ctl.fc_max_streams_bidi_can_send
+        = XQC_MOQT_DEFAULT_STREAMS;
+    f.conn->conn_flag |= XQC_CONN_FLAG_CAN_SEND_1RTT;
+    CU_ASSERT_EQUAL(xqc_moqt_session_start(f.session), XQC_OK);
+    /* Duplicate pre-handshake start fails. */
+    CU_ASSERT_EQUAL(xqc_moqt_session_start(f.session), -XQC_EPARAM);
+
+    /* Non-SUBSCRIBE/PUBLISH requests are rejected before both SETUPs. */
+    xqc_moqt_message_t m = {0};
+    m.type = XQC_MOQT_MSG_PUBLISH_NAMESPACE;
+    CU_ASSERT_PTR_NULL(xqc_moqt_request_open(f.session, &m));
+    m.type = XQC_MOQT_MSG_TRACK_STATUS;
+    CU_ASSERT_PTR_NULL(xqc_moqt_request_open(f.session, &m));
+
+    /* Alias auth tokens are rejected before SETUP; USE_VALUE is accepted. */
+    m.type = XQC_MOQT_MSG_SUBSCRIBE;
+    m.track_namespace.count = 1;
+    m.track_namespace.fields[0] = (struct iovec){"live", 4};
+    m.track_name = (struct iovec){"v", 1};
+    uint8_t alias_tok[] = {2, 2, 1}; /* len=2, action=USE_ALIAS(2), alias=1 */
+    m.parameter_count = 1;
+    m.parameters[0] = (xqc_moq_message_parameter_t){
+        XQC_MOQT_PARAM_AUTHORIZATION_TOKEN, sizeof(alias_tok), alias_tok};
+    CU_ASSERT_PTR_NULL(xqc_moqt_request_open(f.session, &m));
+
+    uint8_t raw_tok[] = {3, 3, 0, 'k'}; /* len=3, USE_VALUE(3), type=0, 'k' */
+    m.parameters[0].length = sizeof(raw_tok);
+    m.parameters[0].value = raw_tok;
+    xqc_moqt_request_t *r = xqc_moqt_request_open(f.session, &m);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(r);
+
+    /* REQUEST_UPDATE waits for peer SETUP. */
+    xqc_moqt_message_t upd = {.type = XQC_MOQT_MSG_REQUEST_UPDATE};
+    CU_ASSERT_EQUAL(xqc_moqt_request_send(r, &upd), -XQC_EAGAIN);
+
+    /* Handshake dropping DATAGRAM support closes with PROTOCOL_VIOLATION. */
+    f.conn->remote_settings.max_datagram_frame_size = 0;
+    f.conn->conn_flag |= XQC_CONN_FLAG_HANDSHAKE_COMPLETED;
+    CU_ASSERT_EQUAL(xqc_moqt_session_start(f.session), -XQC_EPARAM);
+    CU_ASSERT_TRUE(f.session->closed);
+    CU_ASSERT_EQUAL(f.error, XQC_MOQT_PROTOCOL_VIOLATION);
+    xqc_test_moqt_destroy(&f);
+
+    /*
+     * Tight max_buffered_bytes: early bidi requests and early Subgroups
+     * arriving before SETUP reserve space for SETUP and reset only the
+     * offending stream on budget exhaustion.
+     */
+    xqc_test_moqt_startup_init(&f, 1,
+                               XQC_MOQT_PIPELINE | XQC_MOQT_EARLY_DATA
+                                   | XQC_MOQT_PUBLISH_EARLY);
+    f.session->config.max_buffered_bytes = 256;
+    f.conn->conn_flag
+        |= XQC_CONN_FLAG_CAN_SEND_1RTT | XQC_CONN_FLAG_HANDSHAKE_COMPLETED;
+    CU_ASSERT_EQUAL(xqc_moqt_session_start(f.session), XQC_OK);
+    xqc_moqt_stream_t *early_req = xqc_test_moqt_request_stream(&f);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(early_req);
+    uint8_t big_req[200];
+    xqc_memset(big_req, 'r', sizeof(big_req));
+    CU_ASSERT_EQUAL(
+        xqc_moqt_stream_input(early_req, big_req, sizeof(big_req), 0),
+        -XQC_EMALLOC);
+    CU_ASSERT_FALSE(f.session->closed);
+    CU_ASSERT_TRUE(early_req->discarded);
+
+    xqc_moqt_stream_t *early_sg = xqc_test_moqt_incoming(&f);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(early_sg);
+    uint8_t big_sg[200];
+    big_sg[0] = XQC_MOQT_SUBGROUP_FIXED_BITS;
+    xqc_memset(big_sg + 1, 's', sizeof(big_sg) - 1);
+    CU_ASSERT_EQUAL(xqc_moqt_stream_input(early_sg, big_sg, sizeof(big_sg), 0),
+                    -XQC_EMALLOC);
+    CU_ASSERT_FALSE(f.session->closed);
+    CU_ASSERT_TRUE(early_sg->discarded);
+
+    /* Peer SETUP still fits in the reserved budget and completes readiness. */
+    CU_ASSERT_EQUAL(xqc_test_moqt_options(xqc_test_moqt_incoming(&f), NULL, 0),
+                    XQC_OK);
+    CU_ASSERT_FALSE(f.session->closed);
+    CU_ASSERT_TRUE(f.session->ready);
+    CU_ASSERT_EQUAL(f.ready, 1);
+    xqc_test_moqt_destroy(&f);
+}
+
+typedef struct {
+    moqt_fixture_t     *fixture;
+    xqc_moqt_request_t *request;
+    xqc_usec_t          arrivals[4];
+    unsigned            objects;
+    unsigned            messages;
+    unsigned            subscribe_ok_before_object;
+    unsigned            pause_sent;
+    xqc_int_t           pause_ret;
+    xqc_int_t           pause_on_first;
+} moqt_early_order_ctx_t;
+
+static moqt_early_order_ctx_t *xqc_test_moqt_early_ctx;
+
+static void
+xqc_test_moqt_early_order_message(xqc_moqt_request_t       *r,
+                                  const xqc_moqt_message_t *m, void *data)
+{
+    moqt_early_order_ctx_t *ctx = xqc_test_moqt_early_ctx;
+    ctx->messages++;
+    ctx->request = r;
+    if (m->type == XQC_MOQT_MSG_SUBSCRIBE_OK && ctx->objects == 0) {
+        ctx->subscribe_ok_before_object++;
+    }
+    if (m->type == XQC_MOQT_MSG_PUBLISH) {
+        xqc_moqt_message_t reply;
+        xqc_memzero(&reply, sizeof(reply));
+        reply.type = XQC_MOQT_MSG_REQUEST_OK;
+        CU_ASSERT_EQUAL(xqc_moqt_request_send(r, &reply), XQC_OK);
+    }
+}
+
+static void
+xqc_test_moqt_early_order_object(xqc_moqt_subscription_t *sub,
+                                 xqc_moqt_stream_t       *st,
+                                 const xqc_moqt_object_t *o, void *data)
+{
+    moqt_early_order_ctx_t *ctx = xqc_test_moqt_early_ctx;
+    CU_ASSERT_PTR_NOT_NULL(ctx->request);
+    CU_ASSERT_TRUE(ctx->request->established);
+    CU_ASSERT_TRUE(ctx->request->responded);
+    if (ctx->objects < sizeof(ctx->arrivals) / sizeof(ctx->arrivals[0])) {
+        ctx->arrivals[ctx->objects] = xqc_moqt_stream_object_received_at(st);
+    }
+    ctx->objects++;
+    if (ctx->pause_on_first && !ctx->pause_sent) {
+        uint8_t            zero = 0;
+        xqc_moqt_message_t upd;
+        xqc_memzero(&upd, sizeof(upd));
+        upd.type = XQC_MOQT_MSG_REQUEST_UPDATE;
+        upd.parameter_count = 1;
+        upd.parameters[0] = (xqc_moq_message_parameter_t){
+            XQC_MOQT_PARAM_FORWARD, sizeof(zero), &zero};
+        ctx->pause_sent = 1;
+        ctx->pause_ret = xqc_moqt_request_send(ctx->request, &upd);
+    }
+}
+
+void
+xqc_test_moqt_publish_early(void)
+{
+    /* Publisher sends Subgroup + Object + FIN before PUBLISH_OK. */
+    moqt_fixture_t f;
+    xqc_test_moqt_startup_init(&f, 0,
+                               XQC_MOQT_PIPELINE | XQC_MOQT_EARLY_DATA
+                                   | XQC_MOQT_PUBLISH_EARLY);
+    f.conn->conn_flag |= XQC_CONN_FLAG_CAN_SEND_1RTT;
+    CU_ASSERT_EQUAL(xqc_moqt_session_start(f.session), XQC_OK);
+    xqc_moqt_message_t pub = {0};
+    pub.type = XQC_MOQT_MSG_PUBLISH;
+    pub.track_namespace.count = 1;
+    pub.track_namespace.fields[0] = (struct iovec){"live", 4};
+    pub.track_name = (struct iovec){"v", 1};
+    xqc_moqt_request_t *r = xqc_moqt_request_open(f.session, &pub);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(r);
+    xqc_moqt_subscription_t *sub = xqc_moqt_request_subscription(r);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(sub);
+    CU_ASSERT_FALSE(sub->established);
+    xqc_moqt_location_t loc = {1, 0};
+    CU_ASSERT_TRUE(xqc_moqt_subscription_is_matching(sub, &loc));
+
+    xqc_moqt_stream_t *sg = xqc_moqt_subgroup_open(sub, 1, 0, 7, 1, 1);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(sg);
+    xqc_moqt_object_t obj = {0};
+    obj.group_id = 1;
+    obj.object_id = 0;
+    obj.subgroup_id = 0;
+    obj.priority = 7;
+    obj.first_in_subgroup = 1;
+    obj.payload = (struct iovec){"abc", 3};
+    obj.payload_length = 3;
+    CU_ASSERT_EQUAL(xqc_moqt_stream_send_object(sg, &obj), XQC_OK);
+    CU_ASSERT_EQUAL(xqc_moqt_stream_finish(sg), XQC_OK);
+    CU_ASSERT_EQUAL(sub->stream_count, 1);
+    xqc_test_moqt_destroy(&f);
+
+    /* Receiver buffers Subgroup arriving before SETUP & PUBLISH, delivers. */
+    xqc_test_moqt_startup_init(&f, 1,
+                               XQC_MOQT_PIPELINE | XQC_MOQT_EARLY_DATA
+                                   | XQC_MOQT_PUBLISH_EARLY);
+    f.conn->conn_flag
+        |= XQC_CONN_FLAG_HANDSHAKE_COMPLETED | XQC_CONN_FLAG_CAN_SEND_1RTT;
+    CU_ASSERT_EQUAL(xqc_moqt_session_start(f.session), XQC_OK);
+
+    /* Subgroup (alias=1, group=2, subgroup=3, prio=7, obj=5, payload="xxx") */
+    xqc_moqt_stream_t *data_st = xqc_test_moqt_incoming(&f);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(data_st);
+    const uint8_t wire[] = {0x5d, 1, 2, 3, 7, 5, 2, 2, 9, 3, 'x', 'x', 'x'};
+    CU_ASSERT_EQUAL(xqc_moqt_stream_input(data_st, wire, sizeof(wire), 1),
+                    XQC_OK);
+    CU_ASSERT_TRUE(data_st->deferred);
+    CU_ASSERT_EQUAL(f.objects, 0);
+    /* Transport stream closing while deferred must retain buffered data. */
+    xqc_stream_t *raw = data_st->transport_stream;
+    CU_ASSERT_EQUAL(xqc_moqt_stream_callbacks.stream_close_notify(raw, data_st),
+                    XQC_OK);
+    CU_ASSERT_PTR_NULL(data_st->transport_stream);
+    CU_ASSERT_EQUAL(f.objects, 0);
+
+    /* Peer SETUP arrives -> on_ready fires, but PUBLISH has not arrived yet. */
+    CU_ASSERT_EQUAL(xqc_test_moqt_options(xqc_test_moqt_incoming(&f), NULL, 0),
+                    XQC_OK);
+    CU_ASSERT_EQUAL(f.ready, 1);
+    CU_ASSERT_EQUAL(f.objects, 0);
+    CU_ASSERT_TRUE(data_st->deferred);
+
+    /* Peer PUBLISH arrives and app accepts with REQUEST_OK -> delivers now! */
+    f.reply = 1;
+    xqc_moqt_stream_t *pub_st = xqc_test_moqt_request_stream(&f);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(pub_st);
+    pub.request_id = 0;
+    pub.track_alias = 1;
+    CU_ASSERT_EQUAL(xqc_test_moqt_request_input(pub_st, &pub, pub.type, 0),
+                    XQC_OK);
+    CU_ASSERT_EQUAL(f.messages, 1);
+    CU_ASSERT_EQUAL(f.objects, 1);
+    CU_ASSERT_EQUAL(f.object_bytes, 3);
+    CU_ASSERT_EQUAL(f.stream_closed, 1);
+    xqc_test_moqt_destroy(&f);
+
+    /* Deferred Subgroup preserves first-header-byte arrival time & pause OK. */
+    moqt_early_order_ctx_t ctx;
+    xqc_memzero(&ctx, sizeof(ctx));
+    ctx.fixture = &f;
+    ctx.pause_on_first = 1;
+    ctx.pause_ret = -1;
+    xqc_test_moqt_startup_init(&f, 1,
+                               XQC_MOQT_PIPELINE | XQC_MOQT_EARLY_DATA
+                                   | XQC_MOQT_PUBLISH_EARLY);
+    xqc_test_moqt_early_ctx = &ctx;
+    f.session->callbacks.on_message = xqc_test_moqt_early_order_message;
+    f.session->callbacks.on_object = xqc_test_moqt_early_order_object;
+    f.conn->conn_flag
+        |= XQC_CONN_FLAG_HANDSHAKE_COMPLETED | XQC_CONN_FLAG_CAN_SEND_1RTT;
+    CU_ASSERT_EQUAL(xqc_moqt_session_start(f.session), XQC_OK);
+    xqc_timestamp_pt clock = xqc_monotonic_timestamp;
+    xqc_usec_t       start = clock();
+    xqc_monotonic_timestamp = xqc_test_moqt_arrival_clock;
+    data_st = xqc_test_moqt_incoming(&f);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(data_st);
+    const uint8_t two_objs[] = {0x10, 1, 2, 7, 0, 1, 'a', 0, 1, 'b'};
+    for (size_t i = 0; i < sizeof(two_objs); i++) {
+        xqc_test_moqt_clock_value = start + i;
+        CU_ASSERT_EQUAL(xqc_moqt_stream_input(data_st, two_objs + i, 1, 0),
+                        XQC_OK);
+    }
+    xqc_test_moqt_clock_value = start + 100;
+    CU_ASSERT_EQUAL(xqc_test_moqt_options(xqc_test_moqt_incoming(&f), NULL, 0),
+                    XQC_OK);
+    pub_st = xqc_test_moqt_request_stream(&f);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(pub_st);
+    pub.request_id = 0;
+    pub.track_alias = 1;
+    CU_ASSERT_EQUAL(xqc_test_moqt_request_input(pub_st, &pub, pub.type, 0),
+                    XQC_OK);
+    xqc_monotonic_timestamp = clock;
+    CU_ASSERT_EQUAL(ctx.objects, 2);
+    CU_ASSERT_EQUAL(ctx.arrivals[0], start + 4);
+    CU_ASSERT_EQUAL(ctx.arrivals[1], start + 7);
+    CU_ASSERT_EQUAL(ctx.pause_sent, 1);
+    CU_ASSERT_EQUAL(ctx.pause_ret, XQC_OK);
+    CU_ASSERT_PTR_NULL(data_st->state.data.early_arrivals);
+    xqc_test_moqt_destroy(&f);
+
+    /* Early Subgroup before SUBSCRIBE_OK fires on_message before on_object. */
+    xqc_memzero(&ctx, sizeof(ctx));
+    ctx.fixture = &f;
+    xqc_test_moqt_startup_init(&f, 0, XQC_MOQT_PIPELINE | XQC_MOQT_EARLY_DATA);
+    xqc_test_moqt_early_ctx = &ctx;
+    f.session->callbacks.on_message = xqc_test_moqt_early_order_message;
+    f.session->callbacks.on_object = xqc_test_moqt_early_order_object;
+    f.conn->conn_flag
+        |= XQC_CONN_FLAG_HANDSHAKE_COMPLETED | XQC_CONN_FLAG_CAN_SEND_1RTT;
+    CU_ASSERT_EQUAL(xqc_moqt_session_start(f.session), XQC_OK);
+    CU_ASSERT_EQUAL(xqc_test_moqt_options(xqc_test_moqt_incoming(&f), NULL, 0),
+                    XQC_OK);
+    xqc_moqt_message_t sub_req;
+    xqc_memzero(&sub_req, sizeof(sub_req));
+    sub_req.type = XQC_MOQT_MSG_SUBSCRIBE;
+    sub_req.track_namespace.count = 1;
+    sub_req.track_namespace.fields[0] = (struct iovec){"live", 4};
+    sub_req.track_name = (struct iovec){"v", 1};
+    r = xqc_moqt_request_open(f.session, &sub_req);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(r);
+    ctx.request = r;
+    start = clock();
+    xqc_monotonic_timestamp = xqc_test_moqt_arrival_clock;
+    data_st = xqc_test_moqt_incoming(&f);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(data_st);
+    const uint8_t sub_wire[] = {0x10, 7, 2, 7, 0, 1, 'z'};
+    for (size_t i = 0; i < sizeof(sub_wire); i++) {
+        xqc_test_moqt_clock_value = start + i;
+        CU_ASSERT_EQUAL(xqc_moqt_stream_input(data_st, sub_wire + i, 1,
+                                              i + 1 == sizeof(sub_wire)),
+                        XQC_OK);
+    }
+    CU_ASSERT_EQUAL(ctx.objects, 0);
+    xqc_test_moqt_clock_value = start + 100;
+    xqc_moqt_message_t sub_ok;
+    xqc_memzero(&sub_ok, sizeof(sub_ok));
+    sub_ok.type = XQC_MOQT_MSG_SUBSCRIBE_OK;
+    sub_ok.request_id = xqc_moqt_request_id(r);
+    sub_ok.track_alias = 7;
+    CU_ASSERT_EQUAL(xqc_test_moqt_request_input(r->stream, &sub_ok,
+                                                XQC_MOQT_MSG_SUBSCRIBE, 0),
+                    XQC_OK);
+    xqc_monotonic_timestamp = clock;
+    CU_ASSERT_EQUAL(ctx.subscribe_ok_before_object, 1);
+    CU_ASSERT_EQUAL(ctx.objects, 1);
+    CU_ASSERT_EQUAL(ctx.arrivals[0], start + 4);
+    xqc_test_moqt_destroy(&f);
+}
+
+void
+xqc_test_moqt_publish_early_errors(void)
+{
+    /* Without XQC_MOQT_PUBLISH_EARLY, unconfirmed PUBLISH cannot open. */
+    moqt_fixture_t f;
+    xqc_test_moqt_request_init(&f, 0);
+    xqc_moqt_message_t pub = {0};
+    pub.type = XQC_MOQT_MSG_PUBLISH;
+    pub.track_namespace.count = 1;
+    pub.track_namespace.fields[0] = (struct iovec){"live", 4};
+    pub.track_name = (struct iovec){"v", 1};
+    xqc_moqt_request_t *r = xqc_moqt_request_open(f.session, &pub);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(r);
+    CU_ASSERT_PTR_NULL(xqc_moqt_subgroup_open(xqc_moqt_request_subscription(r),
+                                              1, 0, 7, 1, 1));
+    xqc_test_moqt_destroy(&f);
+
+    /* With XQC_MOQT_PUBLISH_EARLY + FORWARD=0, sending is paused. */
+    xqc_test_moqt_startup_init(&f, 0,
+                               XQC_MOQT_PIPELINE | XQC_MOQT_PUBLISH_EARLY);
+    f.conn->conn_flag
+        |= XQC_CONN_FLAG_HANDSHAKE_COMPLETED | XQC_CONN_FLAG_CAN_SEND_1RTT;
+    CU_ASSERT_EQUAL(xqc_moqt_session_start(f.session), XQC_OK);
+    CU_ASSERT_EQUAL(xqc_test_moqt_options(xqc_test_moqt_incoming(&f), NULL, 0),
+                    XQC_OK);
+    uint8_t paused = 0;
+    pub.parameter_count = 1;
+    pub.parameters[0] = (xqc_moq_message_parameter_t){XQC_MOQT_PARAM_FORWARD,
+                                                      sizeof(paused), &paused};
+    r = xqc_moqt_request_open(f.session, &pub);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(r);
+    CU_ASSERT_PTR_NULL(xqc_moqt_subgroup_open(xqc_moqt_request_subscription(r),
+                                              1, 0, 7, 1, 1));
+    xqc_test_moqt_destroy(&f);
+
+    /* Receiver cancels deferred Subgroup when PUBLISH is rejected. */
+    xqc_test_moqt_startup_init(&f, 1, XQC_MOQT_PUBLISH_EARLY);
+    f.conn->conn_flag
+        |= XQC_CONN_FLAG_HANDSHAKE_COMPLETED | XQC_CONN_FLAG_CAN_SEND_1RTT;
+    CU_ASSERT_EQUAL(xqc_moqt_session_start(f.session), XQC_OK);
+    CU_ASSERT_EQUAL(xqc_test_moqt_options(xqc_test_moqt_incoming(&f), NULL, 0),
+                    XQC_OK);
+    xqc_moqt_stream_t *data_st = xqc_test_moqt_incoming(&f);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(data_st);
+    const uint8_t wire[] = {0x5d, 1, 2, 3, 7, 5, 2, 2, 9, 3, 'x', 'x', 'x'};
+    CU_ASSERT_EQUAL(xqc_moqt_stream_input(data_st, wire, sizeof(wire), 0),
+                    XQC_OK);
+    CU_ASSERT_TRUE(data_st->deferred);
+    f.reject_request = 1;
+    xqc_moqt_stream_t *pub_st = xqc_test_moqt_request_stream(&f);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(pub_st);
+    pub.parameter_count = 0;
+    pub.request_id = 0;
+    pub.track_alias = 1;
+    CU_ASSERT_EQUAL(xqc_test_moqt_request_input(pub_st, &pub, pub.type, 0),
+                    XQC_OK);
+    CU_ASSERT_TRUE(data_st->discarded);
+    CU_ASSERT_EQUAL(f.objects, 0);
+    CU_ASSERT_EQUAL(f.stream_closed, 1);
+    CU_ASSERT_EQUAL(f.last_code, XQC_MOQT_RESET_CANCELLED);
+    xqc_test_moqt_destroy(&f);
+
+    /* Deferred Subgroup times out cleanly when PUBLISH never arrives. */
+    xqc_test_moqt_startup_init(&f, 1, XQC_MOQT_PUBLISH_EARLY);
+    f.conn->conn_flag
+        |= XQC_CONN_FLAG_HANDSHAKE_COMPLETED | XQC_CONN_FLAG_CAN_SEND_1RTT;
+    CU_ASSERT_EQUAL(xqc_moqt_session_start(f.session), XQC_OK);
+    CU_ASSERT_EQUAL(xqc_test_moqt_options(xqc_test_moqt_incoming(&f), NULL, 0),
+                    XQC_OK);
+    data_st = xqc_test_moqt_incoming(&f);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(data_st);
+    CU_ASSERT_EQUAL(xqc_moqt_stream_input(data_st, wire, sizeof(wire), 0),
+                    XQC_OK);
+    CU_ASSERT_TRUE(data_st->deferred);
+    CU_ASSERT(data_st->deadline > 0);
+    xqc_moqt_session_timeout(f.session->timer, data_st->deadline, f.session);
+    CU_ASSERT_TRUE(data_st->discarded);
+    CU_ASSERT_EQUAL(f.objects, 0);
+    CU_ASSERT_FALSE(f.session->closed);
+    xqc_test_moqt_destroy(&f);
+
+    /* Deferred Subgroup reserve isolates budget exhaustion per stream. */
+    xqc_test_moqt_startup_init(&f, 1, XQC_MOQT_PUBLISH_EARLY);
+    f.conn->conn_flag
+        |= XQC_CONN_FLAG_HANDSHAKE_COMPLETED | XQC_CONN_FLAG_CAN_SEND_1RTT;
+    CU_ASSERT_EQUAL(xqc_moqt_session_start(f.session), XQC_OK);
+    CU_ASSERT_EQUAL(xqc_test_moqt_options(xqc_test_moqt_incoming(&f), NULL, 0),
+                    XQC_OK);
+    data_st = xqc_test_moqt_incoming(&f);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(data_st);
+    CU_ASSERT_EQUAL(xqc_moqt_stream_input(data_st, wire, 6, 0), XQC_OK);
+    CU_ASSERT_TRUE(data_st->deferred);
+    /* Shrink max_buffered_bytes so reserve leaves no space for more payload. */
+    f.session->config.max_buffered_bytes = f.session->buffered_bytes + 8;
+    uint8_t extra[32];
+    xqc_memset(extra, 'z', sizeof(extra));
+    CU_ASSERT_EQUAL(xqc_moqt_stream_input(data_st, extra, sizeof(extra), 0),
+                    -XQC_EMALLOC);
+    CU_ASSERT_TRUE(data_st->discarded);
+    CU_ASSERT_FALSE(f.session->closed);
+    CU_ASSERT_EQUAL(f.last_code, XQC_MOQT_RESET_EXCESSIVE_LOAD);
     xqc_test_moqt_destroy(&f);
 }

@@ -5,6 +5,7 @@
 #include <CUnit/CUnit.h>
 #include "xqc_cid_test.h"
 #include "xqc_common_test.h"
+#include "xqc_random_test.h"
 #include "src/transport/xqc_cid.h"
 #include "src/transport/xqc_conn.h"
 #include "src/transport/xqc_frame.h"
@@ -1198,6 +1199,104 @@ xqc_test_mp_cid_conn(uint64_t local_max_path_id, uint64_t remote_max_path_id)
     return conn;
 }
 
+static xqc_int_t xqc_test_cid_issue(xqc_connection_t *conn, uint64_t path_id);
+static void      xqc_test_cid_retry(xqc_connection_t *conn, uint64_t path_id,
+                                    uint64_t expected_seq);
+
+static void xqc_test_cid_check_frame(xqc_connection_t *conn,
+                                     xqc_packet_out_t *out, uint64_t path_id,
+                                     uint64_t expected_seq);
+static void xqc_test_mp_cid_retry_retired(uint64_t issued, xqc_bool_t expire);
+
+static xqc_int_t
+xqc_test_cid_issue(xqc_connection_t *conn, uint64_t path_id)
+{
+    if (conn->enable_multipath == XQC_CONN_MP_ENABLED) {
+        return xqc_write_mp_new_conn_id_frame_to_packet(conn, 0, path_id);
+    }
+
+    return xqc_write_new_conn_id_frame_to_packet(conn, 0);
+}
+
+/*
+ * RFC 9000 Section 5.1.1 and draft-ietf-quic-multipath-10 Section 7.5
+ * count issued CIDs per path. A failed attempt consumes no sequence number.
+ */
+static void
+xqc_test_cid_retry(xqc_connection_t *conn, uint64_t path_id,
+                   uint64_t expected_seq)
+{
+    xqc_cid_set_inner_t *set = xqc_get_path_cid_set(&conn->scid_set, path_id);
+    xqc_list_head_t     *queue;
+    xqc_list_head_t     *tail;
+    xqc_packet_out_t    *out;
+    uint64_t             unused;
+
+    CU_ASSERT_PTR_NOT_NULL_FATAL(set);
+    queue = &conn->conn_send_queue->sndq_send_packets_high_pri;
+    tail = queue->prev;
+    unused = set->unused_cnt;
+    CU_ASSERT_EQUAL(set->largest_scid_seq_num, 0);
+
+    xqc_test_random_source_ends(conn->engine->rand_generator);
+    CU_ASSERT_EQUAL(xqc_test_cid_issue(conn, path_id), -XQC_EGENERATE_CID);
+    CU_ASSERT_EQUAL(set->largest_scid_seq_num, 0);
+    CU_ASSERT_EQUAL(set->unused_cnt, unused);
+    CU_ASSERT_PTR_EQUAL(queue->prev, tail);
+
+    CU_ASSERT_EQUAL_FATAL(xqc_test_cid_issue(conn, path_id), XQC_OK);
+    CU_ASSERT_EQUAL(set->largest_scid_seq_num, expected_seq);
+    CU_ASSERT_EQUAL(set->unused_cnt, unused + 1);
+    CU_ASSERT_PTR_NOT_EQUAL_FATAL(queue->prev, tail);
+    out = xqc_list_entry(queue->prev, xqc_packet_out_t, po_list);
+    xqc_test_cid_check_frame(conn, out, path_id, expected_seq);
+}
+
+static void
+xqc_test_cid_check_frame(xqc_connection_t *conn, xqc_packet_out_t *out,
+                         uint64_t path_id, uint64_t expected_seq)
+{
+    xqc_packet_in_t in = {0};
+    xqc_cid_t       cid;
+    uint64_t        retire_prior_to, parsed_path;
+    xqc_int_t       ret;
+
+    in.pos = out->po_payload;
+    in.last = out->po_buf + out->po_used_size;
+    if (conn->enable_multipath == XQC_CONN_MP_ENABLED) {
+        CU_ASSERT_FATAL(out->po_frame_types
+                        & XQC_FRAME_BIT_MP_NEW_CONNECTION_ID);
+        ret = xqc_parse_mp_new_conn_id_frame(&in, &cid, &retire_prior_to,
+                                             &parsed_path, conn);
+        CU_ASSERT_EQUAL_FATAL(ret, XQC_OK);
+        CU_ASSERT_EQUAL(parsed_path, path_id);
+
+    } else {
+        CU_ASSERT_FATAL(out->po_frame_types & XQC_FRAME_BIT_NEW_CONNECTION_ID);
+        ret = xqc_parse_new_conn_id_frame(&in, &cid, &retire_prior_to, conn);
+        CU_ASSERT_EQUAL_FATAL(ret, XQC_OK);
+    }
+    CU_ASSERT_EQUAL(cid.cid_seq_num, expected_seq);
+}
+
+void
+xqc_test_cid_random_retry(void)
+{
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    xqc_test_cid_retry(conn, XQC_INITIAL_PATH_ID, 1);
+    xqc_engine_destroy(conn->engine);
+}
+
+void
+xqc_test_mp_cid_random_retry(void)
+{
+    xqc_connection_t *conn = xqc_test_mp_cid_conn(1, 1);
+    xqc_test_cid_retry(conn, XQC_INITIAL_PATH_ID, 1);
+    xqc_test_cid_retry(conn, 1, 0);
+    xqc_test_cid_retry(conn, 1, 1);
+    xqc_engine_destroy(conn->engine);
+}
 
 static xqc_int_t
 xqc_test_cid_recv_frame(xqc_connection_t *conn, unsigned char *frame,
@@ -1266,6 +1365,70 @@ xqc_test_cid_recv_mp_retire_cid(xqc_connection_t *conn, uint64_t path_id,
     return xqc_test_cid_recv_frame(conn, frame, p);
 }
 
+static void
+xqc_test_mp_cid_retry_retired(uint64_t issued, xqc_bool_t expire)
+{
+    xqc_connection_t    *conn = xqc_test_mp_cid_conn(1, 1);
+    xqc_cid_set_inner_t *set = xqc_get_path_cid_set(&conn->scid_set, 1);
+    xqc_list_head_t     *queue, *pos;
+    xqc_cid_inner_t     *cid;
+    xqc_usec_t           deadline = 0;
+    uint64_t             seq;
+
+    CU_ASSERT_PTR_NOT_NULL_FATAL(set);
+    conn->conn_flag |= XQC_CONN_FLAG_HANDSHAKE_CONFIRMED;
+    conn->remote_settings.active_connection_id_limit = 2;
+    /* Fill path 0 so that only path 1 needs replenishing. */
+    CU_ASSERT_EQUAL_FATAL(xqc_test_cid_issue(conn, 0), XQC_OK);
+    for (seq = 0; seq < issued; seq++) {
+        CU_ASSERT_EQUAL_FATAL(xqc_test_cid_issue(conn, 1), XQC_OK);
+    }
+
+    for (seq = 0; seq < issued; seq++) {
+        CU_ASSERT_EQUAL_FATAL(xqc_test_cid_recv_mp_retire_cid(conn, 1, seq),
+                              XQC_OK);
+        cid = xqc_get_inner_cid_by_seq(&conn->scid_set, seq, 1);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(cid);
+        CU_ASSERT_EQUAL(cid->state, XQC_CID_RETIRED);
+        deadline = xqc_max(deadline, cid->retired_ts);
+    }
+
+    xqc_test_random_source_ends(conn->engine->rand_generator);
+    CU_ASSERT_EQUAL(xqc_conn_try_add_new_conn_id(conn, 0), -XQC_EGENERATE_CID);
+    CU_ASSERT_EQUAL(set->largest_scid_seq_num, issued - 1);
+    CU_ASSERT_EQUAL(set->retired_cnt, issued);
+    if (expire) {
+        xqc_conn_timer_expire(conn, deadline + 1);
+        CU_ASSERT_EQUAL(set->retired_cnt, 0);
+    }
+
+    CU_ASSERT_EQUAL(set->unused_cnt, 0);
+    CU_ASSERT_EQUAL(set->used_cnt, 0);
+    queue = &conn->conn_send_queue->sndq_send_packets_high_pri;
+    pos = queue->prev;
+    CU_ASSERT_EQUAL_FATAL(xqc_conn_try_add_new_conn_id(conn, 0), XQC_OK);
+    CU_ASSERT_EQUAL(set->largest_scid_seq_num, issued + 1);
+    CU_ASSERT_EQUAL(set->unused_cnt, 2);
+    for (seq = issued; seq < issued + 2; seq++) {
+        pos = pos->next;
+        CU_ASSERT_PTR_NOT_EQUAL_FATAL(pos, queue);
+        xqc_test_cid_check_frame(
+            conn, xqc_list_entry(pos, xqc_packet_out_t, po_list), 1, seq);
+    }
+
+    CU_ASSERT_EQUAL(xqc_test_cid_recv_mp_retire_cid(conn, 1, issued), XQC_OK);
+    CU_ASSERT_EQUAL(set->unused_cnt, 1);
+    xqc_engine_destroy(conn->engine);
+}
+
+void
+xqc_test_mp_cid_retirement_retry(void)
+{
+    xqc_test_mp_cid_retry_retired(2, XQC_FALSE);
+    xqc_test_mp_cid_retry_retired(2, XQC_TRUE);
+    /* A largest sequence of zero can also mean CID 0 was retired. */
+    xqc_test_mp_cid_retry_retired(1, XQC_TRUE);
+}
 
 static xqc_int_t
 xqc_test_cid_recv_max_path_id(xqc_connection_t *conn, uint64_t max_path_id)

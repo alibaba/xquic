@@ -162,8 +162,12 @@ xqc_hq_request_close(xqc_hq_request_t *hqr)
 }
 
 
+/*
+ * Send what is left of the request line, with the FIN. A request that the
+ * server created has no request line: its send_buf is NULL.
+ */
 ssize_t
-xqc_hq_request_send_data(xqc_hq_request_t *hqr, const uint8_t *data, size_t len, uint8_t fin)
+xqc_hq_request_send_data(xqc_hq_request_t *hqr)
 {
     ssize_t ret = 0;
     while (hqr->sent_cnt < hqr->send_buf_len) {
@@ -205,7 +209,7 @@ xqc_hq_request_send_req(xqc_hq_request_t *hqr, const char *resource)
 
     /* format HQ request */
     hqr->send_buf_len = snprintf(hqr->send_buf, max_req_buf_len, "GET %s\r\n", resource);
-    ret = xqc_hq_request_send_data(hqr, hqr->send_buf, hqr->send_buf_len, 1);
+    ret = xqc_hq_request_send_data(hqr);
     if (ret < 0) {
         PRINT_LOG("|send request error|ret: %zd|", ret);
         return ret;
@@ -443,8 +447,7 @@ xqc_hq_stream_write_notify(xqc_stream_t *stream, void *user_data)
 {
     xqc_hq_request_t *hqr = (xqc_hq_request_t *)user_data;
 
-    ssize_t ret = xqc_hq_request_send_data(hqr, hqr->send_buf + hqr->sent_cnt,
-        hqr->send_buf_len - hqr->sent_cnt, 1);
+    ssize_t ret = xqc_hq_request_send_data(hqr);
     if (ret < 0) {
         return (int)ret;
     }

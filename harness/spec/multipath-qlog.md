@@ -40,7 +40,7 @@ and declares the versioned extension only on traces that use it.
 | `path_abandoned` | First local or accepted remote decision, including an unused ID. Echoes and cleanup do not repeat it. |
 | `path_status_updated` | Track each initiator independently. Log successful announcements and accepted preferences. Omit identical, stale and private states. |
 | Packet events | Only known 1-RTT paths. Log successful writes, including the accepted portion of a batch. Loss and new acknowledgments use the original sent packet. |
-| Recovery | Take the path from the affected send controller or timer. Convert RTT and timer intervals to milliseconds. Connection-wide MTU updates omit the ID. |
+| Recovery | Take the path from the affected send controller. For loss detection, use the controller in the timer's `user_data`. Convert RTT and timer intervals to milliseconds. Connection-wide MTU updates omit the ID. |
 
 Frame-level association and retransmission markers are outside this contract.
 Run `python3 -B tests/test_qlog_multipath.py`, the CUnit suite and

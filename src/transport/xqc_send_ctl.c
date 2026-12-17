@@ -158,7 +158,6 @@ xqc_send_ctl_create(xqc_path_ctx_t *path)
     send_ctl->ctl_last_inflight_pkt_sent_time = 0;
 
     xqc_timer_init(&send_ctl->path_timer_manager, conn->log, send_ctl);
-    send_ctl->path_timer_manager.path_id = path->path_id;
     xqc_timer_set(&send_ctl->path_timer_manager, XQC_TIMER_PATH_IDLE,
                   xqc_monotonic_timestamp(), xqc_path_get_idle_timeout(path) * 1000);
 
@@ -245,7 +244,6 @@ xqc_send_ctl_reset(xqc_send_ctl_t *send_ctl)
     send_ctl->ctl_last_inflight_pkt_sent_time = 0;
 
     xqc_timer_init(&send_ctl->path_timer_manager, conn->log, send_ctl);
-    send_ctl->path_timer_manager.path_id = path->path_id;
     xqc_timer_set(&send_ctl->path_timer_manager, XQC_TIMER_PATH_IDLE,
                   xqc_monotonic_timestamp(), xqc_path_get_idle_timeout(path) * 1000);
 

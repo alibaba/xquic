@@ -332,7 +332,7 @@ xqc_qlog_packet_path(xqc_pkt_type_t type, uint64_t path_id)
 static uint64_t
 xqc_qlog_ctl_path(xqc_send_ctl_t *ctl)
 {
-    return ctl->ctl_path ? ctl->ctl_path->path_id : XQC_UNKNOWN_PATH_ID;
+    return ctl && ctl->ctl_path ? ctl->ctl_path->path_id : XQC_UNKNOWN_PATH_ID;
 }
 
 void
@@ -790,29 +790,30 @@ void
 xqc_log_REC_LOSS_TIMER_UPDATED_callback(xqc_log_t *log, const char *func,
     xqc_timer_manager_t *timer_manager, xqc_usec_t inter_time, xqc_int_t type, xqc_int_t event)
 {
-    if (type != XQC_TIMER_LOSS_DETECTION){
-        return ;
+    if (type != XQC_TIMER_LOSS_DETECTION) {
+        return;
     }
+
+    const xqc_timer_t       *timer = &timer_manager->timer[type];
+    const xqc_qlog_fields_t *fields = xqc_qlog_mp_fields(
+        log, .path_id = xqc_qlog_ctl_path(timer->user_data));
+
     if (event == XQC_LOG_TIMER_SET) {
         xqc_qlog_implement_with_fields(
-            log, REC_LOSS_TIMER_UPDATED, func,
-            xqc_qlog_mp_fields(log, .path_id = timer_manager->path_id),
+            log, REC_LOSS_TIMER_UPDATED, func, fields,
             "|event_type:set|type:%s|expire:%ui|interv:%ui|",
-            xqc_timer_type_2_str(type), timer_manager->timer[type].expire_time,
-            inter_time);
+            xqc_timer_type_2_str(type), timer->expire_time, inter_time);
 
     } else if (event == XQC_LOG_TIMER_EXPIRE) {
         xqc_qlog_implement_with_fields(
-            log, REC_LOSS_TIMER_UPDATED, func,
-            xqc_qlog_mp_fields(log, .path_id = timer_manager->path_id),
+            log, REC_LOSS_TIMER_UPDATED, func, fields,
             "|event_type:expired|type:%s|expire_time:%ui|",
-            xqc_timer_type_2_str(type), timer_manager->timer[type].expire_time);
+            xqc_timer_type_2_str(type), timer->expire_time);
 
     } else if (event == XQC_LOG_TIMER_CANCEL) {
-        xqc_qlog_implement_with_fields(
-            log, REC_LOSS_TIMER_UPDATED, func,
-            xqc_qlog_mp_fields(log, .path_id = timer_manager->path_id),
-            "|event_type:cancel|type:%s|", xqc_timer_type_2_str(type));
+        xqc_qlog_implement_with_fields(log, REC_LOSS_TIMER_UPDATED, func,
+                                       fields, "|event_type:cancel|type:%s|",
+                                       xqc_timer_type_2_str(type));
     }
 }
 

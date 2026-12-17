@@ -348,6 +348,12 @@ xqc_test_multipath_qlog(void)
     ctl.ctl_path = &path;
     xqc_log_REC_CONGESTION_STATE_UPDATED_callback(&log, "cc", &ctl, "restart");
     CU_ASSERT_STRING_EQUAL(line, "|cc|new_state:restart|");
+    xqc_timer_init(&ctl.path_timer_manager, &log, &ctl);
+    xqc_log_REC_LOSS_TIMER_UPDATED_callback(
+        &log, "timer", &ctl.path_timer_manager, 0, XQC_TIMER_LOSS_DETECTION,
+        XQC_LOG_TIMER_CANCEL);
+    CU_ASSERT_STRING_EQUAL(line,
+                           "|timer|event_type:cancel|type:LOSS_DETECTION|");
     xqc_qlog_fields_t fields = {.path_id = 1};
     xqc_qlog_implement_with_fields(&log, TRA_PACKET_SENT, "send", &fields,
                                    "|pkt_num:%ui|", (uint64_t)37);
@@ -409,11 +415,27 @@ xqc_test_multipath_qlog(void)
     ctl.ctl_path = &path;
     xqc_log_REC_CONGESTION_STATE_UPDATED_callback(&log, "cc", &ctl, "restart");
     CU_ASSERT_PTR_NOT_NULL(strstr(line, "|event_path_id:0|"));
-    ctl.path_timer_manager.path_id = 1;
     xqc_log_REC_LOSS_TIMER_UPDATED_callback(
         &log, "timer", &ctl.path_timer_manager, 1000, XQC_TIMER_LOSS_DETECTION,
         XQC_LOG_TIMER_SET);
-    CU_ASSERT_PTR_NOT_NULL(strstr(line, "|event_path_id:1|"));
+    CU_ASSERT_PTR_NOT_NULL(strstr(line, "|event_path_id:0|event_type:set|"));
+    path.path_id = 1;
+    xqc_log_REC_LOSS_TIMER_UPDATED_callback(
+        &log, "timer", &ctl.path_timer_manager, 0, XQC_TIMER_LOSS_DETECTION,
+        XQC_LOG_TIMER_EXPIRE);
+    CU_ASSERT_PTR_NOT_NULL(
+        strstr(line, "|event_path_id:1|event_type:expired|"));
+    ctl.ctl_path = NULL;
+    xqc_log_REC_LOSS_TIMER_UPDATED_callback(
+        &log, "timer", &ctl.path_timer_manager, 0, XQC_TIMER_LOSS_DETECTION,
+        XQC_LOG_TIMER_CANCEL);
+    CU_ASSERT_STRING_EQUAL(line,
+                           "|timer|event_type:cancel|type:LOSS_DETECTION|");
+    capture.size = 0;
+    xqc_log_REC_LOSS_TIMER_UPDATED_callback(
+        &log, "timer", &conn.conn_timer_manager, 0, XQC_TIMER_CONN_IDLE,
+        XQC_LOG_TIMER_CANCEL);
+    CU_ASSERT(capture.size == 0);
 
     xqc_log_CON_PATH_STATUS_UPDATED_callback(&log, "status", &path,
                                              XQC_LOG_LOCAL_EVENT,

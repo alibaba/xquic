@@ -382,7 +382,6 @@ xqc_timer_init(xqc_timer_manager_t *manager, xqc_log_t *log, void *user_data)
 {
     memset(manager->timer, 0, XQC_TIMER_N * sizeof(xqc_timer_t));
     manager->log = log;
-    manager->path_id = XQC_UNKNOWN_PATH_ID;
 
     xqc_timer_t *timer;
     for (xqc_timer_type_t type = 0; type < XQC_TIMER_N; ++type) {

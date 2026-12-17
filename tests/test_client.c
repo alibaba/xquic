@@ -5407,12 +5407,13 @@ xqc_client_request_callback(int fd, short what, void *arg)
 
     printf("--- xqc_client_request_callback\n");
 
-    user_stream_t *user_stream = calloc(1, sizeof(user_stream_t));
-    user_stream->user_conn = user_conn;
     if (user_conn->h3 == 0 || user_conn->h3 == 2) {
+        user_stream_t *user_stream = calloc(1, sizeof(user_stream_t));
+        user_stream->user_conn = user_conn;
         user_stream->h3_request = xqc_h3_request_create(ctx->engine, &user_conn->cid, NULL, user_stream);
         if (user_stream->h3_request == NULL) {
             printf("xqc_h3_request_create error\n");
+            free(user_stream);
             return;
         }
 
@@ -5466,6 +5467,7 @@ xqc_client_timeout_callback(int fd, short what, void *arg)
         user_stream->stream = xqc_stream_create(ctx.engine, &(user_conn->cid), NULL, user_stream);
         if (user_stream->stream == NULL) {
             printf("xqc_stream_create error\n");
+            free(user_stream);
             goto conn_close;
         }
         xqc_client_stream_send(user_stream->stream, user_stream);
@@ -5583,6 +5585,7 @@ xqc_client_epoch_callback(int fd, short what, void *arg)
                 user_stream->h3_request = xqc_h3_request_create(ctx.engine, &user_conn->cid, NULL, user_stream);
                 if (user_stream->h3_request == NULL) {
                     printf("xqc_h3_request_create error\n");
+                    free(user_stream);
                     continue;
                 }
                 xqc_client_request_send(user_stream->h3_request, user_stream);
@@ -5590,6 +5593,7 @@ xqc_client_epoch_callback(int fd, short what, void *arg)
                 user_stream->stream = xqc_stream_create(ctx.engine, &user_conn->cid, NULL, user_stream);
                 if (user_stream->stream == NULL) {
                     printf("xqc_stream_create error\n");
+                    free(user_stream);
                     continue;
                 }
                 xqc_client_stream_send(user_stream->stream, user_stream);
@@ -6003,13 +6007,16 @@ static void xqc_client_concurrent_callback(int fd, short what, void *arg){
         } else {
             while (user_conn->cur_stream_num < g_req_paral) {
         
-                user_stream_t *user_stream = calloc(1, sizeof(user_stream_t));
-                user_stream->user_conn = user_conn;
                 if (user_conn->h3 == 0 || user_conn->h3 == 2) {
+                    user_stream_t *user_stream
+                        = calloc(1, sizeof(user_stream_t));
+                    user_stream->user_conn = user_conn;
                     user_stream->h3_request = xqc_h3_request_create(ctx->engine, cid, NULL, user_stream);
                     if (user_stream->h3_request == NULL) {
+                        /* the next requests would fail the same way */
                         printf("xqc_h3_request_create error\n");
-                        continue;
+                        free(user_stream);
+                        break;
                     }
 
                     xqc_client_request_send(user_stream->h3_request, user_stream);
@@ -7317,6 +7324,7 @@ int main(int argc, char *argv[]) {
                 user_stream->h3_request = xqc_h3_request_create(ctx.engine, cid, NULL, user_stream);
                 if (user_stream->h3_request == NULL) {
                     printf("xqc_h3_request_create error\n");
+                    free(user_stream);
                     continue;
                 }
 
@@ -7335,6 +7343,7 @@ int main(int argc, char *argv[]) {
             user_stream->h3_ext_bs = xqc_h3_ext_bytestream_create(ctx.engine, cid, user_stream);
             if (user_stream->h3_ext_bs == NULL) {
                 printf("xqc_h3_ext_bytestream_create error\n");
+                free(user_stream);
                 continue;
             }
 

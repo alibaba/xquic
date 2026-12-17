@@ -89,8 +89,11 @@ top-level `path_id` together with the packet number and sending endpoint.
 Path 0 is valid. A missing ID can indicate an earlier handshake packet,
 a connection-wide update or a log without negotiation evidence.
 If only one peer offers multipath, the export records that offer alone.
-Ordinary connections keep their existing qlog events. Per-packet
-acknowledgments are collected only after multipath negotiation.
+Ordinary connections keep their existing qlog events. The default exporter
+reads the received ranges (`low` and `high`) in `packets_acked`. After
+multipath negotiation, the same event also records each newly acknowledged
+packet (`pkt_num`). The multipath exporter uses only these first
+acknowledgments and reports the original sending path for 1-RTT packets.
 
 The export includes path creation, abandonment and preference changes,
 packet events and path-specific recovery updates. Frame details and

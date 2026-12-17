@@ -457,7 +457,7 @@ xqc_test_path_event(qlog_event_importance_t importance, const void *buf,
     }
     memcpy(line, buf, size);
     line[size] = '\0';
-    if (strstr(line, "[packet_acked]") && strstr(line, "|pkt_num:37|")) {
+    if (strstr(line, "[packets_acked]") && strstr(line, "|pkt_num:37|")) {
         CU_ASSERT_PTR_NOT_NULL(strstr(line, "|event_path_id:1|"));
         events->acked++;
     } else if (strstr(line, "[path_status_updated]")) {

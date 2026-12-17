@@ -19,7 +19,12 @@ and declares the versioned extension only on traces that use it.
   recovery events. The path event helper is reserved for creation,
   abandonment and preference changes, which require a valid path ID.
   Evaluate path metadata only after negotiation. Keep ordinary connections
-  on the existing event set and preserve the existing ACK range records.
+  on the existing event set.
+- Use `TRA_PACKETS_ACKED` for received ranges and first acknowledgments.
+  The default exporter consumes `low` and `high` records, including repeats.
+  The multipath exporter consumes only `pkt_num` records from the send
+  controller, once per newly acknowledged packet, as specified in
+  [QUIC events-14 §5.9](https://www.ietf.org/archive/id/draft-ietf-quic-qlog-quic-events-14.html#section-5.9).
 - Common logging applies the existing event switch and importance filters.
   Preserve Core parameter records, Base path transitions and Extra newly
   acknowledged packets. Selected uses Info for path changes and Debug for

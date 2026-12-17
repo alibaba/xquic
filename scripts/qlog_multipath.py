@@ -19,7 +19,6 @@ PACKET_TYPES.update({
 })
 NAMES = {
     "parameters_advertised": "parameters_set",
-    "packet_acked": "packets_acked",
     "rec_parameters_set": "recovery_parameters_set",
     "rec_metrics_updated": "recovery_metrics_updated",
     "loss_timer_updated": "timer_updated",
@@ -120,8 +119,7 @@ def state_data(name, fields):
 def event_from_line(match, line):
     timestamp, tag, _ = match.groups()
     name = NAMES.get(tag, tag)
-    # Legacy packets_acked lists received ranges, including duplicate ACKs.
-    if name not in EVENTS or tag == "packets_acked":
+    if name not in EVENTS:
         return None
     if not line.rstrip().endswith("|"):
         raise ValueError("truncated record")
@@ -132,6 +130,10 @@ def event_from_line(match, line):
             if key in fields:
                 raise ValueError(f"duplicate {key}")
             fields[key] = value
+
+    # Received ranges can overlap. Only pkt_num identifies a first ACK.
+    if tag == "packets_acked" and "pkt_num" not in fields:
+        return None
 
     instant = datetime.datetime.strptime(timestamp, "%Y/%m/%d %H:%M:%S %f")
     event = {"time": instant.timestamp() * 1000, "name": "quic:" + name}

@@ -43,9 +43,6 @@ void xqc_log_TRA_PARAMETERS_ADVERTISED_callback(xqc_log_t        *log,
                                                 xqc_connection_t *conn,
                                                 xqc_bool_t        local);
 
-void xqc_log_TRA_PACKET_ACKED_callback(xqc_log_t *log, const char *func,
-                                       xqc_packet_out_t *packet);
-
 void xqc_log_CON_MTU_UPDATED_callback(xqc_log_t *log, const char *func,
     xqc_connection_t *conn, int32_t is_done);
 
@@ -77,8 +74,11 @@ void xqc_log_TRA_PACKET_SENT_callback(xqc_log_t *log, const char *func, xqc_conn
 void xqc_log_TRA_PACKET_BUFFERED_callback(xqc_log_t *log, const char *func,
     xqc_packet_in_t *packet_in);
 
+struct xqc_ack_info_s;
+
 void xqc_log_TRA_PACKETS_ACKED_callback(xqc_log_t *log, const char *func,
-    xqc_packet_in_t *packet_in, xqc_packet_number_t high, xqc_packet_number_t low, uint64_t path_id);
+                                        const struct xqc_ack_info_s *ack,
+                                        const xqc_packet_out_t *newly_acked);
 
 void xqc_log_TRA_DATAGRAMS_SENT_callback(xqc_log_t *log, const char *func, ssize_t size, uint64_t path_id);
 

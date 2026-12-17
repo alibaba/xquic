@@ -74,6 +74,9 @@ def parse_line(line):
     matches = [segment.strip() for segment in matches]
     if(len(matches) != 2):
         return None, event_scid
+    # qlog 0.4 reads the original ranges, not the extra first-ACK records.
+    if matches[1] == "packets_acked" and "|pkt_num:" in line:
+        return None, event_scid
     time_str = matches[0]
     dt_object = datetime.datetime.strptime(time_str, "%Y/%m/%d %H:%M:%S %f")
 

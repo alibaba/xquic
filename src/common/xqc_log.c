@@ -108,7 +108,6 @@ xqc_qlog_event_2_level(xqc_log_type_t type)
         return EVENT_IMPORTANCE_BASE;
 
     case TRA_PACKETS_ACKED:
-    case TRA_PACKET_ACKED:
     case TRA_DATAGRAM_DROPPED:
     case TRA_DATAGRAMS_SENT:
     case TRA_DATAGRAMS_RECEIVED:
@@ -185,7 +184,6 @@ qlog_importance_2_log_level(xqc_log_type_t type){
     case HTTP_FRAME_PARSED:
     case HTTP_FRAME_CREATED:
     case TRA_PACKETS_ACKED:
-    case TRA_PACKET_ACKED:
     case TRA_DATAGRAM_DROPPED:
     case TRA_DATAGRAMS_SENT:
     case TRA_DATAGRAMS_RECEIVED:
@@ -269,7 +267,6 @@ xqc_log_type_str(xqc_log_type_t type)
         [CON_PATH_ABANDONED] = "path_abandoned",
         [CON_PATH_STATUS_UPDATED] = "path_status_updated",
         [TRA_PARAMETERS_ADVERTISED] = "parameters_advertised",
-        [TRA_PACKET_ACKED] = "packet_acked",
     };
     return event_type2str[type];
 }

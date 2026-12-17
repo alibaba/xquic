@@ -60,6 +60,26 @@ class MultipathExport(unittest.TestCase):
         self.assertEqual(base["event_schemas"], [QUIC])
         self.assertTrue(all("path_id" not in e for e in base["events"]))
 
+    def test_ack_ranges_and_new_acknowledgments(self):
+        ranges = (record("packets_acked", "pkt_space:2|high:37|low:36|path_id:1")
+                  + record("packets_acked", "pkt_space:2|high:37|low:37|path_id:1"))
+        sample = (ranges + record("packets_acked", path(1) + "pkt_type:4|pkt_num:37")
+                  + record("packets_acked", "pkt_type:0|pkt_num:4"))
+        legacy = self.convert(sample, legacy=True)
+        self.assertEqual(legacy, self.convert(ranges, legacy=True))
+        events = legacy["traces"][0]["events"]
+        self.assertEqual([e["data"]["packet_numbers"] for e in events], [[36, 37], [37]])
+        self.assertTrue(all(e["path"] == 1 for e in events))
+
+        events = self.convert(sample)["traces"][0]["events"]
+        self.assertEqual(self.errors, "")
+        self.assertEqual([e["name"] for e in events], ["quic:packets_acked"] * 2)
+        self.assertEqual(events[0]["path_id"], 1)
+        self.assertEqual(events[0]["data"]["packet_numbers"], [37])
+        self.assertNotIn("path_id", events[1])
+        self.assertEqual(events[1]["data"], {
+            "packet_number_space": "initial", "packet_numbers": [4]})
+
     def test_endpoint_identity_and_interleaving(self):
         first = record("packet_sent", path(0) + PACKET)
         client = (first + record("connection_started", "local:1")
@@ -68,7 +88,7 @@ class MultipathExport(unittest.TestCase):
                   + record("connection_id_updated", "new:cc")
                   + record("packet_sent", path(1) + PACKET)
                   + record("packet_received", path(0) + PACKET)
-                  + record("packet_acked", path(1) + "pkt_type:4|pkt_num:37")
+                  + record("packets_acked", path(1) + "pkt_type:4|pkt_num:37")
                   + record("packets_acked", "path_id:1|low:37|high:37")
                   + record("connection_closed", "") + first)
         result = self.convert(client, first)

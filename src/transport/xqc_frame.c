@@ -1057,10 +1057,7 @@ xqc_process_ack_info(xqc_connection_t *conn, xqc_packet_in_t *packet_in,
         }
     }
 
-    for (unsigned i = 0; i < ack->n_ranges; ++i) {
-        xqc_log_event(conn->log, TRA_PACKETS_ACKED, packet_in,
-                      ack->ranges[i].high, ack->ranges[i].low, path->path_id);
-    }
+    xqc_log_event(conn->log, TRA_PACKETS_ACKED, ack, NULL);
 
     xqc_pn_ctl_t *pn_ctl = xqc_get_pn_ctl(conn, path);
     xqc_int_t     ret = xqc_send_ctl_on_ack_received(

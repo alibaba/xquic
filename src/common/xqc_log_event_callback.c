@@ -336,21 +336,6 @@ xqc_qlog_ctl_path(xqc_send_ctl_t *ctl)
 }
 
 void
-xqc_log_TRA_PACKET_ACKED_callback(xqc_log_t *log, const char *func,
-                                  xqc_packet_out_t *packet)
-{
-    if (!log->mp_ready) {
-        return;
-    }
-    xqc_pkt_type_t type = packet->po_pkt.pkt_type;
-    xqc_qlog_implement_with_fields(
-        log, TRA_PACKET_ACKED, func,
-        xqc_qlog_mp_fields(
-            log, .path_id = xqc_qlog_packet_path(type, packet->po_path_id)),
-        "|pkt_type:%d|pkt_num:%ui|", type, packet->po_pkt.pkt_num);
-}
-
-void
 xqc_log_TRA_PACKET_RECEIVED_callback(xqc_log_t *log, const char *func,
                                      xqc_packet_in_t *packet_in)
 {
@@ -426,12 +411,31 @@ xqc_log_TRA_PACKET_BUFFERED_callback(xqc_log_t *log, const char *func, xqc_packe
 }
 
 void
-xqc_log_TRA_PACKETS_ACKED_callback(xqc_log_t *log, const char *func, xqc_packet_in_t *packet_in,
-    xqc_packet_number_t high, xqc_packet_number_t low, uint64_t path_id)
+xqc_log_TRA_PACKETS_ACKED_callback(xqc_log_t *log, const char *func,
+                                   const xqc_ack_info_t   *ack,
+                                   const xqc_packet_out_t *newly_acked)
 {
-    xqc_qlog_implement(log, TRA_PACKETS_ACKED, func,
-                      "|pkt_space:%d|high:%ui|low:%ui|path_id:%ui|",
-                      packet_in->pi_pkt.pkt_pns, high, low, path_id);
+    /* The default exporter reads every received range, including repeats. */
+    if (!newly_acked) {
+        for (unsigned i = 0; i < ack->n_ranges; ++i) {
+            xqc_qlog_implement(log, TRA_PACKETS_ACKED, func,
+                               "|pkt_space:%d|high:%ui|low:%ui|path_id:%ui|",
+                               ack->pns, ack->ranges[i].high,
+                               ack->ranges[i].low, ack->path_id);
+        }
+        return;
+    }
+
+    if (!log->mp_ready) {
+        return;
+    }
+
+    xqc_pkt_type_t type = newly_acked->po_pkt.pkt_type;
+    xqc_qlog_implement_with_fields(
+        log, TRA_PACKETS_ACKED, func,
+        xqc_qlog_mp_fields(log, .path_id = xqc_qlog_packet_path(
+                                    type, newly_acked->po_path_id)),
+        "|pkt_type:%d|pkt_num:%ui|", type, newly_acked->po_pkt.pkt_num);
 }
 
 void

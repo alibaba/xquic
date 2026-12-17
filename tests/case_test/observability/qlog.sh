@@ -159,7 +159,7 @@ errlog=`grep_err_log`
 if [ -z "$errlog" ] && [ "$result" == ">>>>>>>> pass:1" ] && [ -n "$svr_qlog_res1" ] && [ -n "$svr_qlog_res2" ] \
     && [ -n "$svr_qlog_res3" ] && [ -z "$svr_qlog_res4" ] && [ -n "$cli_qlog_res1" ] && [ -n "$cli_qlog_res2" ] \
     && [ -n "$cli_qlog_res3" ] && [ -z "$cli_qlog_res4" ] \
-    && ! grep -aEq '\[(parameters_advertised|packet_acked|path_created|path_abandoned|path_status_updated)\]|\|(mp_ready|event_path_id):' clog slog; then
+    && ! grep -aEq '\[(parameters_advertised|path_created|path_abandoned|path_status_updated)\]|\[packets_acked\].*\|pkt_num:|\|(mp_ready|event_path_id):' clog slog; then
     echo ">>>>>>>> pass:1"
     case_print_result "qlog_importance_extra" "pass"
 else

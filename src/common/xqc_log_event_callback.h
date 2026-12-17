@@ -68,8 +68,12 @@ void xqc_log_TRA_PACKET_DROPPED_callback(xqc_log_t *log, const char *func, const
 void xqc_log_TRA_PACKET_RECEIVED_callback(xqc_log_t *log, const char *func,
     xqc_packet_in_t *packet_in);
 
-void xqc_log_TRA_PACKET_SENT_callback(xqc_log_t *log, const char *func, xqc_connection_t *conn,
-    xqc_packet_out_t *packet_out, xqc_path_ctx_t *path, xqc_usec_t send_time, ssize_t sent, xqc_bool_t with_pn);
+void xqc_log_TRA_PACKET_SENT_callback(xqc_log_t *log, const char *func,
+                                      xqc_connection_t *conn,
+                                      xqc_packet_out_t *packet_out,
+                                      xqc_path_ctx_t   *path,
+                                      xqc_usec_t send_time, ssize_t sent,
+                                      xqc_bool_t from_burst);
 
 void xqc_log_TRA_PACKET_BUFFERED_callback(xqc_log_t *log, const char *func,
     xqc_packet_in_t *packet_in);

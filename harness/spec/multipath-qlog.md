@@ -19,7 +19,8 @@ and declares the versioned extension only on traces that use it.
   recovery events. The path event helper is reserved for creation,
   abandonment and preference changes, which require a valid path ID.
   Evaluate path metadata only after negotiation. Keep ordinary connections
-  on the existing event set.
+  on the existing event set. Transport reports the accepted part of a
+  burst. The qlog callback filters burst records before negotiation.
 - Use `TRA_PACKETS_ACKED` for received ranges and first acknowledgments.
   The default exporter consumes `low` and `high` records, including repeats.
   The multipath exporter consumes only `pkt_num` records from the send

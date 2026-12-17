@@ -1441,6 +1441,28 @@ xqc_test_burst_qlog_parameters(void)
     CU_ASSERT(conn->log->tp_sent && xqc_list_empty(buf));
     CU_ASSERT(conn->log->encoded_max_path_id == 3 && !conn->log->mp_ready);
     CU_ASSERT(sent == 0);
+
+    /* After negotiation, log only the accepted prefix of a burst. */
+    conn->log->mp_ready = 1;
+    for (int i = 0; i < 2; ++i) {
+        xqc_packet_out_t *po = xqc_packet_out_get_and_insert_send(
+            conn->conn_send_queue, XQC_PTYPE_SHORT_HEADER);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(po);
+        po->po_pkt.pkt_pns = XQC_PNS_APP_DATA;
+        po->po_pkt.pkt_num = i;
+        po->po_frame_types = XQC_FRAME_BIT_PING;
+        po->po_used_size = XQC_TEST_BURST_PACING_PKT_SIZE;
+        xqc_path_send_buffer_append(path, po, buf);
+    }
+    xqc_on_packets_send_burst(conn, path, 0, xqc_test_clock_now(),
+                              XQC_SEND_TYPE_NORMAL_HIGH_PRI);
+    CU_ASSERT(sent == 0);
+    xqc_on_packets_send_burst(conn, path, 1, xqc_test_clock_now(),
+                              XQC_SEND_TYPE_NORMAL_HIGH_PRI);
+    CU_ASSERT(sent == 1 && !xqc_list_empty(buf));
+    xqc_on_packets_send_burst(conn, path, 1, xqc_test_clock_now(),
+                              XQC_SEND_TYPE_NORMAL_HIGH_PRI);
+    CU_ASSERT(sent == 2 && xqc_list_empty(buf));
     xqc_engine_destroy(conn->engine);
 }
 #endif

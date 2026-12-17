@@ -372,9 +372,14 @@ xqc_log_TRA_PACKET_SENT_callback(xqc_log_t *log, const char *func,
                                  xqc_connection_t *conn,
                                  xqc_packet_out_t *packet_out,
                                  xqc_path_ctx_t *path, xqc_usec_t send_time,
-                                 ssize_t sent, xqc_bool_t with_pn)
+                                 ssize_t sent, xqc_bool_t from_burst)
 {
-    if (with_pn) {
+    /* Only negotiated multipath traces add per-packet burst records. */
+    if (from_burst && !log->mp_ready) {
+        return;
+    }
+
+    if (xqc_has_packet_number(&packet_out->po_pkt)) {
         xqc_qlog_implement_with_fields(
             log, TRA_PACKET_SENT, func,
             xqc_qlog_mp_fields(log,

@@ -2259,11 +2259,8 @@ xqc_on_packets_send_burst(xqc_connection_t *conn, xqc_path_ctx_t *path, ssize_t 
 
         packet_out = xqc_list_entry(pos, xqc_packet_out_t, po_list);
 
-        if (conn->enable_multipath && conn->log->mp_ready) {
-            xqc_log_event(conn->log, TRA_PACKET_SENT, conn, packet_out, path,
-                          now, (ssize_t)packet_out->po_enc_size,
-                          xqc_has_packet_number(&packet_out->po_pkt));
-        }
+        xqc_log_event(conn->log, TRA_PACKET_SENT, conn, packet_out, path, now,
+                      (ssize_t)packet_out->po_enc_size, XQC_TRUE);
         xqc_conn_log_sent_packet(conn, packet_out, now);
 
         if (xqc_has_packet_number(&packet_out->po_pkt)) {
@@ -2757,7 +2754,8 @@ xqc_process_packet_without_pn(xqc_connection_t *conn, xqc_path_ctx_t *path, xqc_
     ssize_t sent = xqc_send(conn, path, packet_out->po_buf, packet_out->po_used_size);
     xqc_log(conn->log, XQC_LOG_INFO, "|<==|conn:%p|size:%ud|sent:%z|pkt_type:%s|",
             conn, packet_out->po_used_size, sent, xqc_pkt_type_2_str(packet_out->po_pkt.pkt_type));
-    xqc_log_event(conn->log, TRA_PACKET_SENT, conn, packet_out, path, 0, sent, 0);
+    xqc_log_event(conn->log, TRA_PACKET_SENT, conn, packet_out, path, 0, sent,
+                  XQC_FALSE);
     if (sent > 0) {
         xqc_conn_log_sent_packet(conn, packet_out, xqc_monotonic_timestamp());
     }
@@ -2789,7 +2787,8 @@ xqc_send_packet_with_pn(xqc_connection_t *conn, xqc_path_ctx_t *path, xqc_packet
                 conn, path->path_id, packet_out->po_pkt.pkt_num, packet_out->po_used_size, sent,
                 xqc_pkt_type_2_str(packet_out->po_pkt.pkt_type),
                 xqc_frame_type_2_str(conn->engine, packet_out->po_frame_types), path->path_send_ctl->ctl_bytes_in_flight, now, packet_out->po_stream_id, packet_out->po_stream_offset);
-        xqc_log_event(conn->log, TRA_PACKET_SENT, conn, packet_out, path, now, sent, 1);
+        xqc_log_event(conn->log, TRA_PACKET_SENT, conn, packet_out, path, now,
+                      sent, XQC_FALSE);
     }
 
     /* deliver packet to send control */

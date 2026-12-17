@@ -55,6 +55,11 @@ jobs:
           -o Acquire::https::Timeout=30
           -o DPkg::Lock::Timeout=60
         )
+        # Only the Ubuntu archive: the runner image also lists
+        # packages.microsoft.com, which serves nothing these jobs install and
+        # can fail apt-get update (403, then "no longer signed").
+        sudo find /etc/apt/sources.list.d -type f \
+          ! -exec grep -qE 'ubuntu\.com|mirror\+file:' {} \; -print -delete
         sudo apt-get "${apt_options[@]}" update
         sudo env DEBIAN_FRONTEND=noninteractive \
           apt-get "${apt_options[@]}" install -y --no-install-recommends \

@@ -61,6 +61,11 @@ jobs:
           -o Acquire::https::Timeout=30
           -o DPkg::Lock::Timeout=60
         )
+        # Only the Ubuntu archive: the runner image also lists
+        # packages.microsoft.com, which serves nothing these jobs install and
+        # can fail apt-get update (403, then "no longer signed").
+        sudo find /etc/apt/sources.list.d -type f \
+          ! -exec grep -qE 'ubuntu\.com|mirror\+file:' {} \; -print -delete
         sudo apt-get "${apt_options[@]}" update
         # --no-upgrade keeps a listed package that the runner image already
         # has at the image's version, instead of fetching its update.
@@ -240,6 +245,11 @@ jobs:
           -o Acquire::https::Timeout=30
           -o DPkg::Lock::Timeout=60
         )
+        # Only the Ubuntu archive: the runner image also lists
+        # packages.microsoft.com, which serves nothing these jobs install and
+        # can fail apt-get update (403, then "no longer signed").
+        sudo find /etc/apt/sources.list.d -type f \
+          ! -exec grep -qE 'ubuntu\.com|mirror\+file:' {} \; -print -delete
         sudo apt-get "${apt_options[@]}" update
         # --no-upgrade keeps the GCC 13 and OpenSSL of the runner image:
         # updating them fetched 68 MB, the whole GCC 13 toolchain with
@@ -553,6 +563,11 @@ jobs:
           -o Acquire::https::Timeout=30
           -o DPkg::Lock::Timeout=60
         )
+        # Only the Ubuntu archive: the runner image also lists
+        # packages.microsoft.com, which serves nothing these jobs install and
+        # can fail apt-get update (403, then "no longer signed").
+        sudo find /etc/apt/sources.list.d -type f \
+          ! -exec grep -qE 'ubuntu\.com|mirror\+file:' {} \; -print -delete
         sudo apt-get "${apt_options[@]}" update
         # Only the compilers with the win32 thread model, which the job built
         # with when both thread models were installed: update-alternatives

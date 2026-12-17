@@ -2028,11 +2028,22 @@ xqc_process_max_streams_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in
     if (bidirectional) {
         if (max_streams > conn->conn_flow_ctl.fc_max_streams_bidi_can_send) {
             conn->conn_flow_ctl.fc_max_streams_bidi_can_send = max_streams;
+            conn->conn_flow_ctl.fc_bidi_streams_blocked
+                = XQC_STREAMS_BLOCKED_NONE;
+            if (conn->cur_stream_id_bidi_local < max_streams) {
+                conn->stream_credit_notify_mask
+                    |= XQC_STREAM_CREDIT_NOTIFY_BIDI;
+            }
         }
 
     } else {
         if (max_streams > conn->conn_flow_ctl.fc_max_streams_uni_can_send) {
             conn->conn_flow_ctl.fc_max_streams_uni_can_send = max_streams;
+            conn->conn_flow_ctl.fc_uni_streams_blocked
+                = XQC_STREAMS_BLOCKED_NONE;
+            if (conn->cur_stream_id_uni_local < max_streams) {
+                conn->stream_credit_notify_mask |= XQC_STREAM_CREDIT_NOTIFY_UNI;
+            }
         }
     }
 

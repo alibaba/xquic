@@ -29,6 +29,7 @@ xqc_test_moqt_config(void)
     CU_ASSERT_EQUAL(xqc_moqt_config_init(&config, XQC_MOQT_VERSION_DRAFT_22),
                     XQC_OK);
     CU_ASSERT_EQUAL(config.version, XQC_MOQT_VERSION_DRAFT_22);
+    CU_ASSERT_EQUAL(config.startup_flags, 0);
     CU_ASSERT_STRING_EQUAL(xqc_moqt_config_alpn(&config), "moqt-22");
     CU_ASSERT_PTR_NULL(xqc_moqt_config_alpn(NULL));
     CU_ASSERT_EQUAL(xqc_moqt_config_init(NULL, XQC_MOQT_VERSION_DRAFT_22),
@@ -151,6 +152,33 @@ xqc_test_moqt_connect(void)
     CU_ASSERT_PTR_NULL(xqc_moqt_connect(engine, &config, &settings, NULL, 0,
                                         "localhost", &ssl, NULL, 0, NULL));
     ssl.transport_parameter_data_len = 0;
+
+    /* Unknown startup flags are rejected. */
+    config.startup_flags = 0x80;
+    CU_ASSERT_PTR_NULL(xqc_moqt_connect(engine, &config, &settings, NULL, 0,
+                                        "localhost", &ssl, NULL, 0, NULL));
+    config.startup_flags = XQC_MOQT_EARLY_DATA;
+
+    /* Standalone EARLY_DATA with invalid cache falls back without mutating. */
+    ssl.session_ticket_data = "bad-ticket";
+    ssl.session_ticket_len = sizeof("bad-ticket") - 1;
+    ssl.transport_parameter_data = "bad-tp";
+    ssl.transport_parameter_data_len = sizeof("bad-tp") - 1;
+    cid = xqc_moqt_connect(engine, &config, &settings, NULL, 0, "localhost",
+                           &ssl, NULL, 0, &config);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(cid);
+    conn = xqc_engine_conns_hash_find(engine, cid, 's');
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    CU_ASSERT_EQUAL(xqc_conn_get_stats(engine, cid).early_data_flag,
+                    XQC_0RTT_NONE);
+    CU_ASSERT_STRING_EQUAL(ssl.session_ticket_data, "bad-ticket");
+    CU_ASSERT_STRING_EQUAL(ssl.transport_parameter_data, "bad-tp");
+    ssl.session_ticket_data = NULL;
+    ssl.session_ticket_len = 0;
+    ssl.transport_parameter_data = NULL;
+    ssl.transport_parameter_data_len = 0;
+    config.startup_flags = 0;
+
     CU_ASSERT_EQUAL(xqc_engine_unregister_alpn(engine, "moqt-22",
                                                sizeof("moqt-22") - 1), XQC_OK);
     CU_ASSERT_PTR_NULL(xqc_moqt_connect(engine, &config, &settings, NULL, 0,

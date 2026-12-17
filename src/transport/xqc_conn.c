@@ -4366,6 +4366,7 @@ xqc_conn_early_data_reject(xqc_connection_t *conn)
      * against the peer's MAX_DATA limit.
      */
     conn->conn_flow_ctl.fc_data_sent = 0;
+    conn->conn_flag &= ~XQC_CONN_FLAG_DATA_BLOCKED;
 
     xqc_list_for_each_safe(pos, next, &conn->conn_all_streams) {
         stream = xqc_list_entry(pos, xqc_stream_t, all_stream_list);
@@ -4386,6 +4387,8 @@ xqc_conn_early_data_reject(xqc_connection_t *conn)
                 xqc_destroy_write_buff_list(&stream->stream_write_buff_list.write_buff_list);
                 continue;
             }
+            stream->stream_flag
+                &= ~(XQC_STREAM_FLAG_DATA_BLOCKED | XQC_STREAM_FLAG_FIN_WRITE);
             xqc_stream_send_state_update(stream, XQC_SEND_STREAM_ST_READY);
             xqc_stream_recv_state_update(stream, XQC_RECV_STREAM_ST_RECV);
             xqc_stream_write_buffed_data_to_packets(stream);
@@ -4510,6 +4513,99 @@ xqc_conn_handshake_confirmed(xqc_connection_t *conn)
 
 
 void
+xqc_conn_mark_streams_blocked(xqc_connection_t *conn, int bidirectional)
+{
+    uint8_t *state = bidirectional
+                         ? &conn->conn_flow_ctl.fc_bidi_streams_blocked
+                         : &conn->conn_flow_ctl.fc_uni_streams_blocked;
+    uint64_t limit = bidirectional
+                         ? conn->conn_flow_ctl.fc_max_streams_bidi_can_send
+                         : conn->conn_flow_ctl.fc_max_streams_uni_can_send;
+
+    if (*state == XQC_STREAMS_BLOCKED_SENT) {
+        return;
+    }
+    if (!(conn->conn_flag & XQC_CONN_FLAG_CAN_SEND_1RTT)) {
+        *state = XQC_STREAMS_BLOCKED_PENDING;
+        return;
+    }
+    if (xqc_write_streams_blocked_to_packet(conn, limit, bidirectional)
+        == XQC_OK)
+    {
+        *state = XQC_STREAMS_BLOCKED_SENT;
+    } else {
+        *state = XQC_STREAMS_BLOCKED_PENDING;
+    }
+}
+
+void
+xqc_conn_set_stream_credit_notify(xqc_connection_t                *conn,
+                                  xqc_conn_stream_credit_notify_pt cb,
+                                  void                            *user_data)
+{
+    conn->stream_credit_notify = cb;
+    conn->stream_credit_user_data = user_data;
+}
+
+void
+xqc_conn_request_stream_credit_notify(xqc_connection_t      *conn,
+                                      xqc_stream_direction_t direction)
+{
+    conn->stream_credit_notify_mask |= direction == XQC_STREAM_BIDI
+                                           ? XQC_STREAM_CREDIT_NOTIFY_BIDI
+                                           : XQC_STREAM_CREDIT_NOTIFY_UNI;
+}
+
+void
+xqc_conn_process_stream_credit(xqc_connection_t *conn)
+{
+    if (conn->conn_flow_ctl.fc_bidi_streams_blocked
+        == XQC_STREAMS_BLOCKED_PENDING)
+    {
+        if (conn->cur_stream_id_bidi_local
+            >= conn->conn_flow_ctl.fc_max_streams_bidi_can_send)
+        {
+            xqc_conn_mark_streams_blocked(conn, 1);
+        } else {
+            conn->conn_flow_ctl.fc_bidi_streams_blocked
+                = XQC_STREAMS_BLOCKED_NONE;
+            conn->stream_credit_notify_mask |= XQC_STREAM_CREDIT_NOTIFY_BIDI;
+        }
+    }
+    if (conn->conn_flow_ctl.fc_uni_streams_blocked
+        == XQC_STREAMS_BLOCKED_PENDING)
+    {
+        if (conn->cur_stream_id_uni_local
+            >= conn->conn_flow_ctl.fc_max_streams_uni_can_send)
+        {
+            xqc_conn_mark_streams_blocked(conn, 0);
+        } else {
+            conn->conn_flow_ctl.fc_uni_streams_blocked
+                = XQC_STREAMS_BLOCKED_NONE;
+            conn->stream_credit_notify_mask |= XQC_STREAM_CREDIT_NOTIFY_UNI;
+        }
+    }
+
+    uint8_t mask = conn->stream_credit_notify_mask;
+    conn->stream_credit_notify_mask = 0;
+    if (conn->stream_credit_notify == NULL || mask == 0) {
+        return;
+    }
+    if ((mask & XQC_STREAM_CREDIT_NOTIFY_UNI)
+        && conn->conn_state < XQC_CONN_STATE_CLOSING)
+    {
+        conn->stream_credit_notify(conn, XQC_STREAM_UNI,
+                                   conn->stream_credit_user_data);
+    }
+    if ((mask & XQC_STREAM_CREDIT_NOTIFY_BIDI)
+        && conn->conn_state < XQC_CONN_STATE_CLOSING)
+    {
+        conn->stream_credit_notify(conn, XQC_STREAM_BIDI,
+                                   conn->stream_credit_user_data);
+    }
+}
+
+void
 xqc_conn_update_flow_ctl_settings(xqc_connection_t *conn)
 {
     xqc_conn_flow_ctl_t *flow_ctl = &conn->conn_flow_ctl;
@@ -4518,6 +4614,21 @@ xqc_conn_update_flow_ctl_settings(xqc_connection_t *conn)
     flow_ctl->fc_max_data_can_send = remote_settings->max_data;
     flow_ctl->fc_max_streams_bidi_can_send = remote_settings->max_streams_bidi;
     flow_ctl->fc_max_streams_uni_can_send = remote_settings->max_streams_uni;
+    flow_ctl->fc_remote_tp_applied = 1;
+    if (flow_ctl->fc_bidi_streams_blocked != XQC_STREAMS_BLOCKED_NONE
+        && conn->cur_stream_id_bidi_local
+               < flow_ctl->fc_max_streams_bidi_can_send)
+    {
+        flow_ctl->fc_bidi_streams_blocked = XQC_STREAMS_BLOCKED_NONE;
+        conn->stream_credit_notify_mask |= XQC_STREAM_CREDIT_NOTIFY_BIDI;
+    }
+    if (flow_ctl->fc_uni_streams_blocked != XQC_STREAMS_BLOCKED_NONE
+        && conn->cur_stream_id_uni_local
+               < flow_ctl->fc_max_streams_uni_can_send)
+    {
+        flow_ctl->fc_uni_streams_blocked = XQC_STREAMS_BLOCKED_NONE;
+        conn->stream_credit_notify_mask |= XQC_STREAM_CREDIT_NOTIFY_UNI;
+    }
 }
 
 xqc_int_t

@@ -306,7 +306,9 @@ xqc_moqt_datagram_input(xqc_moqt_session_t *s, const uint8_t *data, size_t len)
         xqc_moqt_session_close(s, XQC_MOQT_PROTOCOL_VIOLATION);
         return;
     }
-    if (flags == XQC_MOQT_PADDING_DATAGRAM || !s->ready) {
+    if (flags == XQC_MOQT_PADDING_DATAGRAM
+        || !xqc_moqt_session_can_dispatch_data(s))
+    {
         return;
     }
     xqc_moqt_subscription_t *sub = s->subscriptions;
@@ -449,8 +451,12 @@ xqc_moqt_datagram_send(xqc_moqt_subscription_t *sub, const xqc_moqt_object_t *o)
     }
     xqc_moqt_session_t *s = sub->session;
     xqc_moqt_group_t *group = xqc_moqt_group_find(sub->track, o->group_id);
-    /* Publishing requires an established session and the publisher role. */
-    if (s->closed || !s->ready || !sub->track->local_publisher) {
+    /* Only an opted-in local PUBLISH may precede peer SETUP. */
+    if (s->closed || !sub->track->local_publisher
+        || (!xqc_moqt_session_can_dispatch_data(s)
+            && !(xqc_moqt_subscription_publish_early(sub)
+                 && xqc_moqt_session_can_pipeline(s))))
+    {
         return -XQC_EPARAM;
     }
     /* The Object must remain inside the subscription and known boundaries. */
@@ -789,6 +795,7 @@ xqc_moqt_stream_cancel(xqc_moqt_stream_t *st, uint64_t error)
     }
     st->active++;
     st->discarded = 1;
+    st->deferred = 0;
     st->state.data.error = error;
     st->state.data.has_error = 1;
     if (st->transport_stream != NULL) {
@@ -821,6 +828,8 @@ xqc_moqt_subgroup_closed(xqc_moqt_stream_t *st)
     }
     xqc_moqt_subgroup_release(st);
     xqc_moqt_fetch_stream_closed(st);
+    xqc_moqt_buffer_free(s, d->early_arrivals, sizeof(xqc_var_buf_t));
+    d->early_arrivals = NULL;
     if (d->subscription != NULL) {
         xqc_moqt_subscription_t *sub = d->subscription;
         d->subscription = NULL;
@@ -869,6 +878,24 @@ xqc_moqt_subscription_data_update(xqc_moqt_subscription_t *sub)
             if (sub->closed || !st->tx_fin_sent) {
                 xqc_moqt_stream_cancel(st, XQC_MOQT_RESET_CANCELLED);
             }
+        } else if (st->deferred && d->track == NULL && d->has_alias
+                   && !sub->track->local_publisher
+                   && (sub->stopped || sub->closed)
+                   && d->track_alias == sub->track_alias)
+        {
+            xqc_moqt_subscription_t *other = s->subscriptions;
+            while (other != NULL) {
+                if (other != sub && !other->closed && !other->stopped
+                    && !other->track->local_publisher
+                    && other->track_alias == d->track_alias)
+                {
+                    break;
+                }
+                other = other->next;
+            }
+            if (other == NULL) {
+                xqc_moqt_stream_cancel(st, XQC_MOQT_RESET_CANCELLED);
+            }
         } else if (d->track == sub->track
                    && !d->track->local_publisher
                    && d->track_alias == sub->track_alias
@@ -908,17 +935,25 @@ typedef struct {
 } xqc_moqt_arrival_t;
 
 static xqc_int_t
-xqc_moqt_fetch_record_arrival(xqc_moqt_fetch_t *f, size_t end, xqc_usec_t now)
+xqc_moqt_record_arrival(xqc_moqt_session_t *s, xqc_var_buf_t **slot, size_t end,
+                        xqc_usec_t now, xqc_int_t reserve_control)
 {
     xqc_moqt_arrival_t mark = {end, now};
-    xqc_moqt_session_t *s = f->session;
-    xqc_var_buf_t *buf = f->early_arrivals;
+    xqc_var_buf_t     *buf = *slot;
+    size_t available = s->config.max_buffered_bytes - s->buffered_bytes;
+    size_t reserve = reserve_control ? xqc_min(XQC_MOQT_CONTROL_RESERVE,
+                                               s->config.max_buffered_bytes / 2)
+                                     : 0;
+    size_t extra = available > reserve ? available - reserve : 0;
     if (buf == NULL) {
+        if (extra < sizeof(*buf) + sizeof(mark)) {
+            return -XQC_EMALLOC;
+        }
         buf = xqc_moqt_buffer_create(s, sizeof(mark), sizeof(*buf));
         if (buf == NULL) {
             return -XQC_EMALLOC;
         }
-        f->early_arrivals = buf;
+        *slot = buf;
     } else {
         xqc_moqt_arrival_t *last = (void *)(buf->data + buf->data_len
                                             - sizeof(mark));
@@ -928,16 +963,18 @@ xqc_moqt_fetch_record_arrival(xqc_moqt_fetch_t *f, size_t end, xqc_usec_t now)
         }
     }
     size_t capacity = buf->buf_len;
-    buf->limit = capacity + (s->config.max_buffered_bytes - s->buffered_bytes);
+    if (buf->data_len + sizeof(mark) > capacity && extra < sizeof(mark)) {
+        return -XQC_EMALLOC;
+    }
+    buf->limit = capacity + extra;
     xqc_int_t ret = xqc_var_buf_save_data(buf, (uint8_t *)&mark, sizeof(mark));
     s->buffered_bytes += buf->buf_len - capacity;
     return ret;
 }
 
 static xqc_usec_t
-xqc_moqt_object_arrival(xqc_moqt_fetch_t *f, size_t offset, xqc_usec_t now)
+xqc_moqt_object_arrival(xqc_var_buf_t *buf, size_t offset, xqc_usec_t now)
 {
-    xqc_var_buf_t *buf = f == NULL ? NULL : f->early_arrivals;
     if (buf != NULL) {
         while (buf->consumed_len < buf->data_len) {
             xqc_moqt_arrival_t *mark = (void *)(buf->data + buf->consumed_len);
@@ -950,6 +987,23 @@ xqc_moqt_object_arrival(xqc_moqt_fetch_t *f, size_t offset, xqc_usec_t now)
     return now;
 }
 
+void
+xqc_moqt_deferred_subgroups_resume(xqc_moqt_session_t *s, uint64_t alias)
+{
+    xqc_moqt_stream_t *head = xqc_moqt_streams_hold(s);
+    for (xqc_moqt_stream_t *st = head; st != NULL && !s->closed; st = st->next)
+    {
+        if (!st->discarded && st->kind == XQC_MOQT_STREAM_SUBGROUP
+            && st->deferred
+            && (!st->state.data.has_alias
+                || st->state.data.track_alias == alias))
+        {
+            xqc_moqt_stream_input(st, NULL, 0, st->rx_fin);
+        }
+    }
+    xqc_moqt_streams_release(head);
+}
+
 xqc_int_t
 xqc_moqt_subgroup_input(xqc_moqt_stream_t *st, uint8_t fin)
 {
@@ -957,6 +1011,7 @@ xqc_moqt_subgroup_input(xqc_moqt_stream_t *st, uint8_t fin)
     xqc_moqt_data_stream_t *d = &st->state.data;
     xqc_var_buf_t *rx = &st->rx;
     xqc_usec_t received = xqc_monotonic_timestamp();
+    xqc_int_t               was_deferred = st->deferred;
     if (st->kind == XQC_MOQT_STREAM_FETCH) {
         if (d->track == NULL) {
             xqc_int_t ret = xqc_moqt_fetch_attach(st);
@@ -974,8 +1029,9 @@ xqc_moqt_subgroup_input(xqc_moqt_stream_t *st, uint8_t fin)
         /* Section 3.2.2: retain bounded data, including FIN, until FETCH_OK. */
         if (!d->fetch->ready) {
             if (rx->data_len
-                && xqc_moqt_fetch_record_arrival(d->fetch, rx->data_len,
-                                                 received) != XQC_OK)
+                && xqc_moqt_record_arrival(s, &d->fetch->early_arrivals,
+                                           rx->data_len, received, 0)
+                       != XQC_OK)
             {
                 xqc_moqt_stream_cancel(st, XQC_MOQT_RESET_EXCESSIVE_LOAD);
                 return -XQC_EMALLOC;
@@ -984,11 +1040,37 @@ xqc_moqt_subgroup_input(xqc_moqt_stream_t *st, uint8_t fin)
         }
         d->fetch->deadline = received + s->config.timeout;
     }
+    size_t base_offset = 0;
     if (d->track == NULL) {
+        if (!xqc_moqt_session_can_dispatch_data(s)) {
+            if (rx->data_len
+                && xqc_moqt_record_arrival(s, &d->early_arrivals, rx->data_len,
+                                           received, 1)
+                       != XQC_OK)
+            {
+                xqc_moqt_stream_cancel(st, XQC_MOQT_RESET_EXCESSIVE_LOAD);
+                return -XQC_EMALLOC;
+            }
+            st->deferred = 1;
+            st->rx_fin |= fin;
+            if (st->deadline == 0) {
+                st->deadline = received + s->config.timeout;
+            }
+            return XQC_OK;
+        }
+        fin |= st->rx_fin;
         xqc_int_t n = xqc_moqt_subgroup_header_decode(
             rx->data, rx->data_len,
             &d->track_alias, &d->flags, &d->object);
         if (n == -XQC_EAGAIN && !fin) {
+            if (d->early_arrivals != NULL && rx->data_len
+                && xqc_moqt_record_arrival(s, &d->early_arrivals, rx->data_len,
+                                           received, 1)
+                       != XQC_OK)
+            {
+                xqc_moqt_stream_cancel(st, XQC_MOQT_RESET_EXCESSIVE_LOAD);
+                return -XQC_EMALLOC;
+            }
             return XQC_OK;
         }
         if (n < 0) {
@@ -1001,9 +1083,28 @@ xqc_moqt_subgroup_input(xqc_moqt_stream_t *st, uint8_t fin)
             sub = sub->next;
         }
         if (sub == NULL) {
+            if (s->config.startup_flags & XQC_MOQT_STARTUP_FLAGS_MASK) {
+                if (rx->data_len
+                    && xqc_moqt_record_arrival(s, &d->early_arrivals,
+                                               rx->data_len, received, 1)
+                           != XQC_OK)
+                {
+                    xqc_moqt_stream_cancel(st, XQC_MOQT_RESET_EXCESSIVE_LOAD);
+                    return -XQC_EMALLOC;
+                }
+                st->deferred = 1;
+                d->has_alias = 1;
+                st->rx_fin |= fin;
+                if (st->deadline == 0) {
+                    st->deadline = received + s->config.timeout;
+                }
+                return XQC_OK;
+            }
             xqc_moqt_stream_cancel(st, XQC_MOQT_RESET_CANCELLED);
             return XQC_OK;
         }
+        st->deferred = 0;
+        d->has_alias = 1;
         d->track = sub->track;
         d->track->references++;
         for (xqc_moqt_subscription_t *other = s->subscriptions; other != NULL;
@@ -1019,15 +1120,21 @@ xqc_moqt_subgroup_input(xqc_moqt_stream_t *st, uint8_t fin)
         if (d->flags & XQC_MOQT_SUBGROUP_DEFAULT_PRIORITY) {
             d->object.priority = sub->publisher_priority;
         }
+        base_offset = (size_t)n;
         rx->data_len -= n;
         memmove(rx->data, rx->data + n, rx->data_len);
     }
+    xqc_var_buf_t *arrivals
+        = st->kind == XQC_MOQT_STREAM_FETCH
+              ? (d->fetch != NULL ? d->fetch->early_arrivals : NULL)
+              : d->early_arrivals;
     size_t initial_len = rx->data_len;
     while (rx->data_len && !st->discarded && !s->closed) {
         if (!d->object_header) {
             if (!d->object_time) {
-                d->object_time = xqc_moqt_object_arrival(d->fetch,
-                    initial_len - rx->data_len, received);
+                d->object_time = xqc_moqt_object_arrival(
+                    arrivals, base_offset + (initial_len - rx->data_len),
+                    received);
             }
             xqc_moqt_object_t object = d->object;
             xqc_int_t n = st->kind == XQC_MOQT_STREAM_FETCH
@@ -1104,6 +1211,10 @@ xqc_moqt_subgroup_input(xqc_moqt_stream_t *st, uint8_t fin)
             return XQC_OK;
         }
     }
+    if (d->early_arrivals != NULL) {
+        xqc_moqt_buffer_free(s, d->early_arrivals, sizeof(xqc_var_buf_t));
+        d->early_arrivals = NULL;
+    }
     if (fin && !st->discarded && !s->closed) {
         if (rx->data_len || d->object_header) {
             goto malformed;
@@ -1123,6 +1234,11 @@ xqc_moqt_subgroup_input(xqc_moqt_stream_t *st, uint8_t fin)
     }
     st->deadline = !st->discarded && rx->data_len
         ? xqc_monotonic_timestamp() + s->config.timeout : 0;
+    if (was_deferred && !st->deferred && !st->discarded && !s->closed
+        && !st->rx_fin && !st->reading && st->transport_stream != NULL)
+    {
+        xqc_stream_ready_to_read(st->transport_stream);
+    }
     return XQC_OK;
 malformed:
     xqc_moqt_session_close(s, XQC_MOQT_PROTOCOL_VIOLATION);
@@ -1155,16 +1271,18 @@ xqc_moqt_subgroup_open(xqc_moqt_subscription_t *sub, uint64_t group_id,
     uint64_t subgroup_id, uint8_t priority, xqc_bool_t first_in_subgroup,
     xqc_bool_t end_of_group)
 {
-    /* Only the established publisher can open a Subgroup stream. */
-    if (sub == NULL || !sub->track->local_publisher || !sub->established) {
-        return NULL;
-    }
-    /* Paused or stopped subscriptions cannot start new delivery. */
-    if (!sub->forward || sub->stopped) {
+    if (sub == NULL || !sub->track->local_publisher || !sub->forward
+        || sub->stopped || sub->closed)
+    {
         return NULL;
     }
     xqc_moqt_session_t *s = sub->session;
-    if (!s->ready || s->closed || s->stream_count >= s->config.max_streams) {
+    xqc_int_t           early = xqc_moqt_subscription_publish_early(sub);
+    if (s->closed || (!sub->established && !early)
+        || (!xqc_moqt_session_can_dispatch_data(s)
+            && !(early && xqc_moqt_session_can_pipeline(s)))
+        || s->stream_count >= s->config.max_streams - (s->control_rx == NULL))
+    {
         return NULL;
     }
     xqc_moqt_object_t o;

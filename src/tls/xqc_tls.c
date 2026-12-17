@@ -8,6 +8,7 @@
 #include "xqc_ssl_cbs.h"
 #include "xqc_crypto.h"
 #include "src/common/xqc_common.h"
+#include <limits.h>
 #include <openssl/rand.h>
 #include <openssl/hmac.h>
 
@@ -217,6 +218,125 @@ xqc_tls_set_alpn(SSL *ssl, const char *alpn)
     return XQC_OK;
 }
 
+
+/*
+ * RFC 9001 section 4.6. Probe a private TLS client so an unusable ticket
+ * cannot install remembered transport limits on the real connection.
+ * Only the early write callback matters. No handshake data is transmitted.
+ */
+typedef struct {
+    xqc_bool_t early_data_write_secret;
+} xqc_0rtt_validation_tls_state_t;
+
+static int
+xqc_0rtt_validation_set_read_secret(SSL *ssl, enum ssl_encryption_level_t level,
+                                    const SSL_CIPHER *cipher,
+                                    const uint8_t *secret, size_t secret_len)
+{
+    return XQC_SSL_SUCCESS;
+}
+
+static int
+xqc_0rtt_validation_set_write_secret(SSL                        *ssl,
+                                     enum ssl_encryption_level_t level,
+                                     const SSL_CIPHER           *cipher,
+                                     const uint8_t *secret, size_t secret_len)
+{
+    xqc_0rtt_validation_tls_state_t *state = SSL_get_app_data(ssl);
+    if (state != NULL && level == ssl_encryption_early_data) {
+        state->early_data_write_secret = XQC_TRUE;
+    }
+    return XQC_SSL_SUCCESS;
+}
+
+static int
+xqc_0rtt_validation_add_handshake_data(SSL                        *ssl,
+                                       enum ssl_encryption_level_t level,
+                                       const uint8_t *data, size_t len)
+{
+    return XQC_SSL_SUCCESS;
+}
+
+static int
+xqc_0rtt_validation_flush_flight(SSL *ssl)
+{
+    return XQC_SSL_SUCCESS;
+}
+
+static int
+xqc_0rtt_validation_send_alert(SSL *ssl, enum ssl_encryption_level_t level,
+                               uint8_t alert)
+{
+    return XQC_SSL_SUCCESS;
+}
+
+static SSL_QUIC_METHOD xqc_0rtt_validation_quic_method = {
+    .set_read_secret = xqc_0rtt_validation_set_read_secret,
+    .set_write_secret = xqc_0rtt_validation_set_write_secret,
+    .add_handshake_data = xqc_0rtt_validation_add_handshake_data,
+    .flush_flight = xqc_0rtt_validation_flush_flight,
+    .send_alert = xqc_0rtt_validation_send_alert,
+};
+
+xqc_bool_t
+xqc_tls_can_resume_early(const char *data, size_t len, const char *alpn,
+                         const char *sni)
+{
+    if (data == NULL || len == 0 || len > INT_MAX || alpn == NULL) {
+        return XQC_FALSE;
+    }
+
+    xqc_0rtt_validation_tls_state_t state = {0};
+    SSL_CTX                        *ctx = NULL;
+    SSL                            *ssl = NULL;
+    BIO                            *bio = BIO_new_mem_buf(data, (int)len);
+    if (bio == NULL) {
+        return XQC_FALSE;
+    }
+    SSL_SESSION *session = PEM_read_bio_SSL_SESSION(bio, NULL, 0, NULL);
+    BIO_free(bio);
+    if (session == NULL || !xqc_tls_check_session_ticket_timeout(session)
+        || !SSL_SESSION_is_resumable(session)
+        || !SSL_SESSION_has_ticket(session)
+        || !xqc_ssl_session_is_early_data_enabled(session))
+    {
+        goto end;
+    }
+
+    ctx = SSL_CTX_new(TLS_method());
+    if (ctx == NULL || !SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION)
+        || !SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION)
+        || !SSL_CTX_set1_curves_list(ctx, XQC_TLS_GROUPS)
+        || xqc_ssl_ctx_set_cipher_suites(ctx, XQC_TLS_CIPHERS) != XQC_OK)
+    {
+        goto end;
+    }
+    static const uint8_t params[] = {0};
+    ssl = SSL_new(ctx);
+    if (ssl == NULL || !SSL_set_app_data(ssl, &state)
+        || !SSL_set_quic_method(ssl, &xqc_0rtt_validation_quic_method)
+        || !SSL_set_quic_transport_params(ssl, params, sizeof(params)))
+    {
+        goto end;
+    }
+    SSL_set_connect_state(ssl);
+    const char *host = sni && *sni ? sni : "localhost";
+    if (!SSL_set_tlsext_host_name(ssl, host)
+        || xqc_tls_set_alpn(ssl, alpn) != XQC_OK
+        || !SSL_set_session(ssl, session))
+    {
+        goto end;
+    }
+    xqc_ssl_enable_max_early_data(ssl);
+    SSL_do_handshake(ssl);
+
+end:
+    SSL_free(ssl);
+    SSL_CTX_free(ctx);
+    SSL_SESSION_free(session);
+    ERR_clear_error();
+    return state.early_data_write_secret;
+}
 
 xqc_int_t
 xqc_tls_init_client_ssl(xqc_tls_t *tls, xqc_tls_config_t *cfg)

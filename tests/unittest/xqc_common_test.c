@@ -348,6 +348,10 @@ xqc_test_multipath_qlog(void)
     ctl.ctl_path = &path;
     xqc_log_REC_CONGESTION_STATE_UPDATED_callback(&log, "cc", &ctl, "restart");
     CU_ASSERT_STRING_EQUAL(line, "|cc|new_state:restart|");
+    xqc_qlog_fields_t fields = {.path_id = 1};
+    xqc_qlog_implement_with_fields(&log, TRA_PACKET_SENT, "send", &fields,
+                                   "|pkt_num:%ui|", (uint64_t)37);
+    CU_ASSERT_STRING_EQUAL(line, "|send|pkt_num:37|");
     ctl.ctl_path = NULL;
 
     conn.enable_multipath = XQC_CONN_MP_ENABLED;
@@ -369,6 +373,21 @@ xqc_test_multipath_qlog(void)
                                                XQC_LOG_REMOTE_EVENT);
     CU_ASSERT_STRING_EQUAL(line, "|tp|initiator:remote|initial_max_path_id:0|");
     CU_ASSERT(log.mp_ready);
+    fields.path_id = XQC_MAX_UINT32_VALUE;
+    xqc_qlog_implement_with_fields(&log, TRA_PACKET_SENT, "send", &fields,
+                                   "|pkt_num:%ui|", (uint64_t)37);
+    CU_ASSERT_STRING_EQUAL(
+        line, "|send|mp_ready:1|event_path_id:4294967295|pkt_num:37|");
+    xqc_qlog_implement(&log, CON_MTU_UPDATED, "mtu", "|new:1350|");
+    CU_ASSERT_STRING_EQUAL(line, "|mtu|new:1350|");
+    fields.path_id++;
+    xqc_qlog_implement_with_fields(&log, TRA_PACKET_SENT, "send", &fields,
+                                   "|pkt_num:%ui|", (uint64_t)38);
+    CU_ASSERT_STRING_EQUAL(line, "|send|pkt_num:38|");
+    capture.size = 0;
+    xqc_log_CON_PATH_ABANDONED_callback(&log, "close", fields.path_id,
+                                        XQC_LOG_LOCAL_EVENT, 0);
+    CU_ASSERT(capture.size == 0);
     xqc_log_CON_PATH_CREATED_callback(&log, "create", &path);
     CU_ASSERT_STRING_EQUAL(line, "|create|mp_ready:1|event_path_id:0|");
     capture.size = 0;

@@ -336,7 +336,10 @@ xqc_log_implement(xqc_log_t *log, xqc_log_type_t type, const char *func, const c
 }
 
 void
-xqc_qlog_implement(xqc_log_t *log, xqc_log_type_t type, const char *func, const char *fmt, ...)
+xqc_qlog_implement_with_fields(xqc_log_t *log, xqc_log_type_t type,
+                               const char              *func,
+                               const xqc_qlog_fields_t *fields, const char *fmt,
+                               ...)
 {
     /* do nothing if switch is off */
     if (log_disable) {
@@ -378,6 +381,11 @@ xqc_qlog_implement(xqc_log_t *log, xqc_log_type_t type, const char *func, const 
         p = xqc_sprintf(p, last, "|scid:%s|%s", log->scid, func);
     } else {
         p = xqc_sprintf(p, last, "|%s", func);
+    }
+
+    if (fields && log->mp_ready && fields->path_id <= XQC_MAX_UINT32_VALUE) {
+        p = xqc_sprintf(p, last, "|mp_ready:1|event_path_id:%ui",
+                        fields->path_id);
     }
 
     /* log */

@@ -199,8 +199,17 @@ xqc_log_time(char *buf, size_t buf_len);
 void
 xqc_log_implement(xqc_log_t *log, xqc_log_type_t type, const char *func, const char *fmt, ...);
 
-void
-xqc_qlog_implement(xqc_log_t *log, xqc_log_type_t type, const char *func, const char *fmt, ...);
+typedef struct {
+    uint64_t path_id;
+} xqc_qlog_fields_t;
+
+void xqc_qlog_implement_with_fields(xqc_log_t *log, xqc_log_type_t type,
+                                    const char              *func,
+                                    const xqc_qlog_fields_t *fields,
+                                    const char              *fmt, ...);
+
+#define xqc_qlog_implement(log, type, func, ...)                               \
+    xqc_qlog_implement_with_fields(log, type, func, NULL, __VA_ARGS__)
 
 #ifndef XQC_DISABLE_LOG
     #ifndef XQC_ONLY_ERROR_LOG

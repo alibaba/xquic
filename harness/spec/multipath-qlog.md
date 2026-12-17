@@ -15,9 +15,11 @@ and declares the versioned extension only on traces that use it.
   handshake parameters. Restored settings and preallocated CIDs never
   establish negotiation. Preserve each advertised limit, including zero.
   A one-sided offer produces only the offering endpoint's parameter record.
-- Keep the common qlog writer and ordinary connections on the existing
-  logging path. Gate batch packet events and per-packet acknowledgments
-  on negotiated multipath. Preserve the existing ACK range records.
+- Pass optional event fields to the common qlog writer for packet and
+  recovery events. The path event helper is reserved for creation,
+  abandonment and preference changes, which require a valid path ID.
+  Evaluate path metadata only after negotiation. Keep ordinary connections
+  on the existing event set and preserve the existing ACK range records.
 - Common logging applies the existing event switch and importance filters.
   Preserve Core parameter records, Base path transitions and Extra newly
   acknowledged packets. Selected uses Info for path changes and Debug for

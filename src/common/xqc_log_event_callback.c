@@ -247,22 +247,19 @@ xqc_log_TRA_PARAMETERS_ADVERTISED_callback(xqc_log_t *log, const char *func,
                        local ? "local" : "remote", limit);
 }
 
-/*
- * Only path-aware callbacks need this prefix. Evaluate the path expression
- * after negotiation so single-path events keep the original format and args.
- */
-#define xqc_qlog_path_event(log, type, func, path, fmt, ...)                   \
+/* Evaluate optional fields only after both peers negotiated multipath. */
+#define xqc_qlog_mp_fields(log, ...)                                           \
+    ((log)->mp_ready ? &(const xqc_qlog_fields_t){__VA_ARGS__} : NULL)
+
+/* A path lifecycle event requires a path. Other events can omit it. */
+#define xqc_qlog_path_event(log, type, func, id, ...)                          \
     do {                                                                       \
-        if ((log)->mp_ready) {                                                 \
-            uint64_t event_path_id = (path);                                   \
-            if (event_path_id <= XQC_MAX_UINT32_VALUE) {                       \
-                xqc_qlog_implement((log), (type), (func),                      \
-                                   "|mp_ready:1|event_path_id:%ui" fmt,        \
-                                   event_path_id, ##__VA_ARGS__);              \
-                break;                                                         \
-            }                                                                  \
+        const xqc_qlog_fields_t *fields                                        \
+            = xqc_qlog_mp_fields(log, .path_id = (id));                        \
+        if (fields && fields->path_id <= XQC_MAX_UINT32_VALUE) {               \
+            xqc_qlog_implement_with_fields(log, type, func, fields,            \
+                                           __VA_ARGS__);                       \
         }                                                                      \
-        xqc_qlog_implement((log), (type), (func), fmt, ##__VA_ARGS__);         \
     } while (0)
 
 void
@@ -346,19 +343,22 @@ xqc_log_TRA_PACKET_ACKED_callback(xqc_log_t *log, const char *func,
         return;
     }
     xqc_pkt_type_t type = packet->po_pkt.pkt_type;
-    xqc_qlog_path_event(log, TRA_PACKET_ACKED, func,
-                        xqc_qlog_packet_path(type, packet->po_path_id),
-                        "|pkt_type:%d|pkt_num:%ui|", type,
-                        packet->po_pkt.pkt_num);
+    xqc_qlog_implement_with_fields(
+        log, TRA_PACKET_ACKED, func,
+        xqc_qlog_mp_fields(
+            log, .path_id = xqc_qlog_packet_path(type, packet->po_path_id)),
+        "|pkt_type:%d|pkt_num:%ui|", type, packet->po_pkt.pkt_num);
 }
 
 void
 xqc_log_TRA_PACKET_RECEIVED_callback(xqc_log_t *log, const char *func,
                                      xqc_packet_in_t *packet_in)
 {
-    xqc_qlog_path_event(
+    xqc_qlog_implement_with_fields(
         log, TRA_PACKET_RECEIVED, func,
-        xqc_qlog_packet_path(packet_in->pi_pkt.pkt_type, packet_in->pi_path_id),
+        xqc_qlog_mp_fields(
+            log, .path_id = xqc_qlog_packet_path(packet_in->pi_pkt.pkt_type,
+                                                 packet_in->pi_path_id)),
         "|pkt_pns:%d|pkt_type:%s|pkt_num:%ui|len:%uz|"
         "frame_flag:%s|path_id:%ui|",
         packet_in->pi_pkt.pkt_pns,
@@ -375,9 +375,11 @@ xqc_log_TRA_PACKET_DROPPED_callback(xqc_log_t *log, const char *func,
                                     xqc_packet_number_t pi_pkt_num,
                                     uint64_t            path_id)
 {
-    xqc_qlog_path_event(log, TRA_PACKET_DROPPED, func, path_id,
-                        "|trigger:%s|ret:%d|pkt_type:%s|pkt_num:%ui|", trigger,
-                        ret, pi_pkt_type, pi_pkt_num);
+    xqc_qlog_implement_with_fields(
+        log, TRA_PACKET_DROPPED, func,
+        xqc_qlog_mp_fields(log, .path_id = path_id),
+        "|trigger:%s|ret:%d|pkt_type:%s|pkt_num:%ui|", trigger, ret,
+        pi_pkt_type, pi_pkt_num);
 }
 
 void
@@ -388,9 +390,11 @@ xqc_log_TRA_PACKET_SENT_callback(xqc_log_t *log, const char *func,
                                  ssize_t sent, xqc_bool_t with_pn)
 {
     if (with_pn) {
-        xqc_qlog_path_event(
+        xqc_qlog_implement_with_fields(
             log, TRA_PACKET_SENT, func,
-            xqc_qlog_packet_path(packet_out->po_pkt.pkt_type, path->path_id),
+            xqc_qlog_mp_fields(log,
+                               .path_id = xqc_qlog_packet_path(
+                                   packet_out->po_pkt.pkt_type, path->path_id)),
             "|<==|conn:%p|path_id:%ui|pkt_pns:%d|pkt_type:%s|"
             "pkt_num:%ui|size:%d|frame_flag:%s|"
             "sent:%z|inflight:%ud|now:%ui|stream_id:%ui|stream_offset:%ui|",
@@ -411,9 +415,11 @@ xqc_log_TRA_PACKET_SENT_callback(xqc_log_t *log, const char *func,
 void
 xqc_log_TRA_PACKET_BUFFERED_callback(xqc_log_t *log, const char *func, xqc_packet_in_t *packet_in)
 {
-    xqc_qlog_path_event(
+    xqc_qlog_implement_with_fields(
         log, TRA_PACKET_BUFFERED, func,
-        xqc_qlog_packet_path(packet_in->pi_pkt.pkt_type, packet_in->pi_path_id),
+        xqc_qlog_mp_fields(
+            log, .path_id = xqc_qlog_packet_path(packet_in->pi_pkt.pkt_type,
+                                                 packet_in->pi_path_id)),
         "|pkt_num:%ui|pkt_pns:%d|pkt_type:%d|len:%uz|",
         packet_in->pi_pkt.pkt_num, packet_in->pi_pkt.pkt_pns,
         packet_in->pi_pkt.pkt_type, packet_in->buf_size);
@@ -713,8 +719,9 @@ xqc_log_REC_PARAMETERS_SET_callback(xqc_log_t *log, const char *func,
                                     uint8_t         timer_granularity,
                                     xqc_cc_params_t cc_params)
 {
-    xqc_qlog_path_event(
-        log, REC_PARAMETERS_SET, func, xqc_qlog_ctl_path(send_ctl),
+    xqc_qlog_implement_with_fields(
+        log, REC_PARAMETERS_SET, func,
+        xqc_qlog_mp_fields(log, .path_id = xqc_qlog_ctl_path(send_ctl)),
         "|reordering_threshold:%ui|time_threshold:%d|"
         "timer_granularity:%d|initial_rtt:%ui|"
         "initial_congestion_window:%d|minimum_congestion_window:%d|",
@@ -739,8 +746,9 @@ xqc_log_REC_METRICS_UPDATED_callback(xqc_log_t *log, const char *func, xqc_send_
                 xqc_cong_ctl_get_pacing_rate(send_ctl->ctl_cong);
         mode = send_ctl->ctl_cong_callback->xqc_cong_ctl_info_cb->mode(send_ctl->ctl_cong);
         min_rtt = send_ctl->ctl_cong_callback-> xqc_cong_ctl_info_cb->min_rtt(send_ctl->ctl_cong);
-        xqc_qlog_path_event(
-            log, REC_METRICS_UPDATED, func, xqc_qlog_ctl_path(send_ctl),
+        xqc_qlog_implement_with_fields(
+            log, REC_METRICS_UPDATED, func,
+            xqc_qlog_mp_fields(log, .path_id = xqc_qlog_ctl_path(send_ctl)),
             "|cwnd:%ui|inflight:%ud|mode:%ud|applimit:%ui|"
             "pacing_rate:%ui|bw:%ui|srtt:%ui|"
             "latest_rtt:%ui|ctl_rttvar:%ui|pto_count:%ud|min_rtt:%ui|"
@@ -753,8 +761,9 @@ xqc_log_REC_METRICS_UPDATED_callback(xqc_log_t *log, const char *func, xqc_send_
             send_ctl->ctl_recv_count);
 
     } else {
-        xqc_qlog_path_event(
-            log, REC_METRICS_UPDATED, func, xqc_qlog_ctl_path(send_ctl),
+        xqc_qlog_implement_with_fields(
+            log, REC_METRICS_UPDATED, func,
+            xqc_qlog_mp_fields(log, .path_id = xqc_qlog_ctl_path(send_ctl)),
             "|cwnd:%ui|inflight:%ud|applimit:%ui|srtt:%ui|latest_rtt:"
             "%ui|pto_count:%ud|"
             "send:%ud|lost:%ud|tlp:%ud|recv:%ud|",
@@ -771,8 +780,10 @@ xqc_log_REC_CONGESTION_STATE_UPDATED_callback(xqc_log_t *log, const char *func,
                                               xqc_send_ctl_t *ctl,
                                               const char     *new_state)
 {
-    xqc_qlog_path_event(log, REC_CONGESTION_STATE_UPDATED, func,
-                        xqc_qlog_ctl_path(ctl), "|new_state:%s|", new_state);
+    xqc_qlog_implement_with_fields(
+        log, REC_CONGESTION_STATE_UPDATED, func,
+        xqc_qlog_mp_fields(log, .path_id = xqc_qlog_ctl_path(ctl)),
+        "|new_state:%s|", new_state);
 }
 
 void
@@ -783,21 +794,24 @@ xqc_log_REC_LOSS_TIMER_UPDATED_callback(xqc_log_t *log, const char *func,
         return ;
     }
     if (event == XQC_LOG_TIMER_SET) {
-        xqc_qlog_path_event(log, REC_LOSS_TIMER_UPDATED, func,
-                            timer_manager->path_id,
-                            "|event_type:set|type:%s|expire:%ui|interv:%ui|",
-                            xqc_timer_type_2_str(type),
-                            timer_manager->timer[type].expire_time, inter_time);
+        xqc_qlog_implement_with_fields(
+            log, REC_LOSS_TIMER_UPDATED, func,
+            xqc_qlog_mp_fields(log, .path_id = timer_manager->path_id),
+            "|event_type:set|type:%s|expire:%ui|interv:%ui|",
+            xqc_timer_type_2_str(type), timer_manager->timer[type].expire_time,
+            inter_time);
 
     } else if (event == XQC_LOG_TIMER_EXPIRE) {
-        xqc_qlog_path_event(
-            log, REC_LOSS_TIMER_UPDATED, func, timer_manager->path_id,
+        xqc_qlog_implement_with_fields(
+            log, REC_LOSS_TIMER_UPDATED, func,
+            xqc_qlog_mp_fields(log, .path_id = timer_manager->path_id),
             "|event_type:expired|type:%s|expire_time:%ui|",
             xqc_timer_type_2_str(type), timer_manager->timer[type].expire_time);
 
     } else if (event == XQC_LOG_TIMER_CANCEL) {
-        xqc_qlog_path_event(
-            log, REC_LOSS_TIMER_UPDATED, func, timer_manager->path_id,
+        xqc_qlog_implement_with_fields(
+            log, REC_LOSS_TIMER_UPDATED, func,
+            xqc_qlog_mp_fields(log, .path_id = timer_manager->path_id),
             "|event_type:cancel|type:%s|", xqc_timer_type_2_str(type));
     }
 }
@@ -806,10 +820,11 @@ void
 xqc_log_REC_PACKET_LOST_callback(xqc_log_t *log, const char *func, xqc_packet_out_t *packet_out, 
                                 xqc_packet_number_t lost_pn, xqc_usec_t lost_send_time, xqc_usec_t loss_delay)
 {
-    xqc_qlog_path_event(
+    xqc_qlog_implement_with_fields(
         log, REC_PACKET_LOST, func,
-        xqc_qlog_packet_path(packet_out->po_pkt.pkt_type,
-                             packet_out->po_path_id),
+        xqc_qlog_mp_fields(
+            log, .path_id = xqc_qlog_packet_path(packet_out->po_pkt.pkt_type,
+                                                 packet_out->po_path_id)),
         "|pkt_pns:%d|pkt_type:%d|pkt_num:%ui|lost_pn:%ui|po_sent_time:%ui|"
         "lost_send_time:%ui|loss_delay:%ui|frame:%s|repair:%ui|path_id:%ui|",
         packet_out->po_pkt.pkt_pns, packet_out->po_pkt.pkt_type,

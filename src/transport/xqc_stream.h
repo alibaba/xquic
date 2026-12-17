@@ -340,6 +340,11 @@ int xqc_stream_do_recv_conn_flow_ctl(xqc_stream_t *stream);
 
 int xqc_stream_do_create_flow_ctl(xqc_connection_t *conn, xqc_stream_id_t stream_id, xqc_stream_type_t stream_type);
 
+xqc_stream_t *xqc_stream_create_with_direction_err(xqc_connection_t      *conn,
+                                                   xqc_stream_direction_t dir,
+                                                   void      *user_data,
+                                                   xqc_int_t *err);
+
 xqc_stream_t *xqc_passive_create_stream(xqc_connection_t *conn, xqc_stream_id_t stream_id, void *user_data);
 
 xqc_stream_t *xqc_create_crypto_stream(xqc_connection_t *conn, xqc_encrypt_level_t encrypt_level, void *user_data);

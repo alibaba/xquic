@@ -281,7 +281,18 @@ typedef struct {
     uint64_t                receive_timestamps_exponent;
     uint64_t                enable_pmtud;
 } xqc_trans_settings_t;
- 
+
+typedef enum {
+    XQC_STREAMS_BLOCKED_NONE = 0,
+    XQC_STREAMS_BLOCKED_PENDING = 1,
+    XQC_STREAMS_BLOCKED_SENT = 2,
+} xqc_streams_blocked_state_t;
+
+#define XQC_STREAM_CREDIT_NOTIFY_BIDI (1u << 0)
+#define XQC_STREAM_CREDIT_NOTIFY_UNI (1u << 1)
+
+typedef void (*xqc_conn_stream_credit_notify_pt)(
+    xqc_connection_t *conn, xqc_stream_direction_t direction, void *user_data);
 
 typedef struct {
     /* flow control limit */
@@ -300,6 +311,9 @@ typedef struct {
 
     uint64_t                fc_recv_windows_size;
     xqc_usec_t              fc_last_window_update_time;
+    uint8_t                 fc_remote_tp_applied;
+    uint8_t                 fc_bidi_streams_blocked;
+    uint8_t                 fc_uni_streams_blocked;
 } xqc_conn_flow_ctl_t;
 
 
@@ -579,6 +593,10 @@ struct xqc_connection_s {
     /* statistics for passive concurrent bidirectional streams */
     uint64_t                        passive_bidi_stream_cnt;      /* count of passive concurrent bidi streams */
     uint64_t                        passive_bidi_stream_max;      /* max count of passive concurrent bidi streams */
+
+    xqc_conn_stream_credit_notify_pt stream_credit_notify;
+    void                            *stream_credit_user_data;
+    uint8_t                          stream_credit_notify_mask;
 };
 
 extern const xqc_h3_conn_settings_t default_local_h3_conn_settings;
@@ -586,6 +604,13 @@ extern const xqc_h3_conn_settings_t default_local_h3_conn_settings;
 const char *xqc_conn_flag_2_str(xqc_connection_t *conn, xqc_conn_flag_t conn_flag);
 const char *xqc_conn_state_2_str(xqc_conn_state_t state);
 void xqc_conn_init_flow_ctl(xqc_connection_t *conn);
+void xqc_conn_mark_streams_blocked(xqc_connection_t *conn, int bidirectional);
+void xqc_conn_set_stream_credit_notify(xqc_connection_t                *conn,
+                                       xqc_conn_stream_credit_notify_pt cb,
+                                       void *user_data);
+void xqc_conn_request_stream_credit_notify(xqc_connection_t      *conn,
+                                           xqc_stream_direction_t direction);
+void xqc_conn_process_stream_credit(xqc_connection_t *conn);
 
 xqc_connection_t *xqc_conn_create(xqc_engine_t *engine, xqc_cid_t *dcid, xqc_cid_t *scid,
     const xqc_conn_settings_t *settings, void *user_data, xqc_conn_type_t type);

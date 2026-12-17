@@ -759,11 +759,13 @@ xqc_engine_process_conn(xqc_connection_t *conn, xqc_usec_t now)
             if (conn->conn_send_queue->sndq_full) {
                 if (xqc_send_queue_release_enough_space(conn->conn_send_queue)) {
                     conn->conn_send_queue->sndq_full = XQC_FALSE;
+                    xqc_conn_process_stream_credit(conn);
                     xqc_process_write_streams(conn);
                     xqc_datagram_notify_write(conn);
                 }
 
             } else {
+                xqc_conn_process_stream_credit(conn);
                 xqc_process_write_streams(conn);
                 if (conn->conn_flag & XQC_CONN_FLAG_DGRAM_WAIT_FOR_1RTT) {
                     xqc_datagram_notify_write(conn);

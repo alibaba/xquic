@@ -685,6 +685,14 @@ main(int argc, char *argv[])
                         xqc_test_moqt_early_request)
         || !CU_add_test(pSuite, "xqc_test_moqt_early_request_errors",
                         xqc_test_moqt_early_request_errors)
+        || !CU_add_test(pSuite, "xqc_test_moqt_startup_pipeline",
+                        xqc_test_moqt_startup_pipeline)
+        || !CU_add_test(pSuite, "xqc_test_moqt_startup_pipeline_errors",
+                        xqc_test_moqt_startup_pipeline_errors)
+        || !CU_add_test(pSuite, "xqc_test_moqt_publish_early",
+                        xqc_test_moqt_publish_early)
+        || !CU_add_test(pSuite, "xqc_test_moqt_publish_early_errors",
+                        xqc_test_moqt_publish_early_errors)
         || !CU_add_test(pSuite, "xqc_test_moqt_interop_fixture_errors",
                         xqc_test_moqt_interop_fixture_errors)
         || !CU_add_test(pSuite, "xqc_test_moqt_interop_validator",

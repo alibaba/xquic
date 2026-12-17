@@ -40,6 +40,9 @@ message codecs, and stream-state-machine comments SHALL identify draft-22 as
 the current wire contract. Version-independent names do not imply wire
 compatibility across drafts.
 
+The draft-22 configuration now appends `startup_flags`. Rebuild callers
+against the matching header and use `xqc_moqt_config_init` to initialize it.
+
 采用独立端点 API 的原因是旧版按值公开结构及媒体/FEC 字段已经构成 ABI，
 draft-22 的流模型和对象语义无法通过只替换版本常量兼容演进。两套状态机通过
 ALPN 隔离，复用同一 QUIC 传输和公共工具。
@@ -728,11 +731,10 @@ private fast-RTT modes explicitly.
 
 ## MoQT 0-RTT Negotiation Design and Constraints
 
-This resumption design is not yet implemented and does not describe currently
-available switches. Proposed configuration defaults to zero, preserving
-1-RTT. Scope is Native QUIC, `moqt-22`, and point-to-point pub/sub with a
-known Full Track Name. WebTransport, Relay discovery, and upstream
-subscriptions are excluded.
+This opt-in resumption design is controlled by `startup_flags` in
+`xqc_moqt_config_t`, defaulting to zero and preserving 1-RTT. Scope is Native
+QUIC, `moqt-22`, and point-to-point pub/sub with a known Full Track Name.
+WebTransport, Relay discovery, and upstream subscriptions are excluded.
 
 ### Acceleration Mechanisms and Boundaries
 
@@ -798,7 +800,7 @@ version, resumption handle, or duplicate TX queue.
 | Flag | Contract |
 | --- | --- |
 | `XQC_MOQT_PIPELINE` | Allow existing `xqc_moqt_session_start()` after creation in `conn_create_notify`; before both SETUPs, allow only initial SUBSCRIBE/PUBLISH. Handshake calls start again to flush/check current transport parameters, without another SETUP |
-| `XQC_MOQT_EARLY_DATA` | Requires PIPELINE; application permits replay and ensures same-peer/security cache. Client reuses `xqc_validate_0rtt_cache()` for ticket/ALPN/TP; invalid cache falls back to ordinary handshake. Server applies policy in ALPN callback |
+| `XQC_MOQT_EARLY_DATA` | Independently usable (or combined with `PIPELINE` / `PUBLISH_EARLY`); application permits replay and ensures same-peer/security cache. The client validates ticket, ALPN and cached transport parameters; invalid cache falls back to ordinary handshake. Server applies policy in ALPN callback |
 | `XQC_MOQT_PUBLISH_EARLY` | Permit unconfirmed, unpaused, uncancelled, unrejected PUBLISH to send/receive using its current Alias; also usable in 1-RTT |
 
 | Entity / path | Responsibility |
@@ -808,7 +810,7 @@ version, resumption handle, or duplicate TX queue.
 | Subscription | Reuse PUBLISH/acknowledgment/pause/rejection/cancel state; callbacks only after authorization; no early-subscription type |
 | QUIC adapter | Reuse ticket/TP validation, stream limits, Datagram MSS; enforce remembered connection/stream windows for early writes; never disable native 0-RTT parameter checks |
 | Rejection recovery | Native QUIC alone retransmits stream bytes: reset offsets/counts and resend still-valid accepted bytes. MoQT retains handles/unsubmitted TX; cancel/timeout uses reset to prevent resend. Applications do not resubmit the logical request |
-| Early Datagram | Remove native automatic fallback buffering; application decides whether to resend still-valid Objects after rejection. Discard unknown-Alias Datagrams without reliability promises; Subgroups use bounded waiting |
+| Early Datagram | Call `xqc_datagram_send()` directly without mutating QUIC's internal 0-RTT datagram queue; any per-datagram opt-out of 0-RTT rejection resend belongs in an explicit QUIC send option. Discard unknown-Alias Datagrams without reliability promises; Subgroups use bounded waiting |
 
 Observe handshake outcome through existing
 `xqc_conn_get_stats().early_data_flag`, without duplicate notifications.
@@ -855,8 +857,9 @@ client 0-RTT.
    recheck ALPN/parameters, and rebuild still-valid operations in 1-RTT.
    Give retransmission/reconstruction one owner, without duplicate
    SETUP/SUBSCRIBE/PUBLISH. Never resurrect cancelled/timed-out/closed
-   requests; terminal callbacks fire at most once. Datagram resend is
-   application policy and only for unexpired Objects.
+   requests; terminal callbacks fire at most once. Early Datagrams delegate
+   directly to `xqc_datagram_send()` without mutating QUIC-owned connection
+   buffers.
 7. **Distinguish transport and application rejection.** PUBLISH_ERROR, pause,
    and invalid SETUP are not 0-RTT rejection. Stop disallowed Objects and clear
    queues on denial/pause without automatically republishing; SETUP failure
@@ -921,7 +924,7 @@ table does not add private interface families absent from the public baseline.
 | --- | --- |
 | `xqc_moqt_config_init/config_alpn` | Explicit version 22 only; unique corresponding `moqt-22` |
 | `xqc_moqt_init_alpn/connect` | Independent stream/datagram handlers preserving caller connection callbacks; offer one configured ALPN and require QUIC DATAGRAM |
-| `xqc_moqt_session_create/start` | Validate configuration/ALPN/handlers and copy configuration at creation; start after handshake, verify peer DATAGRAM, send SETUP; notify ready once after both SETUPs |
+| `xqc_moqt_session_create/start` | Validate configuration/ALPN/handlers and copy configuration at creation; start after handshake by default, optionally start early and recheck at handshake, verify peer DATAGRAM, send SETUP once and signal readiness after handshake and both SETUPs |
 | `xqc_moqt_session_create_webtransport` | Bind one open WT draft-16 session selecting `moqt-22`; reject existing streams/bindings and AUTHORITY/PATH; preserve H3 data; reuse common start/request/object/FETCH APIs |
 | `xqc_moqt_message_encode/decode` | Full-frame syntax/codecs; original request type supplies response context, REQUEST_UPDATE supplies update-response context |
 | `xqc_moqt_request_open/send/finish/cancel` | One bidi per initial request, updates on that stream; session-wide parity/deduplication, cross-stream reordering, credit, FIFO responses, half-close/cancel; application callbacks supply business behavior |
@@ -937,10 +940,11 @@ authorization. The library creates no implicit catalog/cache.
 
 Failed `config_init` preserves its input; invalid `config_alpn` returns NULL.
 `xqc_moqt_connect` preserves original connection arguments/CID ownership,
-requires local DATAGRAM and ordinary QUIC encryption, and currently rejects
-ticket/cached TP without changing inputs. Resumption opt-in is future work.
-MoQT Session version is immutable; changing the original configuration has no
-effect.
+requires local DATAGRAM and ordinary QUIC encryption, rejects ticket/cached TP
+unless `XQC_MOQT_EARLY_DATA` is configured, and
+falls back to an ordinary handshake on invalid/missing cache without changing
+caller inputs. MoQT Session version is immutable; changing the original
+configuration has no effect.
 
 Applications migrating to draft-22 must change integration, request, and data
 models, not just a version constant. Retaining high-level media/catalog APIs
@@ -974,7 +978,7 @@ required and may coexist in one Session.
 | Range Filters, Token Alias cache | Follow-up | Baseline/default credit zero; later explicit nonzero credit and complete state handling |
 | Dynamic Groups | Later opt-in | Do not advertise before implementation; application chooses IDs/timing, Relay aggregation separate |
 | Automatic migration/redirect following | Deferred | Standard messages/overlap constraints; application chooses migration |
-| Native QUIC 0-RTT/request pipelining | Later opt-in | Known Full Track Name SUBSCRIBE/PUBLISH only, under constraints above |
+| Native QUIC 0-RTT/request pipelining | Optional (`startup_flags`) | Known Full Track Name SUBSCRIBE/PUBLISH and early PUBLISH Objects, under constraints above |
 | Draft-22 WebTransport over HTTP/3 | Optional binding | WT draft-16 with `moqt-22` application-protocol selection; both build features required |
 | External extensions, media upgrade | Deferred | No new support claim; preserve existing legacy draft-05/0-RTT |
 | Relay routing, fanout, caching, service process | Separate implementation | [Relay specification](moqt-relay.md) |
@@ -2277,7 +2281,7 @@ padding probes.
 | F26 [TRACK_STATUS query](#namespace-state-boundaries) | Partial; TRACK_STATUS_OK/EXPIRES conflict unresolved | Partial; queries/properties/FIN/errors present; disputed EXPIRES checks/peer agreement pending | No; no TRACK_STATUS case |
 | F27 [Rendezvous, late PUBLISH matching, termination](#rendezvous-and-relay-contract) | Complete | Core complete; bounded Relay rendezvous, late-publication matching, and cancellation termination | Yes; C05/C07/C13–C20 |
 | F28 [Directional Token Alias caches and ordering](#token-alias-design) | Complete | Not implemented; zero-cache fallback is not support | No; REGISTER/USE_ALIAS/DELETE not required |
-| F29 [Native QUIC 0-RTT, pipelining, rejection recovery](#moqt-0rtt-negotiation) | Complete | Not implemented; legacy fast/0-RTT is not draft-22 support | No; no resumption/early-data checks |
+| F29 [Native QUIC 0-RTT, pipelining, rejection recovery](#moqt-0rtt-negotiation) | Complete | Implemented via opt-in `startup_flags` (`XQC_MOQT_PIPELINE`, `XQC_MOQT_EARLY_DATA`, `XQC_MOQT_PUBLISH_EARLY`); default zero preserves 1-RTT and legacy fast/0-RTT paths | Yes (unit `xqc_test_moqt_startup_pipeline*`, `xqc_test_moqt_publish_early*`, endpoints `1457–1459`) |
 | F30 [Dynamic Groups/NEW_GROUP_REQUEST, Relay aggregation](#dynamic-group-design) | Complete | Direct PUBLISH forwards and coalesces requests. Namespace-grant aggregation remains open. | Yes; demo relay requests a new Group |
 | F31 [EXPIRES renewal and independent clocks](#parameter-context-and-renewal) | Complete | Not implemented; update framework is not renewal | No; no renewal case |
 | F32 [Padding consume/cancel and context-specific Grease](#deployment-and-security) | Complete | Partial; consume/discard/unknown errors present; independent cancel/combinations pending | No; optional active probing excluded |

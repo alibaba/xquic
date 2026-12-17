@@ -216,9 +216,10 @@ xqc_stream_set_flow_ctl(xqc_stream_t *stream)
     xqc_trans_settings_t *remote_settings = &stream->stream_conn->remote_settings;
     xqc_connection_t *conn = stream->stream_conn;
 
-    if ((remote_settings->max_stream_data_bidi_remote
-         && remote_settings->max_stream_data_bidi_local
-         && remote_settings->max_stream_data_uni) == XQC_FALSE)
+    if (!conn->conn_flow_ctl.fc_remote_tp_applied
+        && remote_settings->max_stream_data_bidi_remote == 0
+        && remote_settings->max_stream_data_bidi_local == 0
+        && remote_settings->max_stream_data_uni == 0)
     {
         remote_settings = &stream->stream_conn->local_settings;
     }
@@ -489,6 +490,31 @@ xqc_stream_do_recv_conn_flow_ctl(xqc_stream_t *stream)
     return XQC_OK;
 }
 
+static xqc_bool_t
+xqc_stream_exceeds_send_stream_limit(xqc_connection_t   *conn,
+                                     const xqc_stream_t *stream,
+                                     int                *bidirectional)
+{
+    xqc_bool_t local = (conn->conn_type == XQC_CONN_TYPE_CLIENT
+                        && (stream->stream_type == XQC_CLI_BID
+                            || stream->stream_type == XQC_CLI_UNI))
+                       || (conn->conn_type == XQC_CONN_TYPE_SERVER
+                           && (stream->stream_type == XQC_SVR_BID
+                               || stream->stream_type == XQC_SVR_UNI));
+    if (!local) {
+        return XQC_FALSE;
+    }
+    uint64_t seq = stream->stream_id >> 2;
+    if (stream->stream_type == XQC_CLI_BID
+        || stream->stream_type == XQC_SVR_BID)
+    {
+        *bidirectional = 1;
+        return seq >= conn->conn_flow_ctl.fc_max_streams_bidi_can_send;
+    }
+    *bidirectional = 0;
+    return seq >= conn->conn_flow_ctl.fc_max_streams_uni_can_send;
+}
+
 int
 xqc_stream_do_create_flow_ctl(xqc_connection_t *conn, xqc_stream_id_t stream_id, xqc_stream_type_t stream_type)
 {
@@ -497,16 +523,16 @@ xqc_stream_do_create_flow_ctl(xqc_connection_t *conn, xqc_stream_id_t stream_id,
             if (conn->cur_stream_id_bidi_local >= conn->conn_flow_ctl.fc_max_streams_bidi_can_send) {
                 xqc_log(conn->log, XQC_LOG_ERROR, "|exceed max_streams_bidi_can_send:%ui|",
                         conn->conn_flow_ctl.fc_max_streams_bidi_can_send);
-                xqc_write_streams_blocked_to_packet(conn, conn->conn_flow_ctl.fc_max_streams_bidi_can_send, 1);
-                return -XQC_EPROTO;
+                xqc_conn_mark_streams_blocked(conn, 1);
+                return -XQC_ESTREAM_BLOCKED;
             }
 
         } else {
             if (conn->cur_stream_id_uni_local >= conn->conn_flow_ctl.fc_max_streams_uni_can_send) {
                 xqc_log(conn->log, XQC_LOG_ERROR, "|exceed max_streams_uni_can_send:%ui|",
                         conn->conn_flow_ctl.fc_max_streams_uni_can_send);
-                xqc_write_streams_blocked_to_packet(conn, conn->conn_flow_ctl.fc_max_streams_uni_can_send, 0);
-                return -XQC_EPROTO;
+                xqc_conn_mark_streams_blocked(conn, 0);
+                return -XQC_ESTREAM_BLOCKED;
             }
         }
 
@@ -571,9 +597,15 @@ xqc_stream_create(xqc_engine_t *engine, const xqc_cid_t *cid, xqc_stream_setting
     return stream;
 }
 
+static xqc_stream_t *xqc_create_stream_with_conn_err(
+    xqc_connection_t *conn, xqc_stream_id_t stream_id,
+    xqc_stream_type_t stream_type, xqc_stream_settings_t *settings,
+    void *user_data, xqc_int_t *err);
+
 xqc_stream_t *
-xqc_stream_create_with_direction(xqc_connection_t *conn,
-    xqc_stream_direction_t dir, void *user_data)
+xqc_stream_create_with_direction_err(xqc_connection_t      *conn,
+                                     xqc_stream_direction_t dir,
+                                     void *user_data, xqc_int_t *err)
 {
     xqc_stream_type_t type;
 
@@ -596,8 +628,15 @@ xqc_stream_create_with_direction(xqc_connection_t *conn,
     }
 
     /* create stream */
-    return xqc_create_stream_with_conn(conn, XQC_UNDEFINE_STREAM_ID, type,
-                                       NULL, user_data);
+    return xqc_create_stream_with_conn_err(conn, XQC_UNDEFINE_STREAM_ID, type,
+                                           NULL, user_data, err);
+}
+
+xqc_stream_t *
+xqc_stream_create_with_direction(xqc_connection_t      *conn,
+                                 xqc_stream_direction_t dir, void *user_data)
+{
+    return xqc_stream_create_with_direction_err(conn, dir, user_data, NULL);
 }
 
 
@@ -605,22 +644,47 @@ xqc_stream_t *
 xqc_create_stream_with_conn(xqc_connection_t *conn, xqc_stream_id_t stream_id,
     xqc_stream_type_t stream_type, xqc_stream_settings_t *settings, void *user_data)
 {
+    return xqc_create_stream_with_conn_err(conn, stream_id, stream_type,
+                                           settings, user_data, NULL);
+}
+
+static xqc_stream_t *
+xqc_create_stream_with_conn_err(xqc_connection_t      *conn,
+                                xqc_stream_id_t        stream_id,
+                                xqc_stream_type_t      stream_type,
+                                xqc_stream_settings_t *settings,
+                                void *user_data, xqc_int_t *err)
+{
     xqc_int_t   ret;
+
+    if (err != NULL) {
+        *err = XQC_OK;
+    }
 
     if (conn->conn_state >= XQC_CONN_STATE_CLOSING) {
         xqc_log(conn->log, XQC_LOG_ERROR, "|conn closing, cannot create stream|type:%d|state:%d|flag:%s|",
                 conn->conn_type, conn->conn_state, xqc_conn_flag_2_str(conn, conn->conn_flag));
+        if (err != NULL) {
+            *err = -XQC_CLOSING;
+        }
         return NULL;
     }
 
-    if (xqc_stream_do_create_flow_ctl(conn, stream_id, stream_type)) {
+    ret = xqc_stream_do_create_flow_ctl(conn, stream_id, stream_type);
+    if (ret != XQC_OK) {
         xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_stream_do_create_flow_ctl error|");
+        if (err != NULL) {
+            *err = ret;
+        }
         return NULL;
     }
 
     xqc_stream_t *stream = xqc_calloc(1, sizeof(xqc_stream_t));
     if (stream == NULL) {
         xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_calloc error|");
+        if (err != NULL) {
+            *err = -XQC_EMALLOC;
+        }
         return NULL;
     }
     xqc_list_add_tail(&stream->all_stream_list, &conn->conn_all_streams);
@@ -642,13 +706,6 @@ xqc_create_stream_with_conn(xqc_connection_t *conn, xqc_stream_id_t stream_id,
         stream->paths_info[i].path_id = XQC_MAX_UINT64_VALUE;
     }
 
-    xqc_stream_set_flow_ctl(stream);
-
-    xqc_init_list_head(&stream->stream_data_in.frames_tailq);
-
-    xqc_init_list_head(&stream->stream_write_buff_list.write_buff_list);
-    xqc_init_list_head(&stream->stream_acked_ranges);
-
     if (stream_id == XQC_UNDEFINE_STREAM_ID) {
         stream->stream_type = stream_type;
         stream->stream_id = xqc_gen_stream_id(conn, stream->stream_type);
@@ -657,6 +714,13 @@ xqc_create_stream_with_conn(xqc_connection_t *conn, xqc_stream_id_t stream_id,
         stream->stream_id = stream_id;
         stream->stream_type = xqc_get_stream_type(stream_id);
     }
+
+    xqc_stream_set_flow_ctl(stream);
+
+    xqc_init_list_head(&stream->stream_data_in.frames_tailq);
+
+    xqc_init_list_head(&stream->stream_write_buff_list.write_buff_list);
+    xqc_init_list_head(&stream->stream_acked_ranges);
 
     xqc_id_hash_element_t e = {stream->stream_id, stream};
     if (xqc_id_hash_add(conn->streams_hash, e)) {
@@ -1729,6 +1793,30 @@ xqc_stream_send(xqc_stream_t *stream, unsigned char *send_data, size_t send_data
         xqc_stream_shutdown_write(stream);
         return 0;
     }
+    int limit_bidi = 0;
+    if ((conn->conn_flag & XQC_CONN_FLAG_CAN_SEND_1RTT)
+        && xqc_stream_exceeds_send_stream_limit(conn, stream, &limit_bidi))
+    {
+        xqc_conn_mark_streams_blocked(conn, limit_bidi);
+        xqc_stream_ready_to_write(stream);
+        return -XQC_EAGAIN;
+    }
+    if ((conn->conn_flag & XQC_CONN_FLAG_0RTT_REJ)
+        && !xqc_list_empty(&stream->stream_write_buff_list.write_buff_list))
+    {
+        int replay_ret = xqc_stream_write_buffed_data_to_packets(stream);
+        if (replay_ret != XQC_OK) {
+            XQC_CONN_ERR(conn, TRA_INTERNAL_ERROR);
+            return replay_ret;
+        }
+        if (!xqc_list_empty(&stream->stream_write_buff_list.write_buff_list)) {
+            return -XQC_EAGAIN;
+        }
+        if (stream->stream_flag & XQC_STREAM_FLAG_FIN_WRITE) {
+            xqc_stream_shutdown_write(stream);
+            return 0;
+        }
+    }
     int ret;
     xqc_stream_ready_to_write(stream);
     size_t send_data_written = 0;
@@ -1915,31 +2003,109 @@ xqc_stream_write_buffed_data_to_packets(xqc_stream_t *stream)
     int ret;
     unsigned char fin;
 
+    if (stream->stream_state_send >= XQC_SEND_STREAM_ST_RESET_SENT
+        || conn->conn_state >= XQC_CONN_STATE_CLOSING)
+    {
+        xqc_destroy_write_buff_list(&buff_list->write_buff_list);
+        return XQC_OK;
+    }
+
+    /* RFC 9000 4.6: defer replay for streams beyond the new stream limit. */
+    int limit_bidi = 0;
+    if (xqc_stream_exceeds_send_stream_limit(conn, stream, &limit_bidi)) {
+        xqc_conn_mark_streams_blocked(conn, limit_bidi);
+        xqc_stream_ready_to_write(stream);
+        xqc_log(conn->log, XQC_LOG_DEBUG,
+                "|pause 1RTT replay by stream limit|stream_id:%ui|bidi:%d|",
+                stream->stream_id, limit_bidi);
+        return XQC_OK;
+    }
+
     xqc_list_for_each_safe(pos, next, &buff_list->write_buff_list) {
         write_buff = xqc_list_entry(pos, xqc_stream_write_buff_t, sw_list);
         send_data_size = write_buff->data_length;
-        offset = 0;
+        offset = write_buff->next_write_offset;
         fin = write_buff->fin;
         send_data = write_buff->sw_data;
         uint8_t fin_only = fin && send_data_size == 0;
 
         while (offset < send_data_size || fin_only) {
+            size_t   remaining = send_data_size - offset;
+            uint64_t conn_avail = conn->conn_flow_ctl.fc_max_data_can_send
+                                          > conn->conn_flow_ctl.fc_data_sent
+                                      ? conn->conn_flow_ctl.fc_max_data_can_send
+                                            - conn->conn_flow_ctl.fc_data_sent
+                                      : 0;
+            uint64_t stream_avail
+                = stream->stream_flow_ctl.fc_max_stream_data_can_send
+                          > stream->stream_send_offset
+                      ? stream->stream_flow_ctl.fc_max_stream_data_can_send
+                            - stream->stream_send_offset
+                      : 0;
+            uint64_t avail = xqc_min(conn_avail, stream_avail);
 
-            ret = xqc_write_stream_frame_to_packet(conn, stream, pkt_type,
-                                                    fin,
-                                                    send_data + offset,
-                                                    send_data_size - offset,
-                                                    &send_data_written);
+            if (remaining > 0 && avail == 0) {
+                if (conn_avail == 0
+                    && !(conn->conn_flag & XQC_CONN_FLAG_DATA_BLOCKED))
+                {
+                    conn->conn_flag |= XQC_CONN_FLAG_DATA_BLOCKED;
+                    xqc_write_data_blocked_to_packet(
+                        conn, conn->conn_flow_ctl.fc_max_data_can_send);
+                }
+                if (stream_avail == 0
+                    && !(stream->stream_flag & XQC_STREAM_FLAG_DATA_BLOCKED))
+                {
+                    stream->stream_flag |= XQC_STREAM_FLAG_DATA_BLOCKED;
+                    xqc_write_stream_data_blocked_to_packet(
+                        conn, stream->stream_id,
+                        stream->stream_flow_ctl.fc_max_stream_data_can_send);
+                }
+                write_buff->next_write_offset = offset;
+                xqc_stream_ready_to_write(stream);
+                xqc_log(conn->log, XQC_LOG_DEBUG,
+                        "|pause 1RTT replay by flow control|stream_id:%ui|"
+                        "offset:%uz|conn_avail:%ui|stream_avail:%ui|",
+                        stream->stream_id, offset, conn_avail, stream_avail);
+                return XQC_OK;
+            }
+
+            if (!xqc_send_queue_can_write(conn->conn_send_queue)) {
+                conn->conn_send_queue->sndq_full = XQC_TRUE;
+                write_buff->next_write_offset = offset;
+                xqc_stream_ready_to_write(stream);
+                xqc_log(conn->log, XQC_LOG_DEBUG,
+                        "|pause 1RTT replay by sndq_full|stream_id:%ui|"
+                        "offset:%uz|",
+                        stream->stream_id, offset);
+                return XQC_OK;
+            }
+
+            size_t  chunk_len = remaining;
+            uint8_t chunk_fin = fin;
+            if (chunk_len > avail) {
+                chunk_len = (size_t)avail;
+                chunk_fin = 0;
+            }
+
+            ret = xqc_write_stream_frame_to_packet(
+                conn, stream, pkt_type, chunk_fin, send_data + offset,
+                chunk_len, &send_data_written);
             if (ret) {
                 xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_write_stream_frame_to_packet error|");
                 return ret;
             }
             offset += send_data_written;
-            xqc_log(conn->log, XQC_LOG_DEBUG, 
-                    "|resend 1RTT stream packets|stream_id:%ui|offset:%uz|fin:%d|",
-                    stream->stream_id, offset, fin);
+            write_buff->next_write_offset = offset;
+            xqc_log(
+                conn->log, XQC_LOG_DEBUG,
+                "|resend 1RTT stream packets|stream_id:%ui|offset:%uz|fin:%d|",
+                stream->stream_id, offset, chunk_fin);
             if (fin_only) {
                 break;
+            }
+            if (send_data_written == 0) {
+                xqc_stream_ready_to_write(stream);
+                return XQC_OK;
             }
         }
 
@@ -1967,6 +2133,34 @@ xqc_process_write_streams(xqc_connection_t *conn)
             xqc_log(conn->log, XQC_LOG_DEBUG, "|DATA_BLOCKED|stream_id:%ui|conn:%p|",
                     stream->stream_id, stream->stream_conn);
             continue;
+        }
+        int limit_bidi = 0;
+        if (xqc_stream_exceeds_send_stream_limit(conn, stream, &limit_bidi)) {
+            xqc_conn_mark_streams_blocked(conn, limit_bidi);
+            continue;
+        }
+        if ((conn->conn_flag & XQC_CONN_FLAG_0RTT_REJ)
+            && !xqc_list_empty(&stream->stream_write_buff_list.write_buff_list))
+        {
+            ret = xqc_stream_write_buffed_data_to_packets(stream);
+            if (ret != XQC_OK) {
+                xqc_log(conn->log, XQC_LOG_ERROR,
+                        "|replay_0rtt_stream_data_failed|err:%d|stream_id:%ui|",
+                        ret, stream->stream_id);
+                XQC_CONN_ERR(conn, TRA_INTERNAL_ERROR);
+                continue;
+            }
+            if (!xqc_list_empty(
+                    &stream->stream_write_buff_list.write_buff_list))
+            {
+                continue;
+            }
+            xqc_stream_shutdown_write(stream);
+            if ((stream->stream_flag & XQC_STREAM_FLAG_FIN_WRITE)
+                || stream->stream_if->stream_write_notify == NULL)
+            {
+                continue;
+            }
         }
         xqc_log(conn->log, XQC_LOG_DEBUG, "|stream_write_notify|flag:%d|stream_id:%ui|conn:%p|cnt:%d|",
                 stream->stream_flag, stream->stream_id, stream->stream_conn, cnt++);

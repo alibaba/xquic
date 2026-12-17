@@ -184,6 +184,7 @@ class FrameLog:
     MAX_RANGES = 64  # XQC_MAX_ACK_RANGE_CNT
 
     def __init__(self):
+        """Start a connection with no frame history or pending ACK ranges."""
         self.history = OrderedDict()
         self.ranges = OrderedDict()
         self.last_id = 0
@@ -260,21 +261,40 @@ class FrameLog:
         return "frames_" + op, data
 
 
-def event_from_line(match, line, logs, location):
-    timestamp, tag, scid = match.groups()
-    name = NAMES.get(tag, tag)
-    if name not in EVENTS and tag != "mp_frame":
-        return None
+def record_fields(line, start):
     if len(line.rstrip("\r\n")) > 2048 or not line.rstrip().endswith("|"):
         raise ValueError("truncated record")
     fields = {}
-    for field in line[match.end():].strip().split("|"):
+    for field in line[start:].strip().split("|"):
         key, sep, value = field.partition(":")
         if sep:
             if key in fields:
                 raise ValueError(f"duplicate {key}")
             fields[key] = value
+    return fields
 
+
+def attach_packet_frames(event, fields, log, location):
+    try:
+        if log is None:
+            raise ValueError("missing frame history")
+        data = event["data"]
+        identity = "created"
+        if event["name"] == "quic:packet_received":
+            identity = (event["path_id"], data["header"]["packet_number"])
+        frames = log.frames(number(fields, "mp_frame_id", 64), identity)
+        if frames:
+            data["frames"] = frames
+    except (KeyError, ValueError) as exc:
+        print(f"{location}: cannot associate frames: {exc}", file=sys.stderr)
+
+
+def event_from_line(match, line, logs, location):
+    timestamp, tag, scid = match.groups()
+    name = NAMES.get(tag, tag)
+    if name not in EVENTS and tag != "mp_frame":
+        return None
+    fields = record_fields(line, match.end())
     # Received ranges can overlap. Only pkt_num identifies a first ACK.
     if tag == "packets_acked" and "pkt_num" not in fields:
         return None
@@ -303,20 +323,10 @@ def event_from_line(match, line, logs, location):
             raise ValueError("missing 1RTT path")
     if name in PATHS and "path_id" not in event:
         raise ValueError("missing negotiated path")
+    event["data"] = data
     if ("mp_frame_id" in fields and "path_id" in event
             and name in ("packet_sent", "packet_received")):
-        try:
-            if scid not in logs:
-                raise ValueError("missing frame history")
-            identity = "created"
-            if name == "packet_received":
-                identity = (event["path_id"], data["header"]["packet_number"])
-            frames = logs[scid].frames(number(fields, "mp_frame_id", 64), identity)
-            if frames:
-                data["frames"] = frames
-        except (KeyError, ValueError) as exc:
-            print(f"{location}: cannot associate frames: {exc}", file=sys.stderr)
-    event["data"] = data
+        attach_packet_frames(event, fields, logs.get(scid), location)
     return event
 
 

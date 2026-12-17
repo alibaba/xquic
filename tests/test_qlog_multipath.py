@@ -102,6 +102,7 @@ class MultipathExport(unittest.TestCase):
             self.assertNotIn("frames", packet_event["data"])
         self.assertEqual(second["events"][-1]["data"]["frames"], [frame])
         self.assertEqual(self.errors.count("cannot associate frames"), 4)
+        self.assertIn("cannot associate frames: missing frame history", self.errors)
 
     def test_ack_ranges_and_ecn(self):
         ack = "path_ack|frame_path_id:1|ack_delay_us:1000"
@@ -296,6 +297,8 @@ class MultipathExport(unittest.TestCase):
         self.assertEqual(events[0]["path_id"], 2**32 - 1)
         self.assertEqual(events[0]["data"]["header"]["packet_number"], 2**62 - 1)
         self.assertEqual(len(self.errors.splitlines()), 6)
+        self.assertIn("duplicate pkt_num", self.errors)
+        self.assertIn("truncated record", self.errors)
 
 
 if __name__ == "__main__":

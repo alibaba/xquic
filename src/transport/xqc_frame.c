@@ -247,6 +247,69 @@ xqc_insert_stream_frame(xqc_connection_t *conn, xqc_stream_t *stream, xqc_stream
     return XQC_OK;
 }
 
+/*
+ * RFC 9000 Section 12.4 Table 3, for the frame types 0x00 to 0x1e: the packet
+ * types that may carry each frame. The check runs for every frame received,
+ * so it is two lookups rather than a chain of comparisons.
+ */
+#define XQC_FP_INIT (1u << XQC_PTYPE_INIT)
+#define XQC_FP_0RTT (1u << XQC_PTYPE_0RTT)
+#define XQC_FP_HSK (1u << XQC_PTYPE_HSK)
+#define XQC_FP_1RTT (1u << XQC_PTYPE_SHORT_HEADER)
+
+#define XQC_FP_IH01 (XQC_FP_INIT | XQC_FP_HSK | XQC_FP_0RTT | XQC_FP_1RTT)
+#define XQC_FP_IH_1 (XQC_FP_INIT | XQC_FP_HSK | XQC_FP_1RTT)
+#define XQC_FP___1 (XQC_FP_1RTT)
+#define XQC_FP__01 (XQC_FP_0RTT | XQC_FP_1RTT)
+
+/*
+ * The packet types that carry frames, by xqc_pkt_type_t. RETRY and VERSION
+ * NEGOTIATION packets never carry frames and are handled elsewhere; they admit
+ * every frame type so that the check leaves them alone.
+ */
+static const uint8_t xqc_pkt_type_flags[XQC_PTYPE_NUM] = {
+    [XQC_PTYPE_INIT] = XQC_FP_INIT,
+    [XQC_PTYPE_0RTT] = XQC_FP_0RTT,
+    [XQC_PTYPE_HSK] = XQC_FP_HSK,
+    [XQC_PTYPE_RETRY] = XQC_FP_IH01,
+    [XQC_PTYPE_SHORT_HEADER] = XQC_FP_1RTT,
+    [XQC_PTYPE_VERSION_NEGOTIATION] = XQC_FP_IH01,
+};
+
+static const uint8_t xqc_frame_pkt_types[0x1f] = {
+    [0x00] = XQC_FP_IH01, /* PADDING */
+    [0x01] = XQC_FP_IH01, /* PING */
+    [0x02] = XQC_FP_IH_1, /* ACK */
+    [0x03] = XQC_FP_IH_1, /* ACK (ECN) */
+    [0x04] = XQC_FP__01,  /* RESET_STREAM */
+    [0x05] = XQC_FP__01,  /* STOP_SENDING */
+    [0x06] = XQC_FP_IH_1, /* CRYPTO */
+    [0x07] = XQC_FP___1,  /* NEW_TOKEN */
+    [0x08] = XQC_FP__01,  /* STREAM */
+    [0x09] = XQC_FP__01,  /* STREAM (FIN) */
+    [0x0a] = XQC_FP__01,  /* STREAM (LEN) */
+    [0x0b] = XQC_FP__01,  /* STREAM (LEN, FIN) */
+    [0x0c] = XQC_FP__01,  /* STREAM (OFF) */
+    [0x0d] = XQC_FP__01,  /* STREAM (OFF, FIN) */
+    [0x0e] = XQC_FP__01,  /* STREAM (OFF, LEN) */
+    [0x0f] = XQC_FP__01,  /* STREAM (OFF, LEN, FIN) */
+    [0x10] = XQC_FP__01,  /* MAX_DATA */
+    [0x11] = XQC_FP__01,  /* MAX_STREAM_DATA */
+    [0x12] = XQC_FP__01,  /* MAX_STREAMS (bidirectional) */
+    [0x13] = XQC_FP__01,  /* MAX_STREAMS (unidirectional) */
+    [0x14] = XQC_FP__01,  /* DATA_BLOCKED */
+    [0x15] = XQC_FP__01,  /* STREAM_DATA_BLOCKED */
+    [0x16] = XQC_FP__01,  /* STREAMS_BLOCKED (bidirectional) */
+    [0x17] = XQC_FP__01,  /* STREAMS_BLOCKED (unidirectional) */
+    [0x18] = XQC_FP__01,  /* NEW_CONNECTION_ID */
+    [0x19] = XQC_FP__01,  /* RETIRE_CONNECTION_ID */
+    [0x1a] = XQC_FP__01,  /* PATH_CHALLENGE */
+    [0x1b] = XQC_FP___1,  /* PATH_RESPONSE */
+    [0x1c] = XQC_FP_IH01, /* CONNECTION_CLOSE (transport error) */
+    [0x1d] = XQC_FP__01,  /* CONNECTION_CLOSE (application error) */
+    [0x1e] = XQC_FP___1,  /* HANDSHAKE_DONE */
+};
+
 static xqc_int_t
 xqc_validate_frame_type_in_pkt(xqc_connection_t *conn,
                                xqc_packet_in_t *packet_in, uint64_t frame_type)
@@ -256,8 +319,6 @@ xqc_validate_frame_type_in_pkt(xqc_connection_t *conn,
      * each frame type. An endpoint MUST treat receipt of a frame in another
      * packet type as a connection error of type PROTOCOL_VIOLATION.
      */
-    xqc_bool_t allowed, pkt_flag_init, pkt_flag_hsk, pkt_flag_0rtt,
-        pkt_flag_1rtt;
     xqc_pkt_type_t pkt_type;
 
     /* FEC-recovered packets are processed as 1-RTT and bypass this check. */
@@ -265,64 +326,23 @@ xqc_validate_frame_type_in_pkt(xqc_connection_t *conn,
         return XQC_OK;
     }
 
+    /*
+     * Frame types above 0x1e are extensions that follow their own rules, and
+     * a packet type outside xqc_pkt_type_t carries no frames to check.
+     */
     pkt_type = packet_in->pi_pkt.pkt_type;
-    pkt_flag_init = (pkt_type == XQC_PTYPE_INIT);
-    pkt_flag_hsk = (pkt_type == XQC_PTYPE_HSK);
-    pkt_flag_0rtt = (pkt_type == XQC_PTYPE_0RTT);
-    pkt_flag_1rtt = (pkt_type == XQC_PTYPE_SHORT_HEADER);
-    allowed = XQC_FALSE;
-
-    if (!pkt_flag_init && !pkt_flag_hsk && !pkt_flag_0rtt && !pkt_flag_1rtt) {
+    if (frame_type > 0x1e || pkt_type >= XQC_PTYPE_NUM
+        || (xqc_frame_pkt_types[frame_type] & xqc_pkt_type_flags[pkt_type])
+               != 0)
+    {
         return XQC_OK;
     }
 
-    /* Frame types above 0x1e are extensions that follow their own rules. */
-    if (frame_type > 0x1e) {
-        return XQC_OK;
-    }
-
-    switch (frame_type) {
-    /* IH01 */
-    case 0x00: /* PADDING */
-    case 0x01: /* PING */
-    case 0x1c: /* CONNECTION_CLOSE (transport error) */
-        allowed = XQC_TRUE;
-        break;
-
-    /* IH_1 */
-    case 0x02: /* ACK */
-    case 0x03: /* ACK (ECN) */
-    case 0x06: /* CRYPTO */
-        allowed = (pkt_flag_init || pkt_flag_hsk || pkt_flag_1rtt);
-        break;
-
-    /* ___1 */
-    case 0x07: /* NEW_TOKEN */
-    case 0x1b: /* PATH_RESPONSE */
-    case 0x1e: /* HANDSHAKE_DONE */
-        allowed = pkt_flag_1rtt;
-        break;
-
-    /* __01 */
-    case 0x1d: /* CONNECTION_CLOSE (application error) */
-        allowed = (pkt_flag_0rtt || pkt_flag_1rtt);
-        break;
-
-    /* __01: RESET_STREAM, STOP_SENDING, STREAM..PATH_CHALLENGE */
-    default:
-        allowed = (pkt_flag_0rtt || pkt_flag_1rtt);
-        break;
-    }
-
-    if (!allowed) {
-        xqc_log(conn->log, XQC_LOG_ERROR,
-                "|illegal frame in packet type|frame_type:%xL|pkt_type:%s|",
-                frame_type, xqc_pkt_type_2_str(pkt_type));
-        XQC_CONN_ERR(conn, TRA_PROTOCOL_VIOLATION);
-        return -XQC_EPROTO;
-    }
-
-    return XQC_OK;
+    xqc_log(conn->log, XQC_LOG_ERROR,
+            "|illegal frame in packet type|frame_type:%xL|pkt_type:%s|",
+            frame_type, xqc_pkt_type_2_str(pkt_type));
+    XQC_CONN_ERR(conn, TRA_PROTOCOL_VIOLATION);
+    return -XQC_EPROTO;
 }
 
 xqc_int_t

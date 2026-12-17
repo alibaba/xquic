@@ -451,8 +451,14 @@ static const char * const xqc_conn_flag_to_str[XQC_CONN_FLAG_SHIFT_NUM] = {
     [XQC_CONN_FLAG_HANDSHAKE_DONE_SENT_SHIFT]   = "HANDSHAKE_DONE_SENT",
     [XQC_CONN_FLAG_SERVER_ACCEPT_SHIFT]         = "SERVER_ACCEPT",
     [XQC_CONN_FLAG_RETRY_SENT_SHIFT]            = "RETRY_PACKET_SENT",
+    [XQC_CONN_FLAG_PENDING_STREAMS_BLOCKED_BIDI_SHIFT]
+    = "PEND_STREAMS_BLOCKED_BIDI",
+    [XQC_CONN_FLAG_PENDING_STREAMS_BLOCKED_UNI_SHIFT]
+    = "PEND_STREAMS_BLOCKED_UNI",
+    [XQC_CONN_FLAG_PENDING_MAX_STREAMS_BIDI_SHIFT] = "PEND_MAX_STREAMS_BIDI",
+    [XQC_CONN_FLAG_PENDING_MAX_STREAMS_UNI_SHIFT] = "PEND_MAX_STREAMS_UNI",
+    [XQC_CONN_FLAG_PENDING_MAX_STREAM_DATA_SHIFT] = "PEND_MAX_STREAM_DATA",
 };
-
 
 const char *
 xqc_conn_flag_2_str(xqc_connection_t *conn, xqc_conn_flag_t conn_flag)
@@ -4717,6 +4723,60 @@ xqc_conn_write_buffed_1rtt_packets(xqc_connection_t *conn)
     }
 }
 
+void
+xqc_conn_write_pending_flow_ctrl_frames(xqc_connection_t *conn)
+{
+    xqc_conn_flag_t pending = conn->conn_flag & XQC_CONN_FLAG_PENDING_FLOW_CTRL;
+
+    if (pending == 0 || !xqc_conn_can_write_flow_ctrl(conn)) {
+        return;
+    }
+
+    /*
+     * clear the pending flag first: writers may set it again, and frames are
+     * generated from the current flow-control state, which never decreases
+     */
+    if (pending & XQC_CONN_FLAG_PENDING_STREAMS_BLOCKED_BIDI) {
+        conn->conn_flag &= ~XQC_CONN_FLAG_PENDING_STREAMS_BLOCKED_BIDI;
+        xqc_write_streams_blocked_to_packet(
+            conn, conn->conn_flow_ctl.fc_max_streams_bidi_can_send, 1);
+    }
+
+    if (pending & XQC_CONN_FLAG_PENDING_STREAMS_BLOCKED_UNI) {
+        conn->conn_flag &= ~XQC_CONN_FLAG_PENDING_STREAMS_BLOCKED_UNI;
+        xqc_write_streams_blocked_to_packet(
+            conn, conn->conn_flow_ctl.fc_max_streams_uni_can_send, 0);
+    }
+
+    if (pending & XQC_CONN_FLAG_PENDING_MAX_STREAMS_BIDI) {
+        conn->conn_flag &= ~XQC_CONN_FLAG_PENDING_MAX_STREAMS_BIDI;
+        xqc_write_max_streams_to_packet(
+            conn, conn->conn_flow_ctl.fc_max_streams_bidi_can_recv, 1);
+    }
+
+    if (pending & XQC_CONN_FLAG_PENDING_MAX_STREAMS_UNI) {
+        conn->conn_flag &= ~XQC_CONN_FLAG_PENDING_MAX_STREAMS_UNI;
+        xqc_write_max_streams_to_packet(
+            conn, conn->conn_flow_ctl.fc_max_streams_uni_can_recv, 0);
+    }
+
+    if (pending & XQC_CONN_FLAG_PENDING_MAX_STREAM_DATA) {
+        conn->conn_flag &= ~XQC_CONN_FLAG_PENDING_MAX_STREAM_DATA;
+        xqc_list_head_t *pos, *next;
+        xqc_list_for_each_safe(pos, next, &conn->conn_all_streams)
+        {
+            xqc_stream_t *stream
+                = xqc_list_entry(pos, xqc_stream_t, all_stream_list);
+            if (stream->stream_flag & XQC_STREAM_FLAG_MAX_STREAM_DATA_PENDING) {
+                stream->stream_flag &= ~XQC_STREAM_FLAG_MAX_STREAM_DATA_PENDING;
+                xqc_write_max_stream_data_to_packet(
+                    conn, stream->stream_id,
+                    stream->stream_flow_ctl.fc_max_stream_data_can_recv,
+                    XQC_PTYPE_SHORT_HEADER);
+            }
+        }
+    }
+}
 
 xqc_usec_t
 xqc_conn_next_wakeup_time(xqc_connection_t *conn)

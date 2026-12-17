@@ -1118,41 +1118,20 @@ error:
     return -XQC_EWRITE_PKT;
 }
 
-static xqc_pkt_type_t
-xqc_get_pkt_type_for_app_data_frame(xqc_connection_t *conn,
-                                    xqc_bool_t       *buff_pkt)
-{
-    xqc_pkt_type_t pkt_type = XQC_PTYPE_SHORT_HEADER;
-
-    *buff_pkt = XQC_FALSE;
-
-    if (!(conn->conn_flag & XQC_CONN_FLAG_CAN_SEND_1RTT)) {
-        int support_0rtt = xqc_conn_is_ready_to_send_early_data(conn);
-        if (conn->conn_type == XQC_CONN_TYPE_CLIENT
-            && conn->conn_state == XQC_CONN_STATE_CLIENT_INITIAL_SENT
-            && support_0rtt)
-        {
-            pkt_type = XQC_PTYPE_0RTT;
-            conn->conn_flag |= XQC_CONN_FLAG_HAS_0RTT;
-
-        } else {
-            *buff_pkt = XQC_TRUE;
-        }
-    }
-
-    return pkt_type;
-}
-
 int
 xqc_write_streams_blocked_to_packet(xqc_connection_t *conn, uint64_t stream_limit, int bidirectional)
 {
     ssize_t ret;
     xqc_packet_out_t *packet_out;
-    xqc_bool_t        buff_pkt = XQC_FALSE;
-    xqc_pkt_type_t    pkt_type
-        = xqc_get_pkt_type_for_app_data_frame(conn, &buff_pkt);
 
-    packet_out = xqc_write_new_packet(conn, pkt_type);
+    if (!xqc_conn_can_write_flow_ctrl(conn)) {
+        conn->conn_flag |= bidirectional
+                               ? XQC_CONN_FLAG_PENDING_STREAMS_BLOCKED_BIDI
+                               : XQC_CONN_FLAG_PENDING_STREAMS_BLOCKED_UNI;
+        return XQC_OK;
+    }
+
+    packet_out = xqc_write_new_packet(conn, XQC_PTYPE_SHORT_HEADER);
     if (packet_out == NULL) {
         xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_write_new_packet error|");
         return -XQC_EWRITE_PKT;
@@ -1167,10 +1146,6 @@ xqc_write_streams_blocked_to_packet(xqc_connection_t *conn, uint64_t stream_limi
     packet_out->po_used_size += ret;
 
     xqc_send_queue_move_to_high_pri(&packet_out->po_list, conn->conn_send_queue);
-
-    if (buff_pkt) {
-        xqc_conn_buff_1rtt_packet(conn, packet_out);
-    }
 
     return XQC_OK;
 
@@ -1213,18 +1188,23 @@ xqc_write_max_stream_data_to_packet(xqc_connection_t *conn, xqc_stream_id_t stre
 {
     ssize_t ret = XQC_OK;
     xqc_packet_out_t *packet_out;
-    xqc_bool_t        buff_pkt = XQC_FALSE;
 
+    /* MAX_STREAM_DATA is forbidden in Initial and Handshake packets */
     if (pkt_type == XQC_PTYPE_NUM || pkt_type == XQC_PTYPE_INIT
         || pkt_type == XQC_PTYPE_HSK)
     {
-        pkt_type = xqc_get_pkt_type_for_app_data_frame(conn, &buff_pkt);
+        pkt_type = XQC_PTYPE_SHORT_HEADER;
     }
 
-    if (pkt_type == XQC_PTYPE_SHORT_HEADER
-        && (conn->conn_flag & XQC_CONN_FLAG_CAN_SEND_1RTT) == 0)
-    {
-        buff_pkt = XQC_TRUE;
+    if (!xqc_conn_can_write_flow_ctrl(conn)) {
+        xqc_stream_t *stream
+            = xqc_find_stream_by_id(stream_id, conn->streams_hash);
+        if (stream == NULL) {
+            return XQC_OK;
+        }
+        stream->stream_flag |= XQC_STREAM_FLAG_MAX_STREAM_DATA_PENDING;
+        conn->conn_flag |= XQC_CONN_FLAG_PENDING_MAX_STREAM_DATA;
+        return XQC_OK;
     }
 
     packet_out = xqc_write_new_packet(conn, pkt_type);
@@ -1243,10 +1223,6 @@ xqc_write_max_stream_data_to_packet(xqc_connection_t *conn, xqc_stream_id_t stre
 
     xqc_send_queue_move_to_high_pri(&packet_out->po_list, conn->conn_send_queue);
 
-    if (buff_pkt) {
-        xqc_conn_buff_1rtt_packet(conn, packet_out);
-    }
-
     return XQC_OK;
 
 error:
@@ -1259,17 +1235,20 @@ xqc_write_max_streams_to_packet(xqc_connection_t *conn, uint64_t max_stream, int
 {
     ssize_t ret = XQC_ERROR;
     xqc_packet_out_t *packet_out;
-    xqc_bool_t        buff_pkt;
-    xqc_pkt_type_t    pkt_type;
 
     if (max_stream > XQC_MAX_STREAMS) {
         xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_write_max_streams_to_packet error|set max_stream:%ui", max_stream);
         return -XQC_EPARAM;
     }
 
-    pkt_type = xqc_get_pkt_type_for_app_data_frame(conn, &buff_pkt);
+    if (!xqc_conn_can_write_flow_ctrl(conn)) {
+        conn->conn_flag |= bidirectional
+                               ? XQC_CONN_FLAG_PENDING_MAX_STREAMS_BIDI
+                               : XQC_CONN_FLAG_PENDING_MAX_STREAMS_UNI;
+        return XQC_OK;
+    }
 
-    packet_out = xqc_write_new_packet(conn, pkt_type);
+    packet_out = xqc_write_new_packet(conn, XQC_PTYPE_SHORT_HEADER);
     if (packet_out == NULL) {
         xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_write_new_packet error|");
         return -XQC_EWRITE_PKT;
@@ -1284,10 +1263,6 @@ xqc_write_max_streams_to_packet(xqc_connection_t *conn, uint64_t max_stream, int
     packet_out->po_used_size += ret;
 
     xqc_send_queue_move_to_high_pri(&packet_out->po_list, conn->conn_send_queue);
-
-    if (buff_pkt) {
-        xqc_conn_buff_1rtt_packet(conn, packet_out);
-    }
 
     xqc_log(conn->log, XQC_LOG_DEBUG, "|new_max_stream:%ui|", max_stream);
     return XQC_OK;

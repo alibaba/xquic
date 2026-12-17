@@ -931,7 +931,7 @@ xqc_test_ack_delay_case(xqc_usec_t now, xqc_usec_t recv_time,
     CU_ASSERT_FATAL(po != NULL);
     po->po_pkt.pkt_pns = XQC_PNS_APP_DATA;
 
-    ssize_t len = xqc_gen_ack_frame(conn, po, now, 3, &record, recv_time,
+    ssize_t len = xqc_gen_ack_frame(conn, po, now, 3, &record, NULL, recv_time,
                                     &has_gap, &largest);
     CU_ASSERT_FATAL(len > 0);
 

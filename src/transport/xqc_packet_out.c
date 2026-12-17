@@ -419,8 +419,9 @@ xqc_write_ack_to_one_packet(xqc_connection_t *conn, xqc_packet_out_t *packet_out
     xqc_pn_ctl_t *pn_ctl = xqc_get_pn_ctl(conn, path);
 
     ret = xqc_gen_ack_frame(conn, packet_out, now, conn->local_settings.ack_delay_exponent,
-                            &pn_ctl->ctl_recv_record[pns], path->path_send_ctl->ctl_largest_recv_time[pns],
-                            &has_gap, &largest_ack);
+        &pn_ctl->ctl_recv_record[pns], &pn_ctl->ctl_ecn_recv[pns],
+        path->path_send_ctl->ctl_largest_recv_time[pns], &has_gap,
+        &largest_ack);
     if (ret < 0) {
         goto error;
     }
@@ -1853,8 +1854,9 @@ xqc_write_ack_mp_to_one_packet(xqc_connection_t *conn, xqc_path_ctx_t *path,
     ret = xqc_gen_ack_mp_frame(conn, path->path_id, packet_out, now,
 	                           conn->local_settings.ack_delay_exponent,
                                &pn_ctl->ctl_recv_record[packet_out->po_pkt.pkt_pns],
-							   path->path_send_ctl->ctl_largest_recv_time[pns],
-                               &has_gap, &largest_ack);
+        &pn_ctl->ctl_ecn_recv[pns],
+        path->path_send_ctl->ctl_largest_recv_time[pns], &has_gap,
+        &largest_ack);
     if (ret < 0) {
         goto error;
     }
@@ -2154,8 +2156,13 @@ xqc_write_ack_ext_to_one_packet(xqc_connection_t *conn, xqc_packet_out_t *packet
     }
 
     ret = xqc_gen_ack_ext_frame(conn, packet_out, now, conn->local_settings.ack_delay_exponent,
-                            &pn_ctl->ctl_recv_record[pns], path->path_send_ctl->ctl_largest_recv_time[pns],
-                            &has_gap, &largest_ack, path->recv_ts_info);
+                                &pn_ctl->ctl_recv_record[pns],
+                                (conn->conn_settings.extended_ack_features
+                                 & XQC_ACK_EXT_FEATURE_BIT_ENC_COUNT)
+                                    ? &pn_ctl->ctl_ecn_recv[pns]
+                                    : NULL,
+                                path->path_send_ctl->ctl_largest_recv_time[pns],
+                                &has_gap, &largest_ack, path->recv_ts_info);
     if (ret < 0) {
         goto error;
     }

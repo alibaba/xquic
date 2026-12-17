@@ -491,6 +491,16 @@ xqc_path_rebinding_commit_addr(xqc_connection_t *conn, xqc_path_ctx_t *path)
 {
     xqc_path_rebinding_t *rebinding = &path->rebinding;
 
+    /*
+     * RFC 9000 Section 13.4.2: ECN is validated for each network path, and
+     * the path to a new IP address is another one; a new port alone keeps it
+     */
+    if (!xqc_is_same_ip((struct sockaddr *)path->peer_addr,
+                        (struct sockaddr *)rebinding->addr))
+    {
+        xqc_send_ctl_ecn_restart(path->path_send_ctl);
+    }
+
     xqc_memcpy(path->peer_addr, rebinding->addr, rebinding->addrlen);
     path->peer_addrlen = rebinding->addrlen;
     path->addr_str_len = 0;
@@ -1349,6 +1359,25 @@ xqc_path_send_buffer_clear(xqc_connection_t *conn, xqc_path_ctx_t *path, xqc_lis
     path->path_schedule_bytes = 0;
 }
 
+
+/* whether the addresses have the same IP address, whatever their ports */
+xqc_bool_t
+xqc_is_same_ip(const struct sockaddr *sa1, const struct sockaddr *sa2)
+{
+    if (sa1->sa_family != sa2->sa_family) {
+        return XQC_FALSE;
+    }
+
+    if (sa1->sa_family == AF_INET6) {
+        return memcmp(&((const struct sockaddr_in6 *)sa1)->sin6_addr,
+                      &((const struct sockaddr_in6 *)sa2)->sin6_addr,
+                      sizeof(struct in6_addr))
+               == 0;
+    }
+
+    return ((const struct sockaddr_in *)sa1)->sin_addr.s_addr
+           == ((const struct sockaddr_in *)sa2)->sin_addr.s_addr;
+}
 
 xqc_bool_t
 xqc_is_same_addr(const struct sockaddr *sa1, const struct sockaddr *sa2)

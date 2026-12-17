@@ -892,8 +892,10 @@ xqc_test_ack_timestamps_wire(void)
 
     int      gap;
     uint64_t largest;
-    ssize_t  len
-        = xqc_gen_ack_frame(conn, po, 1000, 0, record, 1000, &gap, &largest);
+    ssize_t  len;
+
+    len = xqc_gen_ack_frame(conn, po, 1000, 0, record, NULL, 1000, &gap,
+                            &largest);
     CU_ASSERT_EQUAL_FATAL(len, 6);
     len += xqc_append_ack_timestamps(conn, po, len, path, record, largest);
     CU_ASSERT_EQUAL(len, sizeof(expected));
@@ -931,8 +933,8 @@ xqc_test_ack_timestamps_wire(void)
         po->po_frame_types = 0;
         xqc_recv_timestamps_info_push(path->recv_ts_info, 99,
                                       conn->conn_create_time + 123);
-        len = xqc_gen_ack_mp_frame(conn, 7, po, 1000, 0, record, 1000, &gap,
-                                   &largest);
+        len = xqc_gen_ack_mp_frame(conn, 7, po, 1000, 0, record, NULL, 1000,
+                                   &gap, &largest);
         CU_ASSERT_EQUAL_FATAL(len, 10);
         len += xqc_append_ack_timestamps(conn, po, len, path, record, largest);
         CU_ASSERT_EQUAL(po->po_buf[3], 0x09 + i);
@@ -982,8 +984,8 @@ xqc_test_ack_timestamps_limits(void)
     uint64_t                 largest;
     /* A long ACK delay leaves insufficient space even for one sample. */
     po->po_buf_size = 0;
-    ssize_t len
-        = xqc_gen_ack_frame(conn, po, 1ULL << 31, 0, record, 0, &gap, &largest);
+    ssize_t len = xqc_gen_ack_frame(conn, po, 1ULL << 31, 0, record, NULL, 0,
+                                    &gap, &largest);
     CU_ASSERT_EQUAL_FATAL(len, 14);
     CU_ASSERT_EQUAL(
         xqc_append_ack_timestamps(conn, po, len, path, record, largest), 0);
@@ -991,7 +993,8 @@ xqc_test_ack_timestamps_limits(void)
     CU_ASSERT_EQUAL(path->recv_ts_info->cur_len, 63);
 
     /* The 16-byte ACK reserve fits exactly two of three allowed samples. */
-    len = xqc_gen_ack_frame(conn, po, 1000, 0, record, 1000, &gap, &largest);
+    len = xqc_gen_ack_frame(conn, po, 1000, 0, record, NULL, 1000, &gap,
+                            &largest);
     CU_ASSERT_EQUAL_FATAL(len, 7);
     len += xqc_append_ack_timestamps(conn, po, len, path, record, largest);
     CU_ASSERT_EQUAL(len, XQC_ACK_SPACE);
@@ -1009,7 +1012,8 @@ xqc_test_ack_timestamps_limits(void)
         xqc_recv_timestamps_info_push(path->recv_ts_info, i * 2,
                                       conn->conn_create_time + 1 + i);
     }
-    len = xqc_gen_ack_frame(conn, po, 1000, 0, record, 1000, &gap, &largest);
+    len = xqc_gen_ack_frame(conn, po, 1000, 0, record, NULL, 1000, &gap,
+                            &largest);
     CU_ASSERT_EQUAL_FATAL(len, 7);
     len += xqc_append_ack_timestamps(conn, po, len, path, record, largest);
     xqc_test_ack_ts_input(&pi, po->po_buf, len);
@@ -1026,7 +1030,8 @@ xqc_test_ack_timestamps_limits(void)
     /* An evicted sample in the gap cannot be included. */
     xqc_recv_timestamps_info_push(path->recv_ts_info, 500,
                                   conn->conn_create_time + 12);
-    len = xqc_gen_ack_frame(conn, po, 1000, 0, record, 1000, &gap, &largest);
+    len = xqc_gen_ack_frame(conn, po, 1000, 0, record, NULL, 1000, &gap,
+                            &largest);
     CU_ASSERT_FATAL(len > 0);
     len += xqc_append_ack_timestamps(conn, po, len, path, record, largest);
     xqc_test_ack_ts_input(&pi, po->po_buf, len);

@@ -71,11 +71,14 @@ xqc_test_process_frame()
     CU_ASSERT(conn != NULL);
 
     xqc_packet_in_t packet_in;
+    memset(&packet_in, 0, sizeof(packet_in));
     packet_in.pos = XQC_TEST_ILL_FRAME_1;
     packet_in.last = packet_in.pos + sizeof(XQC_TEST_ILL_FRAME_1);
     int ret = xqc_process_frames(conn, &packet_in);
     CU_ASSERT(ret == -XQC_EIGNORE_PKT);
 
+    /* NEW_TOKEN is only allowed in 1-RTT packets */
+    packet_in.pi_pkt.pkt_type = XQC_PTYPE_INIT;
     packet_in.pos = XQC_TEST_ZERO_LEN_NEW_TOKEN_FRAME;
     packet_in.last = packet_in.pos + sizeof(XQC_TEST_ZERO_LEN_NEW_TOKEN_FRAME);
     ret = xqc_process_frames(conn, &packet_in);

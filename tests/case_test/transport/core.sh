@@ -1347,11 +1347,79 @@ fi
 case_test_case "server_sigterm_in_engine_call" --id 1719 --mode self-reporting --run case_transport_core_server_sigterm_in_engine_call
 case_test_case "max_stream_data_in_initial_rejected" --id 767 --mode self-reporting --run case_transport_core_max_stream_data_in_initial_rejected
 case_test_case "max_stream_data_in_1rtt_allowed" --id 768 --mode self-reporting --run case_transport_core_max_stream_data_in_1rtt_allowed
+case_test_case "flow_ctrl_survives_0rtt_reject" --id 769 --mode self-reporting --run case_transport_core_flow_ctrl_survives_0rtt_reject
+case_test_case "flow_ctrl_survives_dcid_change" --id 770 --mode self-reporting --run case_transport_core_flow_ctrl_survives_dcid_change
+
 
 if case_test_is_discovery; then
     case_test_run
     exit 0
 fi
+
+# Issue #1364: flow-control frames requested during the handshake are deferred
+# until 1-RTT can be sent instead of travelling in 0-RTT, so a rejected 0-RTT
+# flight can not lose the credit and the response is delivered in full.
+case_transport_core_flow_ctrl_survives_0rtt_reject()
+{
+case_test_stop_server
+rm -f test_session tp_localhost xqc_token
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+sleep 1
+${CLIENT_BIN} -l d -s 1024 -E > /dev/null
+sleep 1
+
+# a restarted server does not know the ticket and rejects the 0-RTT data
+case_test_stop_server
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+sleep 1
+clear_log
+echo -e "flow control survives 0-RTT rejection...\c"
+${CLIENT_BIN} -l d -s 1024000 -E -x 109 > stdlog
+result=`grep ">>>>>>>> pass:" stdlog`
+body_res=`grep "send_body_size:1024000, recv_body_size:1024000" stdlog`
+fin_res=`grep "recv_fin:1" stdlog`
+early_res=`grep "early_data_flag:2" stdlog`
+reject_res=`grep -a "xqc_conn_early_data_reject|reject|" slog`
+errlog=`grep_err_log`
+if [ "$result" == ">>>>>>>> pass:1" ] && [ -n "$body_res" ] && [ -n "$fin_res" ] \
+    && [ -n "$early_res" ] && [ -n "$reject_res" ] && [ -z "$errlog" ]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "flow_ctrl_survives_0rtt_reject" "pass"
+else
+    echo ">>>>>>>> pass:0"
+    case_print_result "flow_ctrl_survives_0rtt_reject" "fail"
+    echo "$early_res"
+    echo "$errlog"
+fi
+}
+
+# Issue #1364: the server negotiates a longer connection ID, so a short header
+# built before the DCID is confirmed would carry a DCID of stale length.
+case_transport_core_flow_ctrl_survives_dcid_change()
+{
+case_test_stop_server
+rm -f test_session tp_localhost xqc_token
+case_test_start_server ${SERVER_BIN} -l d -e -x 1 > /dev/null
+sleep 1
+clear_log
+echo -e "flow control survives DCID change...\c"
+${CLIENT_BIN} -l d -s 1024000 -E -1 -x 109 > stdlog
+result=`grep ">>>>>>>> pass:" stdlog`
+body_res=`grep "send_body_size:1024000, recv_body_size:1024000" stdlog`
+fin_res=`grep "recv_fin:1" stdlog`
+notfound_res=`grep -a "can't find conn" slog`
+errlog=`grep_err_log`
+if [ "$result" == ">>>>>>>> pass:1" ] && [ -n "$body_res" ] && [ -n "$fin_res" ] \
+    && [ -z "$notfound_res" ] && [ -z "$errlog" ]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "flow_ctrl_survives_dcid_change" "pass"
+else
+    echo ">>>>>>>> pass:0"
+    case_print_result "flow_ctrl_survives_dcid_change" "fail"
+    echo "$notfound_res"
+    echo "$errlog"
+fi
+}
 
 case_test_enter_work_dir
 trap 'case_test_stop_server; case_test_cleanup_udp_port' EXIT

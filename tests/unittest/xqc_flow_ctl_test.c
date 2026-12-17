@@ -9,6 +9,9 @@
 #include "src/transport/xqc_conn.h"
 #include "src/transport/xqc_engine.h"
 #include "src/transport/xqc_stream.h"
+#include "src/transport/xqc_frame.h"
+#include "src/transport/xqc_packet_out.h"
+#include "src/transport/xqc_send_queue.h"
 #include "xqc_common_test.h"
 
 /*
@@ -204,6 +207,279 @@ xqc_test_uni_stream_credit_not_exhausted(void)
     xqc_destroy_stream(stream);
     CU_ASSERT_EQUAL(conn->conn_flow_ctl.fc_max_streams_uni_recv_wind, 5);
     CU_ASSERT_EQUAL(conn->conn_flow_ctl.fc_max_streams_uni_can_recv, 4);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+/* ---- flow-control frames are deferred until 1RTT packets can be sent ---- */
+
+static int
+xqc_test_count_packets(xqc_list_head_t *head)
+{
+    int              n = 0;
+    xqc_list_head_t *pos;
+
+    xqc_list_for_each(pos, head)
+    {
+        n++;
+    }
+    return n;
+}
+
+static int
+xqc_test_count_packets_with_frame(xqc_list_head_t     *head,
+                                  xqc_frame_type_bit_t bit)
+{
+    int              n = 0;
+    xqc_list_head_t *pos;
+
+    xqc_list_for_each(pos, head)
+    {
+        xqc_packet_out_t *po = xqc_list_entry(pos, xqc_packet_out_t, po_list);
+        if (po->po_frame_types & bit) {
+            n++;
+        }
+    }
+    return n;
+}
+
+static int
+xqc_test_count_short_header_packets(xqc_list_head_t *head)
+{
+    int              n = 0;
+    xqc_list_head_t *pos;
+
+    xqc_list_for_each(pos, head)
+    {
+        xqc_packet_out_t *po = xqc_list_entry(pos, xqc_packet_out_t, po_list);
+        if (po->po_pkt.pkt_type == XQC_PTYPE_SHORT_HEADER
+            && (po->po_flag & XQC_POF_DCID_NOT_DONE) == 0)
+        {
+            n++;
+        }
+    }
+    return n;
+}
+
+/* RFC 9000 Section 16 variable-length integer, independent of the library */
+static size_t
+xqc_test_vint_encode(unsigned char *dst, uint64_t val)
+{
+    if (val < 64) {
+        dst[0] = (unsigned char)val;
+        return 1;
+    }
+    if (val < 16384) {
+        dst[0] = (unsigned char)(0x40 | (val >> 8));
+        dst[1] = (unsigned char)val;
+        return 2;
+    }
+    dst[0] = (unsigned char)(0x80 | (val >> 24));
+    dst[1] = (unsigned char)(val >> 16);
+    dst[2] = (unsigned char)(val >> 8);
+    dst[3] = (unsigned char)val;
+    return 4;
+}
+
+/* each released packet carries exactly one frame, so it ends at po_used_size */
+static int
+xqc_test_count_packets_ending_with(xqc_list_head_t     *head,
+                                   xqc_frame_type_bit_t bit,
+                                   const unsigned char *frame, size_t len)
+{
+    int              n = 0;
+    xqc_list_head_t *pos;
+
+    xqc_list_for_each(pos, head)
+    {
+        xqc_packet_out_t *po = xqc_list_entry(pos, xqc_packet_out_t, po_list);
+        if ((po->po_frame_types & bit) && po->po_used_size >= len
+            && memcmp(po->po_buf + po->po_used_size - len, frame, len) == 0)
+        {
+            n++;
+        }
+    }
+    return n;
+}
+
+/*
+ * A flow-control frame requested before the 1RTT keys are ready or the DCID
+ * is confirmed must not be built: a 0RTT packet would be lost when early data
+ * is rejected, and a buffered short header would carry a DCID of stale length.
+ */
+void
+xqc_test_flow_ctrl_frames_deferred_before_1rtt(void)
+{
+    xqc_connection_t *conn;
+    xqc_send_queue_t *sq;
+    xqc_stream_t     *stream;
+    int               n_send, n_high, n_buff, n;
+    unsigned char     frame[16];
+
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+
+    sq = conn->conn_send_queue;
+    stream = xqc_stream_create_with_direction(conn, XQC_STREAM_BIDI, NULL);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+
+    conn->conn_flag &= ~(XQC_CONN_FLAG_CAN_SEND_1RTT | XQC_CONN_FLAG_DCID_OK);
+    conn->conn_flag &= ~XQC_CONN_FLAG_PENDING_FLOW_CTRL;
+    stream->stream_flag &= ~XQC_STREAM_FLAG_MAX_STREAM_DATA_PENDING;
+    n_send = xqc_test_count_packets(&sq->sndq_send_packets);
+    n_high = xqc_test_count_packets(&sq->sndq_send_packets_high_pri);
+    n_buff = xqc_test_count_packets(&sq->sndq_buff_1rtt_packets);
+
+    /* an invalid limit is still rejected, without becoming pending */
+    CU_ASSERT_EQUAL(
+        xqc_write_max_streams_to_packet(conn, XQC_MAX_STREAMS + 1, 1),
+        -XQC_EPARAM);
+    CU_ASSERT_EQUAL(conn->conn_flag & XQC_CONN_FLAG_PENDING_FLOW_CTRL, 0);
+
+    /* unknown stream: nothing to advertise later */
+    CU_ASSERT_EQUAL(xqc_write_max_stream_data_to_packet(conn, 0x40000000,
+                                                        0x40000, XQC_PTYPE_NUM),
+                    XQC_OK);
+    CU_ASSERT_EQUAL(conn->conn_flag & XQC_CONN_FLAG_PENDING_FLOW_CTRL, 0);
+
+    CU_ASSERT_EQUAL(xqc_write_max_stream_data_to_packet(conn, stream->stream_id,
+                                                        0x40000, XQC_PTYPE_NUM),
+                    XQC_OK);
+    CU_ASSERT_EQUAL(xqc_write_max_streams_to_packet(conn, 100, 1), XQC_OK);
+    CU_ASSERT_EQUAL(xqc_write_max_streams_to_packet(conn, 100, 0), XQC_OK);
+    CU_ASSERT_EQUAL(xqc_write_streams_blocked_to_packet(conn, 100, 1), XQC_OK);
+    CU_ASSERT_EQUAL(xqc_write_streams_blocked_to_packet(conn, 100, 0), XQC_OK);
+
+    /* only pending flags are set: no 0RTT packet and no buffered packet */
+    CU_ASSERT_EQUAL(conn->conn_flag & XQC_CONN_FLAG_PENDING_FLOW_CTRL,
+                    XQC_CONN_FLAG_PENDING_FLOW_CTRL);
+    CU_ASSERT(stream->stream_flag & XQC_STREAM_FLAG_MAX_STREAM_DATA_PENDING);
+    CU_ASSERT_EQUAL(xqc_test_count_packets(&sq->sndq_send_packets), n_send);
+    CU_ASSERT_EQUAL(xqc_test_count_packets(&sq->sndq_send_packets_high_pri),
+                    n_high);
+    CU_ASSERT_EQUAL(xqc_test_count_packets(&sq->sndq_buff_1rtt_packets),
+                    n_buff);
+
+    /* 1RTT keys alone are not enough while the DCID is unconfirmed */
+    conn->conn_flag |= XQC_CONN_FLAG_CAN_SEND_1RTT;
+    xqc_conn_write_pending_flow_ctrl_frames(conn);
+    CU_ASSERT_EQUAL(conn->conn_flag & XQC_CONN_FLAG_PENDING_FLOW_CTRL,
+                    XQC_CONN_FLAG_PENDING_FLOW_CTRL);
+    CU_ASSERT_EQUAL(xqc_test_count_packets(&sq->sndq_send_packets_high_pri),
+                    n_high);
+
+    /* the peer's limits and the local window moved on while the frames waited */
+    conn->conn_flow_ctl.fc_max_streams_bidi_can_recv = 0x1234;
+    conn->conn_flow_ctl.fc_max_streams_uni_can_recv = 0x2345;
+    conn->conn_flow_ctl.fc_max_streams_bidi_can_send = 0x3456;
+    conn->conn_flow_ctl.fc_max_streams_uni_can_send = 0x4567;
+    stream->stream_flow_ctl.fc_max_stream_data_can_recv = 0x5678;
+
+    conn->conn_flag |= XQC_CONN_FLAG_DCID_OK;
+    xqc_conn_write_pending_flow_ctrl_frames(conn);
+
+    CU_ASSERT_EQUAL(conn->conn_flag & XQC_CONN_FLAG_PENDING_FLOW_CTRL, 0);
+    CU_ASSERT_EQUAL(
+        stream->stream_flag & XQC_STREAM_FLAG_MAX_STREAM_DATA_PENDING, 0);
+    CU_ASSERT_EQUAL(xqc_test_count_packets(&sq->sndq_send_packets), n_send);
+    CU_ASSERT_EQUAL(xqc_test_count_packets(&sq->sndq_buff_1rtt_packets),
+                    n_buff);
+    CU_ASSERT_EQUAL(
+        xqc_test_count_packets_with_frame(&sq->sndq_send_packets_high_pri,
+                                          XQC_FRAME_BIT_MAX_STREAM_DATA),
+        1);
+    CU_ASSERT_EQUAL(
+        xqc_test_count_packets_with_frame(&sq->sndq_send_packets_high_pri,
+                                          XQC_FRAME_BIT_MAX_STREAMS),
+        2);
+    CU_ASSERT_EQUAL(
+        xqc_test_count_packets_with_frame(&sq->sndq_send_packets_high_pri,
+                                          XQC_FRAME_BIT_STREAMS_BLOCKED),
+        2);
+    CU_ASSERT_EQUAL(xqc_test_count_packets(&sq->sndq_send_packets_high_pri),
+                    n_high + 5);
+    CU_ASSERT_EQUAL(
+        xqc_test_count_short_header_packets(&sq->sndq_send_packets_high_pri),
+        n_high + 5);
+
+    /* released frames carry the credit current at release time, not at request time */
+    struct {
+        unsigned char        type;
+        xqc_frame_type_bit_t bit;
+        uint64_t             value;
+    } limits[] = {
+        {0x12, XQC_FRAME_BIT_MAX_STREAMS, 0x1234},
+        {0x13, XQC_FRAME_BIT_MAX_STREAMS, 0x2345},
+        {0x16, XQC_FRAME_BIT_STREAMS_BLOCKED, 0x3456},
+        {0x17, XQC_FRAME_BIT_STREAMS_BLOCKED, 0x4567},
+    };
+
+    for (n = 0; n < (int)(sizeof(limits) / sizeof(limits[0])); n++) {
+        frame[0] = limits[n].type;
+        CU_ASSERT_EQUAL(
+            xqc_test_count_packets_ending_with(
+                &sq->sndq_send_packets_high_pri, limits[n].bit, frame,
+                1 + xqc_test_vint_encode(frame + 1, limits[n].value)),
+            1);
+    }
+
+    /* MAX_STREAM_DATA: type, stream id, max data */
+    frame[0] = 0x11;
+    n = (int)xqc_test_vint_encode(frame + 1, stream->stream_id);
+    n += (int)xqc_test_vint_encode(frame + 1 + n, 0x5678);
+    CU_ASSERT_EQUAL(xqc_test_count_packets_ending_with(
+                        &sq->sndq_send_packets_high_pri,
+                        XQC_FRAME_BIT_MAX_STREAM_DATA, frame, n + 1),
+                    1);
+
+    /* releasing again neither duplicates frames nor leaves flags behind */
+    xqc_conn_write_pending_flow_ctrl_frames(conn);
+    CU_ASSERT_EQUAL(xqc_test_count_packets(&sq->sndq_send_packets_high_pri),
+                    n_high + 5);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+void
+xqc_test_flow_ctrl_frames_immediate_after_1rtt(void)
+{
+    xqc_connection_t *conn;
+    xqc_send_queue_t *sq;
+    xqc_stream_t     *stream;
+    int               n_high;
+
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+
+    conn->conn_flag |= XQC_CONN_FLAG_CAN_SEND_1RTT | XQC_CONN_FLAG_DCID_OK;
+    CU_ASSERT(xqc_conn_can_write_flow_ctrl(conn));
+
+    sq = conn->conn_send_queue;
+    stream = xqc_stream_create_with_direction(conn, XQC_STREAM_BIDI, NULL);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+    conn->conn_flag &= ~XQC_CONN_FLAG_PENDING_FLOW_CTRL;
+    stream->stream_flag &= ~XQC_STREAM_FLAG_MAX_STREAM_DATA_PENDING;
+    n_high = xqc_test_count_packets(&sq->sndq_send_packets_high_pri);
+
+    CU_ASSERT_EQUAL(xqc_write_max_stream_data_to_packet(conn, stream->stream_id,
+                                                        0x40000, XQC_PTYPE_NUM),
+                    XQC_OK);
+    CU_ASSERT_EQUAL(xqc_write_max_streams_to_packet(conn, 100, 1), XQC_OK);
+    CU_ASSERT_EQUAL(xqc_write_streams_blocked_to_packet(conn, 100, 0), XQC_OK);
+
+    CU_ASSERT_EQUAL(conn->conn_flag & XQC_CONN_FLAG_PENDING_FLOW_CTRL, 0);
+    CU_ASSERT_EQUAL(
+        stream->stream_flag & XQC_STREAM_FLAG_MAX_STREAM_DATA_PENDING, 0);
+    CU_ASSERT_EQUAL(xqc_test_count_packets(&sq->sndq_send_packets_high_pri),
+                    n_high + 3);
+    CU_ASSERT_EQUAL(
+        xqc_test_count_short_header_packets(&sq->sndq_send_packets_high_pri),
+        n_high + 3);
+    CU_ASSERT_TRUE(xqc_list_empty(&sq->sndq_buff_1rtt_packets));
+
+    xqc_conn_write_pending_flow_ctrl_frames(conn);
+    CU_ASSERT_EQUAL(xqc_test_count_packets(&sq->sndq_send_packets_high_pri),
+                    n_high + 3);
 
     xqc_engine_destroy(conn->engine);
 }

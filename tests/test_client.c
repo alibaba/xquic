@@ -354,6 +354,10 @@ static size_t g_retry_original_initial_len;
 static int g_retry_original_initial_saved;
 static int g_retry_original_initial_replayed;
 static int g_retry_token_corrupted;
+
+/* case 769: 1 once path 0 moved, 2 once the connection is closed */
+static int g_close_after_move;
+
 client_ctx_t ctx;
 struct event_base *eb;
 int g_send_dgram;
@@ -1570,11 +1574,14 @@ xqc_client_write_socket_ex(uint64_t path_id,
     }
 
     if (hsk_completed) {
-        if ((g_test_case == 103 || g_test_case == 800)
+        if ((g_test_case == 103 || g_test_case == 800 || g_test_case == 769)
             && path_id == 0 && path_idx >= 0
             && g_client_path[path_idx].send_size > g_send_body_size/10)
         {
             fd = g_client_path[path_idx].rebinding_path_fd;
+            if (g_test_case == 769 && g_close_after_move == 0) {
+                g_close_after_move = 1;
+            }
         }
         else if (g_test_case == 104 && path_id == 1 && path_idx >= 0
                  && g_client_path[path_idx].send_size > 10240)
@@ -1975,8 +1982,8 @@ xqc_client_create_path_socket(xqc_user_path_t *path,
     }
 #ifndef XQC_SYS_WINDOWS
 
-    if (g_test_case == 103 || g_test_case == 104
-        || g_test_case == 800)
+    if (g_test_case == 103 || g_test_case == 104 || g_test_case == 800
+        || g_test_case == 769)
     {
         path->rebinding_path_fd = xqc_client_create_socket((g_ipv6 ? AF_INET6 : AF_INET), 
                                         path->peer_addr, path->peer_addrlen, path_interface);
@@ -2017,8 +2024,8 @@ xqc_client_create_path(xqc_user_path_t *path,
         return XQC_ERROR;
     }
 
-    if (g_test_case == 103 || g_test_case == 104
-        || g_test_case == 800)
+    if (g_test_case == 103 || g_test_case == 104 || g_test_case == 800
+        || g_test_case == 769)
     {
         path->rebinding_ev_socket = event_new(eb, path->rebinding_path_fd, EV_READ | EV_PERSIST,
                                               xqc_client_socket_event_callback, user_conn);
@@ -5282,6 +5289,17 @@ xqc_client_socket_read_handler(user_conn_t *user_conn, int fd)
 
         if (g_test_case == XQC_TEST_CASE_KEY_UPDATE_STALE_DEADLINE) {
             xqc_client_key_update_start(user_conn);
+        }
+
+        /*
+         * case 769: close the connection with the first datagram received
+         * once path 0 moved, before the server sends its PATH_CHALLENGE
+         * again
+         */
+        if (g_test_case == 769 && g_close_after_move == 1) {
+            g_close_after_move = 2;
+            printf("[case-769]|close after path 0 moved|\n");
+            xqc_conn_close(p_ctx->engine, &user_conn->cid);
         }
 
         if (g_test_case == 9) { /* duplicate packet */

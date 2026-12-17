@@ -489,6 +489,16 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_rebinding_mtu_probe_response_mismatch",
                         xqc_test_rebinding_mtu_probe_response_mismatch)
+        || !CU_add_test(pSuite, "xqc_test_rebinding_resend_before_deadline",
+                        xqc_test_rebinding_resend_before_deadline)
+        || !CU_add_test(pSuite,
+                        "xqc_test_rebinding_previous_challenge_validates",
+                        xqc_test_rebinding_previous_challenge_validates)
+        || !CU_add_test(pSuite,
+                        "xqc_test_rebinding_unsent_challenge_not_echoed",
+                        xqc_test_rebinding_unsent_challenge_not_echoed)
+        || !CU_add_test(pSuite, "xqc_test_rebinding_draining_sends_nothing",
+                        xqc_test_rebinding_draining_sends_nothing)
         || !CU_add_test(pSuite, "xqc_test_conn_create", xqc_test_conn_create)
         || !CU_add_test(pSuite, "xqc_test_conn_client_peer_addr",
                         xqc_test_conn_client_peer_addr)
@@ -1597,6 +1607,9 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_multipath_ping_at_round_end_conn_closing",
                         xqc_test_multipath_ping_at_round_end_conn_closing)
+        || !CU_add_test(pSuite,
+                        "xqc_test_multipath_rebinding_stops_at_path_close",
+                        xqc_test_multipath_rebinding_stops_at_path_close)
         || !CU_add_test(pSuite, "xqc_test_send_ctl_update_rtt_ack_delay_cap",
                         xqc_test_send_ctl_update_rtt_ack_delay_cap)
         || !CU_add_test(pSuite,

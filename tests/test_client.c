@@ -208,6 +208,8 @@ typedef struct client_ctx_s {
     struct event_base *eb;
     struct event   *ev_conc;
     int             cur_conn_num;
+    /* the connections of the multi-process mode (-D), freed at exit */
+    struct user_conn_s *conns;
 } client_ctx_t;
 
 typedef struct user_stream_s {
@@ -284,6 +286,9 @@ typedef struct user_conn_s {
 
     uint64_t            black_hole_start_time;
     int                 tracked_pkt_cnt;
+
+    /* the next connection of ctx->conns, in the multi-process mode */
+    struct user_conn_s *next;
 } user_conn_t;
 
 /* state of case 905, see xqc_client_key_update_copy_packet */
@@ -2042,6 +2047,9 @@ xqc_client_user_conn_multi_process_create(client_ctx_t *ctx, const char *server_
     /* use HTTP3? */
     user_conn->h3 = transport;
     user_conn->ctx = ctx;
+    /* freed at exit with the context, also if it fails below */
+    user_conn->next = ctx->conns;
+    ctx->conns = user_conn;
 
     user_conn->ev_timeout = event_new(ctx->eb, -1, 0, xqc_client_timeout_multi_process_callback, user_conn);
     
@@ -5407,12 +5415,13 @@ xqc_client_request_callback(int fd, short what, void *arg)
 
     printf("--- xqc_client_request_callback\n");
 
-    user_stream_t *user_stream = calloc(1, sizeof(user_stream_t));
-    user_stream->user_conn = user_conn;
     if (user_conn->h3 == 0 || user_conn->h3 == 2) {
+        user_stream_t *user_stream = calloc(1, sizeof(user_stream_t));
+        user_stream->user_conn = user_conn;
         user_stream->h3_request = xqc_h3_request_create(ctx->engine, &user_conn->cid, NULL, user_stream);
         if (user_stream->h3_request == NULL) {
             printf("xqc_h3_request_create error\n");
+            free(user_stream);
             return;
         }
 
@@ -5466,6 +5475,7 @@ xqc_client_timeout_callback(int fd, short what, void *arg)
         user_stream->stream = xqc_stream_create(ctx.engine, &(user_conn->cid), NULL, user_stream);
         if (user_stream->stream == NULL) {
             printf("xqc_stream_create error\n");
+            free(user_stream);
             goto conn_close;
         }
         xqc_client_stream_send(user_stream->stream, user_stream);
@@ -5583,6 +5593,7 @@ xqc_client_epoch_callback(int fd, short what, void *arg)
                 user_stream->h3_request = xqc_h3_request_create(ctx.engine, &user_conn->cid, NULL, user_stream);
                 if (user_stream->h3_request == NULL) {
                     printf("xqc_h3_request_create error\n");
+                    free(user_stream);
                     continue;
                 }
                 xqc_client_request_send(user_stream->h3_request, user_stream);
@@ -5590,6 +5601,7 @@ xqc_client_epoch_callback(int fd, short what, void *arg)
                 user_stream->stream = xqc_stream_create(ctx.engine, &user_conn->cid, NULL, user_stream);
                 if (user_stream->stream == NULL) {
                     printf("xqc_stream_create error\n");
+                    free(user_stream);
                     continue;
                 }
                 xqc_client_stream_send(user_stream->stream, user_stream);
@@ -5898,51 +5910,6 @@ static void xqc_client_concurrent_callback(int fd, short what, void *arg){
     tv.tv_usec = (1000000/g_conn_num );
     int i = 0;
 
-    xqc_h3_callbacks_t h3_cbs = {
-        .h3c_cbs = {
-            .h3_conn_create_notify = xqc_client_h3_conn_create_notify,
-            .h3_conn_close_notify = xqc_client_h3_conn_close_notify,
-            .h3_conn_handshake_finished = xqc_client_h3_conn_handshake_finished,
-            .h3_conn_ping_acked = xqc_client_h3_conn_ping_acked_notify,
-        },
-        .h3r_cbs = {
-            .h3_request_close_notify = xqc_client_request_close_notify,
-            .h3_request_read_notify = xqc_client_request_read_notify,
-            .h3_request_write_notify = xqc_client_request_write_notify,
-            .h3_request_closing_notify = xqc_client_request_closing_notify,
-        }
-    };
-
-    /* init http3 context */
-    int ret = xqc_h3_ctx_init(ctx->engine, &h3_cbs);
-    if (ret != XQC_OK) {
-        printf("init h3 context error, ret: %d\n", ret);
-        return;
-    }
-
-    /* register transport callbacks */
-    xqc_app_proto_callbacks_t ap_cbs = {
-        .conn_cbs = {
-            .conn_create_notify = xqc_client_conn_create_notify,
-            .conn_close_notify = xqc_client_conn_close_notify,
-            .conn_handshake_finished = xqc_client_conn_handshake_finished,
-            .conn_ping_acked = xqc_client_conn_ping_acked_notify,
-        },
-        .stream_cbs = {
-            .stream_write_notify = xqc_client_stream_write_notify,
-            .stream_read_notify = xqc_client_stream_read_notify,
-            .stream_close_notify = xqc_client_stream_close_notify,
-        }
-    };
-
-    if (g_test_case == XQC_TEST_CASE_CLOSE_RECV_ONLY_STREAM) {
-        ap_cbs.stream_cbs.stream_create_notify =
-            xqc_client_stream_create_notify;
-    }
-
-    xqc_engine_register_alpn(ctx->engine, XQC_ALPN_TRANSPORT, 9, &ap_cbs, NULL);
-
-
     if (g_conn_count < g_max_conn_num) {
         event_add(ctx->ev_conc, &tv);
         user_conn_t *user_conn = xqc_client_user_conn_multi_process_create(ctx, g_server_addr, g_server_port, g_transport);
@@ -6003,13 +5970,16 @@ static void xqc_client_concurrent_callback(int fd, short what, void *arg){
         } else {
             while (user_conn->cur_stream_num < g_req_paral) {
         
-                user_stream_t *user_stream = calloc(1, sizeof(user_stream_t));
-                user_stream->user_conn = user_conn;
                 if (user_conn->h3 == 0 || user_conn->h3 == 2) {
+                    user_stream_t *user_stream
+                        = calloc(1, sizeof(user_stream_t));
+                    user_stream->user_conn = user_conn;
                     user_stream->h3_request = xqc_h3_request_create(ctx->engine, cid, NULL, user_stream);
                     if (user_stream->h3_request == NULL) {
+                        /* the next requests would fail the same way */
                         printf("xqc_h3_request_create error\n");
-                        continue;
+                        free(user_stream);
+                        break;
                     }
 
                     xqc_client_request_send(user_stream->h3_request, user_stream);
@@ -6071,6 +6041,57 @@ xqc_client_set_fec_scheme(uint64_t in, xqc_fec_schemes_e *out)
 }
 
 
+/* the HTTP/3 and transport ALPNs of the engine of the multi-process mode */
+static int
+xqc_client_register_alpns(client_ctx_t *ctx)
+{
+    xqc_h3_callbacks_t h3_cbs = {
+        .h3c_cbs = {
+            .h3_conn_create_notify = xqc_client_h3_conn_create_notify,
+            .h3_conn_close_notify = xqc_client_h3_conn_close_notify,
+            .h3_conn_handshake_finished = xqc_client_h3_conn_handshake_finished,
+            .h3_conn_ping_acked = xqc_client_h3_conn_ping_acked_notify,
+        },
+        .h3r_cbs = {
+            .h3_request_close_notify = xqc_client_request_close_notify,
+            .h3_request_read_notify = xqc_client_request_read_notify,
+            .h3_request_write_notify = xqc_client_request_write_notify,
+            .h3_request_closing_notify = xqc_client_request_closing_notify,
+        }
+    };
+
+    /* init http3 context */
+    int ret = xqc_h3_ctx_init(ctx->engine, &h3_cbs);
+    if (ret != XQC_OK) {
+        printf("init h3 context error, ret: %d\n", ret);
+        return -1;
+    }
+
+    /* register transport callbacks */
+    xqc_app_proto_callbacks_t ap_cbs = {
+        .conn_cbs = {
+            .conn_create_notify = xqc_client_conn_create_notify,
+            .conn_close_notify = xqc_client_conn_close_notify,
+            .conn_handshake_finished = xqc_client_conn_handshake_finished,
+            .conn_ping_acked = xqc_client_conn_ping_acked_notify,
+        },
+        .stream_cbs = {
+            .stream_write_notify = xqc_client_stream_write_notify,
+            .stream_read_notify = xqc_client_stream_read_notify,
+            .stream_close_notify = xqc_client_stream_close_notify,
+        }
+    };
+
+    if (g_test_case == XQC_TEST_CASE_CLOSE_RECV_ONLY_STREAM) {
+        ap_cbs.stream_cbs.stream_create_notify
+            = xqc_client_stream_create_notify;
+    }
+
+    xqc_engine_register_alpn(ctx->engine, XQC_ALPN_TRANSPORT, 9, &ap_cbs, NULL);
+
+    return 0;
+}
+
 client_ctx_t * client_create_ctx(xqc_engine_ssl_config_t *engine_ssl_config,
     xqc_transport_callbacks_t *tcbs, xqc_config_t *config)
 {
@@ -6115,10 +6136,54 @@ client_ctx_t * client_create_ctx(xqc_engine_ssl_config_t *engine_ssl_config,
     if(ctx->engine == NULL){
         return NULL;
     }
+
+    if (xqc_client_register_alpns(ctx) != 0) {
+        return NULL;
+    }
     return ctx;
 }
 
+/*
+ * The end of the multi-process mode: the engine closes the connections left,
+ * whose callbacks still use their user_conn, then the connections, the
+ * events and the context are freed
+ */
+static void
+client_destroy_ctx(client_ctx_t *ctx)
+{
+    user_conn_t *user_conn, *next;
 
+    xqc_engine_destroy(ctx->engine);
+
+    for (user_conn = ctx->conns; user_conn != NULL; user_conn = next) {
+        next = user_conn->next;
+        struct event *evs[]
+            = {user_conn->ev_socket,      user_conn->ev_timeout,
+               user_conn->ev_abs_timeout, user_conn->ev_path,
+               user_conn->ev_epoch,       user_conn->ev_request};
+        for (size_t i = 0; i < sizeof(evs) / sizeof(evs[0]); i++) {
+            if (evs[i] != NULL) {
+                event_free(evs[i]);
+            }
+        }
+        if (user_conn->fd >= 0) {
+            close(user_conn->fd);
+        }
+        free(user_conn->peer_addr);
+        free(user_conn->local_addr);
+        free(user_conn);
+    }
+
+    event_free(ctx->ev_engine);
+    event_free(ctx->ev_conc);
+    if (ctx->ev_delay != NULL) {
+        event_free(ctx->ev_delay);
+    }
+    event_base_free(ctx->eb);
+    xqc_client_close_keylog_file(ctx);
+    xqc_client_close_log_file(ctx);
+    free(ctx);
+}
 
 void usage(int argc, char *argv[]) {
     char *prog = argv[0];
@@ -6933,6 +6998,7 @@ int main(int argc, char *argv[]) {
 
         event_base_dispatch(ctx->eb);
         xqc_client_write_saved_files();
+        client_destroy_ctx(ctx);
         return 0;
     }
 
@@ -7321,6 +7387,7 @@ int main(int argc, char *argv[]) {
                 user_stream->h3_request = xqc_h3_request_create(ctx.engine, cid, NULL, user_stream);
                 if (user_stream->h3_request == NULL) {
                     printf("xqc_h3_request_create error\n");
+                    free(user_stream);
                     continue;
                 }
 
@@ -7339,6 +7406,7 @@ int main(int argc, char *argv[]) {
             user_stream->h3_ext_bs = xqc_h3_ext_bytestream_create(ctx.engine, cid, user_stream);
             if (user_stream->h3_ext_bs == NULL) {
                 printf("xqc_h3_ext_bytestream_create error\n");
+                free(user_stream);
                 continue;
             }
 

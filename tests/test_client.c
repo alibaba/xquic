@@ -6779,6 +6779,10 @@ int main(int argc, char *argv[]) {
     conn_settings.max_datagram_frame_size = g_max_dgram_size;
     conn_settings.enable_multipath = g_enable_multipath;
 
+    if (g_test_case == 1386 || g_test_case == 1387) {
+        conn_settings.init_max_path_id = 3;
+    }
+
     if (g_test_case == 208) {
         conn_settings.datagram_redundancy = 1;
     }

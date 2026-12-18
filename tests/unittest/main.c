@@ -554,6 +554,10 @@ main(int argc, char *argv[])
                         xqc_test_conn_tls_error_cb_constructs_crypto_error)
         || !CU_add_test(pSuite, "xqc_test_conn_crypto_error_base_value",
                         xqc_test_conn_crypto_error_base_value)
+#ifdef XQC_ENABLE_EVENT_LOG
+        || !CU_add_test(pSuite, "xqc_test_burst_qlog_parameters",
+                        xqc_test_burst_qlog_parameters)
+#endif
         || !CU_add_test(pSuite, "xqc_test_burst_pacing_charges_in_flight_only",
                         xqc_test_burst_pacing_charges_in_flight_only)
         || !CU_add_test(pSuite, "xqc_test_transport_error_code_passthrough",
@@ -621,6 +625,8 @@ main(int argc, char *argv[])
                         xqc_test_alpn_information_log_negotiated)
         || !CU_add_test(pSuite, "xqc_test_alpn_information_log_truncated",
                         xqc_test_alpn_information_log_truncated)
+        || !CU_add_test(pSuite, "xqc_test_multipath_qlog",
+                        xqc_test_multipath_qlog)
         || !CU_add_test(pSuite, "xqc_test_packets_acked_log",
                         xqc_test_packets_acked_log)
         || !CU_add_test(pSuite, "xqc_test_stream_state_updated_log",
@@ -1599,6 +1605,10 @@ main(int argc, char *argv[])
                         xqc_test_multipath_mark_at_round_end_unchanged)
         || !CU_add_test(pSuite, "xqc_test_multipath_mark_in_destroy_refused",
                         xqc_test_multipath_mark_in_destroy_refused)
+#ifdef XQC_ENABLE_EVENT_LOG
+        || !CU_add_test(pSuite, "xqc_test_multipath_path_events",
+                        xqc_test_multipath_path_events)
+#endif
         || !CU_add_test(pSuite, "xqc_test_multipath_challenge_retry",
                         xqc_test_multipath_challenge_retry)
         || !CU_add_test(pSuite,

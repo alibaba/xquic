@@ -25,6 +25,24 @@ void xqc_log_CON_CONNECTION_STATE_UPDATED_callback(xqc_log_t *log, const char *f
 void xqc_log_CON_PATH_ASSIGNED_callback(xqc_log_t *log, const char *func,
     xqc_path_ctx_t *path, xqc_connection_t *conn);
 
+void xqc_log_CON_PATH_CREATED_callback(xqc_log_t *log, const char *func,
+                                       xqc_path_ctx_t *path);
+
+void xqc_log_CON_PATH_ABANDONED_callback(xqc_log_t *log, const char *func,
+                                         uint64_t path_id, xqc_bool_t local,
+                                         uint64_t error_code);
+
+void xqc_log_CON_PATH_STATUS_UPDATED_callback(xqc_log_t *log, const char *func,
+                                              xqc_path_ctx_t       *path,
+                                              xqc_bool_t            local,
+                                              xqc_app_path_status_t status,
+                                              uint64_t              sequence);
+
+void xqc_log_TRA_PARAMETERS_ADVERTISED_callback(xqc_log_t        *log,
+                                                const char       *func,
+                                                xqc_connection_t *conn,
+                                                xqc_bool_t        local);
+
 void xqc_log_CON_MTU_UPDATED_callback(xqc_log_t *log, const char *func,
     xqc_connection_t *conn, int32_t is_done);
 
@@ -43,19 +61,28 @@ void xqc_log_TRA_PARAMETERS_SET_callback(xqc_log_t *log, const char *func, xqc_c
     xqc_int_t local);
 
 void xqc_log_TRA_PACKET_DROPPED_callback(xqc_log_t *log, const char *func, const char *trigger, xqc_int_t ret,
-    const char * pi_pkt_type, xqc_packet_number_t pi_pkt_num);
+                                         const char         *pi_pkt_type,
+                                         xqc_packet_number_t pi_pkt_num,
+                                         uint64_t            path_id);
 
 void xqc_log_TRA_PACKET_RECEIVED_callback(xqc_log_t *log, const char *func,
     xqc_packet_in_t *packet_in);
 
-void xqc_log_TRA_PACKET_SENT_callback(xqc_log_t *log, const char *func, xqc_connection_t *conn,
-    xqc_packet_out_t *packet_out, xqc_path_ctx_t *path, xqc_usec_t send_time, ssize_t sent, xqc_bool_t with_pn);
+void xqc_log_TRA_PACKET_SENT_callback(xqc_log_t *log, const char *func,
+                                      xqc_connection_t *conn,
+                                      xqc_packet_out_t *packet_out,
+                                      xqc_path_ctx_t   *path,
+                                      xqc_usec_t send_time, ssize_t sent,
+                                      xqc_bool_t from_burst);
 
 void xqc_log_TRA_PACKET_BUFFERED_callback(xqc_log_t *log, const char *func,
     xqc_packet_in_t *packet_in);
 
+struct xqc_ack_info_s;
+
 void xqc_log_TRA_PACKETS_ACKED_callback(xqc_log_t *log, const char *func,
-    xqc_packet_in_t *packet_in, xqc_packet_number_t high, xqc_packet_number_t low, uint64_t path_id);
+                                        const struct xqc_ack_info_s *ack,
+                                        const xqc_packet_out_t *newly_acked);
 
 void xqc_log_TRA_DATAGRAMS_SENT_callback(xqc_log_t *log, const char *func, ssize_t size, uint64_t path_id);
 
@@ -81,7 +108,8 @@ void xqc_log_REC_PARAMETERS_SET_callback(xqc_log_t *log, const char *func, xqc_s
 void xqc_log_REC_METRICS_UPDATED_callback(xqc_log_t *log, const char *func, xqc_send_ctl_t *send_ctl);
 
 void xqc_log_REC_CONGESTION_STATE_UPDATED_callback(xqc_log_t *log, const char *func,
-    char *new_state);
+                                                   xqc_send_ctl_t *ctl,
+                                                   const char     *new_state);
 
 void xqc_log_REC_LOSS_TIMER_UPDATED_callback(xqc_log_t *log, const char *func,
     xqc_timer_manager_t *timer_manager, xqc_usec_t inter_time, xqc_int_t type, xqc_int_t event);

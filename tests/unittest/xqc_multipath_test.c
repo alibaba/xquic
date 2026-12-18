@@ -10,8 +10,10 @@
 #include "src/transport/xqc_conn.h"
 #include "src/transport/xqc_engine.h"
 #include "src/transport/xqc_frame.h"
+#include "src/transport/xqc_frame_parser.h"
 #include "src/transport/xqc_multipath.h"
 #include "src/transport/xqc_packet_out.h"
+#include "src/transport/xqc_send_ctl.h"
 #include "src/transport/xqc_send_queue.h"
 #include "xqc_common_test.h"
 #include "xqc_random_test.h"
@@ -434,6 +436,167 @@ xqc_test_multipath_pair_add_path(xqc_test_pair_t *pair)
     CU_ASSERT_FATAL(path->path_state == XQC_PATH_STATE_ACTIVE);
     return path_id;
 }
+
+#ifdef XQC_ENABLE_EVENT_LOG
+typedef struct {
+    unsigned int updates;
+    unsigned int abandoned;
+    unsigned int created;
+    unsigned int acked;
+} xqc_test_path_events_t;
+
+static void
+xqc_test_path_event(qlog_event_importance_t importance, const void *buf,
+                    size_t size, void *user_data)
+{
+    xqc_test_path_events_t *events = user_data;
+    char                    line[XQC_MAX_LOG_LEN];
+
+    if (size >= sizeof(line)) {
+        return;
+    }
+    memcpy(line, buf, size);
+    line[size] = '\0';
+    if (strstr(line, "[packets_acked]") && strstr(line, "|pkt_num:37|")) {
+        CU_ASSERT_PTR_NOT_NULL(strstr(line, "|event_path_id:1|"));
+        events->acked++;
+    } else if (strstr(line, "[path_status_updated]")) {
+        events->updates++;
+    } else if (strstr(line, "[path_abandoned]")) {
+        events->abandoned++;
+    } else if (strstr(line, "[path_created]")) {
+        events->created++;
+    }
+}
+
+static void
+xqc_test_capture_path_events(xqc_log_t *log, xqc_test_path_events_t *events)
+{
+    static xqc_log_callbacks_t callbacks
+        = {.xqc_qlog_event_write = xqc_test_path_event};
+
+    memset(events, 0, sizeof(*events));
+    log->log_callbacks = &callbacks;
+    log->user_data = events;
+    log->log_level_name = 1;
+}
+
+static void
+xqc_test_cross_path_ack(xqc_connection_t *conn, uint64_t path_id,
+                        xqc_test_path_events_t *events)
+{
+    xqc_send_queue_t *queue = conn->conn_send_queue;
+    xqc_path_ctx_t   *path = xqc_conn_find_path_by_path_id(conn, path_id);
+    xqc_pn_ctl_t     *pn_ctl = xqc_get_pn_ctl(conn, path);
+    xqc_ack_info_t    ack = {0};
+    xqc_usec_t        now = xqc_monotonic_timestamp();
+
+    for (uint64_t id = 0; id <= 1; ++id) {
+        xqc_packet_out_t *po = xqc_packet_out_get(queue);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(po);
+        po->po_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+        po->po_pkt.pkt_pns = XQC_PNS_APP_DATA;
+        po->po_pkt.pkt_num = 37;
+        po->po_path_id = id;
+        po->po_sent_time = now;
+        po->po_flag = XQC_POF_IN_FLIGHT;
+        po->po_frame_types = XQC_FRAME_BIT_PING;
+        xqc_send_queue_insert_unacked(
+            po, &queue->sndq_unacked_packets[XQC_PNS_APP_DATA], queue);
+    }
+    pn_ctl->ctl_largest_sent[XQC_PNS_APP_DATA] = 37;
+    ack.pns = XQC_PNS_APP_DATA;
+    ack.n_ranges = 1;
+    ack.ranges[0].low = 37;
+    ack.ranges[0].high = 37;
+    ack.largest_acked = 37;
+    for (int i = 0; i < 2; ++i) {
+        CU_ASSERT(xqc_send_ctl_on_ack_received(path->path_send_ctl, pn_ctl,
+                                               queue, &ack, now + 1000,
+                                               XQC_FALSE)
+                  == XQC_OK);
+    }
+    CU_ASSERT(events->acked == 1);
+}
+
+void
+xqc_test_multipath_path_events(void)
+{
+    xqc_test_pair_t       *pair = xqc_test_multipath_pair();
+    xqc_connection_t      *conn = pair->client.conn;
+    xqc_connection_t      *peer = pair->server.conn;
+    xqc_test_path_events_t local, remote;
+    unsigned char          buf[64];
+    xqc_packet_out_t       out = {.po_buf = buf, .po_buf_size = sizeof(buf)};
+    xqc_packet_in_t        in = {0};
+    const uint64_t         seq[] = {1, 1, 3, 2, 4};
+    ssize_t                len;
+
+    CU_ASSERT(conn->log->mp_ready && peer->log->mp_ready);
+    CU_ASSERT(conn->conn_initial_path->qlog_created);
+    CU_ASSERT(peer->conn_initial_path->qlog_created);
+    xqc_test_capture_path_events(conn->log, &local);
+    xqc_test_capture_path_events(peer->log, &remote);
+
+    /* An encoding failure rolls back the preference without announcing it. */
+    conn->conn_settings.multipath_version = XQC_ERR_MULTIPATH_VERSION;
+    CU_ASSERT(xqc_conn_mark_path_standby(pair->client.engine,
+                                         &conn->scid_set.user_scid, 0)
+              != XQC_OK);
+    CU_ASSERT(conn->conn_initial_path->app_path_status
+              == XQC_APP_PATH_STATUS_AVAILABLE);
+    CU_ASSERT(local.updates == 0);
+    conn->conn_settings.multipath_version = XQC_MULTIPATH_10;
+
+    /* A repeated preference advances the sequence but emits no update. */
+    for (size_t i = 0; i < sizeof(seq) / sizeof(seq[0]); ++i) {
+        len = xqc_gen_path_status_frame(conn, &out, 0, seq[i],
+                                        i < 3 ? XQC_APP_PATH_STATUS_STANDBY
+                                              : XQC_APP_PATH_STATUS_AVAILABLE);
+        CU_ASSERT_FATAL(len > 0);
+        in.pos = buf;
+        in.last = buf + len;
+        CU_ASSERT(xqc_process_path_status_frame(peer, &in) == XQC_OK);
+        CU_ASSERT(remote.updates == (i == 4 ? 2 : 1));
+    }
+
+    /* Abandon a reserved ID without ever creating the path. */
+    len = xqc_gen_path_abandon_frame(conn, &out, 1, 62);
+    CU_ASSERT_FATAL(len > 0);
+    for (int i = 0; i < 2; ++i) {
+        in.pos = buf;
+        in.last = buf + len;
+        CU_ASSERT(xqc_process_path_abandon_frame(peer, &in) == XQC_OK);
+    }
+    CU_ASSERT(remote.abandoned == 1 && remote.created == 0);
+    xqc_test_pair_destroy(pair);
+
+    pair = xqc_test_multipath_pair();
+    conn = pair->client.conn;
+    peer = pair->server.conn;
+    xqc_test_capture_path_events(conn->log, &local);
+    xqc_test_capture_path_events(peer->log, &remote);
+
+    uint64_t path_id;
+    CU_ASSERT_FATAL(xqc_conn_create_path(pair->client.engine,
+                                         &conn->scid_set.user_scid, &path_id,
+                                         XQC_APP_PATH_STATUS_STANDBY)
+                    == XQC_OK);
+    CU_ASSERT(local.created == 1 && local.updates == 1);
+    CU_ASSERT(remote.created == 0);
+    xqc_engine_main_logic(pair->client.engine);
+    xqc_test_pair_exchange(pair);
+    CU_ASSERT(remote.created == 1 && remote.updates == 1);
+    xqc_test_cross_path_ack(conn, path_id, &local);
+    CU_ASSERT_FATAL(xqc_conn_close_path(pair->client.engine,
+                                        &conn->scid_set.user_scid, path_id)
+                    == XQC_OK);
+    xqc_engine_main_logic(pair->client.engine);
+    xqc_test_pair_exchange(pair);
+    CU_ASSERT(local.abandoned == 1 && remote.abandoned == 1);
+    xqc_test_pair_destroy(pair);
+}
+#endif
 
 static void
 xqc_test_multipath_unexpected_removal(const xqc_cid_t *scid, uint64_t path_id,

@@ -82,6 +82,9 @@ xqc_qlog_event_2_level(xqc_log_type_t type)
     case CON_SPIN_BIM_UPDATED:
     case CON_CONNECTION_STATE_UPDATED:
     case CON_PATH_ASSIGNED:
+    case CON_PATH_CREATED:
+    case CON_PATH_ABANDONED:
+    case CON_PATH_STATUS_UPDATED:
         return EVENT_IMPORTANCE_BASE;
 
     case CON_MTU_UPDATED:
@@ -90,6 +93,7 @@ xqc_qlog_event_2_level(xqc_log_type_t type)
     case TRA_VERSION_INFORMATION:
     case TRA_ALPN_INFORMATION:
     case TRA_PARAMETERS_SET:
+    case TRA_PARAMETERS_ADVERTISED:
         return EVENT_IMPORTANCE_CORE;
 
     case TRA_PARAMETERS_RESTORED:
@@ -258,6 +262,11 @@ xqc_log_type_str(xqc_log_type_t type)
             [GEN_STATS]                         = "stats",
             [GEN_INFO]                          = "info",
             [GEN_DEBUG]                         = "debug",
+
+        [CON_PATH_CREATED] = "path_created",
+        [CON_PATH_ABANDONED] = "path_abandoned",
+        [CON_PATH_STATUS_UPDATED] = "path_status_updated",
+        [TRA_PARAMETERS_ADVERTISED] = "parameters_advertised",
     };
     return event_type2str[type];
 }
@@ -324,7 +333,10 @@ xqc_log_implement(xqc_log_t *log, xqc_log_type_t type, const char *func, const c
 }
 
 void
-xqc_qlog_implement(xqc_log_t *log, xqc_log_type_t type, const char *func, const char *fmt, ...)
+xqc_qlog_implement_with_fields(xqc_log_t *log, xqc_log_type_t type,
+                               const char              *func,
+                               const xqc_qlog_fields_t *fields, const char *fmt,
+                               ...)
 {
     /* do nothing if switch is off */
     if (log_disable) {
@@ -366,6 +378,11 @@ xqc_qlog_implement(xqc_log_t *log, xqc_log_type_t type, const char *func, const 
         p = xqc_sprintf(p, last, "|scid:%s|%s", log->scid, func);
     } else {
         p = xqc_sprintf(p, last, "|%s", func);
+    }
+
+    if (fields && log->mp_ready && fields->path_id <= XQC_MAX_UINT32_VALUE) {
+        p = xqc_sprintf(p, last, "|mp_ready:1|event_path_id:%ui",
+                        fields->path_id);
     }
 
     /* log */

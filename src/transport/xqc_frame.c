@@ -1057,10 +1057,7 @@ xqc_process_ack_info(xqc_connection_t *conn, xqc_packet_in_t *packet_in,
         }
     }
 
-    for (unsigned i = 0; i < ack->n_ranges; ++i) {
-        xqc_log_event(conn->log, TRA_PACKETS_ACKED, packet_in,
-                      ack->ranges[i].high, ack->ranges[i].low, path->path_id);
-    }
+    xqc_log_event(conn->log, TRA_PACKETS_ACKED, ack, NULL);
 
     xqc_pn_ctl_t *pn_ctl = xqc_get_pn_ctl(conn, path);
     xqc_int_t     ret = xqc_send_ctl_on_ack_received(
@@ -2358,6 +2355,15 @@ xqc_process_path_abandon_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_i
             return -XQC_EMALLOC;
         }
 
+#ifdef XQC_ENABLE_EVENT_LOG
+        /* draft-huitema-quic-qlog-multipath-00 Section 5.2, unused IDs. */
+        xqc_cid_set_inner_t *set
+            = xqc_get_path_cid_set(&conn->dcid_set, path_id);
+        if (set && set->set_state != XQC_CID_SET_ABANDONED) {
+            xqc_log_event(conn->log, CON_PATH_ABANDONED, path_id,
+                          XQC_LOG_REMOTE_EVENT, error_code);
+        }
+#endif
         xqc_cid_set_update_state(&conn->dcid_set, path_id, XQC_CID_SET_ABANDONED);
         xqc_cid_set_update_state(&conn->scid_set, path_id, XQC_CID_SET_ABANDONED);
         return XQC_OK; /* ignore */
@@ -2375,7 +2381,7 @@ xqc_process_path_abandon_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_i
     }
 
     if (path->path_state < XQC_PATH_STATE_CLOSING) {
-        ret = xqc_path_immediate_close(path);
+        ret = xqc_path_abandon(path, XQC_LOG_REMOTE_EVENT, error_code);
         if (ret != XQC_OK) {
             xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_path_immediate_close error|ret:%d|", ret);
         }
@@ -2420,6 +2426,8 @@ xqc_process_path_status_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in
 
     if (path_status_seq_num > path->app_path_status_recv_seq_num) {
         path->app_path_status_recv_seq_num = path_status_seq_num;
+        xqc_log_event(conn->log, CON_PATH_STATUS_UPDATED, path,
+                      XQC_LOG_REMOTE_EVENT, path_status, path_status_seq_num);
         path->next_app_path_state = path_status;
 
         if (path->path_state < XQC_PATH_STATE_ACTIVE) {

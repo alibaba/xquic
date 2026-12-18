@@ -130,6 +130,8 @@ groups:
   - src/common/*
   - src/common/utils/*
   - scripts/qlog_parser.py
+  - scripts/qlog_multipath.py
+  - tests/test_qlog_multipath.py
   runner: tests/case_test/observability/qlog.sh
   port_offset: 110
 - id: moq.core

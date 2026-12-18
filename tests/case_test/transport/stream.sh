@@ -485,7 +485,10 @@ grep_err_log
 clear_log
 echo -e "stream concurrency flow control ...\c"
 ${CLIENT_BIN} -s 1 -l e -t 1 -E -P 1025 -G > ccfc.log
-if [[ `grep ">>>>>>>> pass:1" ccfc.log|wc -l` -eq 1024 ]]; then
+${CLIENT_BIN} -s 1 -l e -t 1 -E -P 1025 -G -n 1025 -1 > ccfc_target.log
+if [[ $(grep -c ">>>>>>>> pass:1" ccfc.log) -eq 1024 ]] \
+    && grep -q "xqc_h3_request_create error" ccfc_target.log \
+    && [[ $(grep -c ">>>>>>>> pass:1" ccfc_target.log) -eq 1025 ]]; then
     echo ">>>>>>>> pass:1"
     case_print_result "stream_concurrency_flow_control" "pass"
 else

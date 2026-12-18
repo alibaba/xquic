@@ -25,6 +25,8 @@ typedef struct xqc_sample_s {
     uint32_t         prior_inflight;
     /* sampled rtt */
     xqc_usec_t       rtt;
+    /* whether the peer delayed the ACK of rtt, which then holds that delay */
+    uint32_t         is_ack_delayed;
     uint32_t         is_app_limited;
     /* whether packet loss */
     uint32_t         loss;

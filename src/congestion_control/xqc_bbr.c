@@ -688,7 +688,15 @@ xqc_bbr_update_min_rtt(xqc_bbr_t *bbr, xqc_sample_t *sampler)
     bool probe_rtt_expired, min_rtt_expired;
     probe_rtt_expired = sampler->now > (bbr->probe_rtt_min_us_stamp +  
         xqc_bbr2_probertt_win_size_us);
-    if (sampler->rtt <= bbr->probe_rtt_min_us || probe_rtt_expired) {
+    /*
+     * An expired window takes the next RTT sample, but not one from an ACK
+     * that the peer delayed, as Google's BBR skips (is_ack_delayed): that
+     * sample also holds the peer's delay, up to its max_ack_delay, which
+     * would stay in min_rtt for a whole window.
+     */
+    if (sampler->rtt <= bbr->probe_rtt_min_us
+        || (probe_rtt_expired && !sampler->is_ack_delayed))
+    {
         xqc_log(sampler->send_ctl->ctl_conn->log, XQC_LOG_DEBUG, "|probertt expire|rtt:%ui, old_rtt:%ui|",
                 sampler->rtt,
                 bbr->probe_rtt_min_us);

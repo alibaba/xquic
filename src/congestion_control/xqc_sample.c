@@ -47,6 +47,14 @@ xqc_generate_sample(xqc_sample_t *sampler, xqc_send_ctl_t *send_ctl,
      */
     sampler->now = now;
     sampler->rtt = send_ctl->ctl_latest_rtt;
+    /*
+     * The ACK Delay field reports how long the peer held the ACK (RFC 9000
+     * Section 13.2.5). A delay of the timer granularity (RFC 9002 Section
+     * 6.1.2) or more is a delayed ACK, up to max_ack_delay for a lone
+     * packet (RFC 9000 Section 13.2.1), and the RTT sample holds it.
+     */
+    sampler->is_ack_delayed
+        = send_ctl->ctl_latest_rtt_ack_delay >= XQC_kGranularity * 1000;
     sampler->srtt = send_ctl->ctl_srtt;
     sampler->bytes_inflight = send_ctl->ctl_bytes_in_flight;
     sampler->prior_inflight = send_ctl->ctl_prior_bytes_in_flight;

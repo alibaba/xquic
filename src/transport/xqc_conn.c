@@ -4942,6 +4942,22 @@ xqc_conn_write_buffed_1rtt_packets(xqc_connection_t *conn)
     }
 }
 
+/*
+ * write one deferred stream limit frame. When the packet cannot be built,
+ * the request stays pending and the next processing of the connection tries
+ * again.
+ */
+static void
+xqc_conn_write_pending_limit(xqc_connection_t *conn, xqc_conn_flag_t flag,
+                             uint64_t limit, int bidirectional,
+                             int (*write)(xqc_connection_t *, uint64_t, int))
+{
+    conn->conn_flag &= ~flag;
+    if (write(conn, limit, bidirectional) != XQC_OK) {
+        conn->conn_flag |= flag;
+    }
+}
+
 void
 xqc_conn_write_pending_flow_ctrl_frames(xqc_connection_t *conn)
 {
@@ -4956,27 +4972,31 @@ xqc_conn_write_pending_flow_ctrl_frames(xqc_connection_t *conn)
      * generated from the current flow-control state, which never decreases
      */
     if (pending & XQC_CONN_FLAG_PENDING_STREAMS_BLOCKED_BIDI) {
-        conn->conn_flag &= ~XQC_CONN_FLAG_PENDING_STREAMS_BLOCKED_BIDI;
-        xqc_write_streams_blocked_to_packet(
-            conn, conn->conn_flow_ctl.fc_max_streams_bidi_can_send, 1);
+        xqc_conn_write_pending_limit(
+            conn, XQC_CONN_FLAG_PENDING_STREAMS_BLOCKED_BIDI,
+            conn->conn_flow_ctl.fc_max_streams_bidi_can_send, 1,
+            xqc_write_streams_blocked_to_packet);
     }
 
     if (pending & XQC_CONN_FLAG_PENDING_STREAMS_BLOCKED_UNI) {
-        conn->conn_flag &= ~XQC_CONN_FLAG_PENDING_STREAMS_BLOCKED_UNI;
-        xqc_write_streams_blocked_to_packet(
-            conn, conn->conn_flow_ctl.fc_max_streams_uni_can_send, 0);
+        xqc_conn_write_pending_limit(
+            conn, XQC_CONN_FLAG_PENDING_STREAMS_BLOCKED_UNI,
+            conn->conn_flow_ctl.fc_max_streams_uni_can_send, 0,
+            xqc_write_streams_blocked_to_packet);
     }
 
     if (pending & XQC_CONN_FLAG_PENDING_MAX_STREAMS_BIDI) {
-        conn->conn_flag &= ~XQC_CONN_FLAG_PENDING_MAX_STREAMS_BIDI;
-        xqc_write_max_streams_to_packet(
-            conn, conn->conn_flow_ctl.fc_max_streams_bidi_can_recv, 1);
+        xqc_conn_write_pending_limit(
+            conn, XQC_CONN_FLAG_PENDING_MAX_STREAMS_BIDI,
+            conn->conn_flow_ctl.fc_max_streams_bidi_can_recv, 1,
+            xqc_write_max_streams_to_packet);
     }
 
     if (pending & XQC_CONN_FLAG_PENDING_MAX_STREAMS_UNI) {
-        conn->conn_flag &= ~XQC_CONN_FLAG_PENDING_MAX_STREAMS_UNI;
-        xqc_write_max_streams_to_packet(
-            conn, conn->conn_flow_ctl.fc_max_streams_uni_can_recv, 0);
+        xqc_conn_write_pending_limit(
+            conn, XQC_CONN_FLAG_PENDING_MAX_STREAMS_UNI,
+            conn->conn_flow_ctl.fc_max_streams_uni_can_recv, 0,
+            xqc_write_max_streams_to_packet);
     }
 
     if (pending & XQC_CONN_FLAG_PENDING_MAX_STREAM_DATA) {
@@ -4988,10 +5008,16 @@ xqc_conn_write_pending_flow_ctrl_frames(xqc_connection_t *conn)
                 = xqc_list_entry(pos, xqc_stream_t, all_stream_list);
             if (stream->stream_flag & XQC_STREAM_FLAG_MAX_STREAM_DATA_PENDING) {
                 stream->stream_flag &= ~XQC_STREAM_FLAG_MAX_STREAM_DATA_PENDING;
-                xqc_write_max_stream_data_to_packet(
-                    conn, stream->stream_id,
-                    stream->stream_flow_ctl.fc_max_stream_data_can_recv,
-                    XQC_PTYPE_SHORT_HEADER);
+                if (xqc_write_max_stream_data_to_packet(
+                        conn, stream->stream_id,
+                        stream->stream_flow_ctl.fc_max_stream_data_can_recv,
+                        XQC_PTYPE_SHORT_HEADER)
+                    != XQC_OK)
+                {
+                    stream->stream_flag
+                        |= XQC_STREAM_FLAG_MAX_STREAM_DATA_PENDING;
+                    conn->conn_flag |= XQC_CONN_FLAG_PENDING_MAX_STREAM_DATA;
+                }
             }
         }
     }

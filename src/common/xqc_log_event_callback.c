@@ -335,6 +335,157 @@ xqc_qlog_ctl_path(xqc_send_ctl_t *ctl)
     return ctl && ctl->ctl_path ? ctl->ctl_path->path_id : XQC_UNKNOWN_PATH_ID;
 }
 
+static void xqc_qlog_ack_ranges(xqc_log_t *log, const char *func, uint64_t id,
+                                const xqc_mp_qlog_frame_t *frame);
+
+static void
+xqc_qlog_ack_ranges(xqc_log_t *log, const char *func, uint64_t id,
+                    const xqc_mp_qlog_frame_t *frame)
+{
+    /* Split at range boundaries so a 64-range ACK cannot exhaust the log. */
+    const xqc_list_head_t *node
+        = frame->record ? frame->record->list_head.next : NULL;
+    for (unsigned i = 0; i < frame->count; i++) {
+        const xqc_pktno_range_t *range;
+        if (frame->record) {
+            if (node == &frame->record->list_head) {
+                break;
+            }
+            const xqc_pktno_range_node_t *entry
+                = xqc_list_entry(node, xqc_pktno_range_node_t, list);
+            range = &entry->pktno_range;
+            node = node->next;
+        } else {
+            if (i >= frame->ack->n_ranges) {
+                break;
+            }
+            range = &frame->ack->ranges[i];
+        }
+        xqc_qlog_implement(log, TRA_MP_FRAME, func,
+                           "|op:range|id:%ui|index:%ud|low:%ui|high:%ui|", id,
+                           i, range->low, range->high);
+    }
+}
+
+/*
+ * Each record links to the preceding frame in this packet. Copies fork
+ * that history at the retained byte count. The carrier is only definitive
+ * on receive or successful send, regardless of the frame's target path.
+ */
+void
+xqc_log_TRA_MP_FRAME_callback(xqc_log_t *log, const char *func,
+                              xqc_packet_out_t *out, xqc_packet_in_t *in,
+                              const xqc_mp_qlog_frame_t *frame)
+{
+    xqc_pkt_type_t type = out ? out->po_pkt.pkt_type : in->pi_pkt.pkt_type;
+    if (type != XQC_PTYPE_SHORT_HEADER
+        || (in && (in->pi_flag & XQC_PIF_FEC_RECOVERED)))
+    {
+        return;
+    }
+
+    if (frame->source) {
+        const xqc_packet_out_t *src = frame->source;
+        if (!src->po_qlog_frame) {
+            return;
+        }
+        out->po_qlog_frame = ++log->mp_frame_id;
+        xqc_qlog_implement_with_fields(
+            log, TRA_MP_FRAME, func,
+            xqc_qlog_mp_fields(log, .path_id = src->po_path_id),
+            "|op:copy|id:%ui|prev:%ui|cut:%ui|retransmit:%d|",
+            out->po_qlog_frame, src->po_qlog_frame, (uint64_t)out->po_used_size,
+            (int)frame->retransmit);
+        return;
+    }
+
+    unsigned char  fields[320];
+    unsigned char *end = fields + sizeof(fields) - 1;
+    unsigned char *p = fields;
+    uint64_t       start = out ? out->po_used_size : 0;
+    uint64_t       id = ++log->mp_frame_id;
+
+    switch (frame->type) {
+    case XQC_FRAME_ACK_MP:
+        xqc_qlog_ack_ranges(log, func, id, frame);
+        p = xqc_sprintf(p, end,
+                        "path_ack|frame_path_id:%ui|ack_delay_us:%ui|"
+                        "range_count:%ui",
+                        frame->path_id, frame->delay, frame->count);
+        break;
+    case XQC_FRAME_PATH_ABANDON:
+        p = xqc_sprintf(p, end, "path_abandon|frame_path_id:%ui|error_code:%ui",
+                        frame->path_id, frame->error_code);
+        break;
+    case XQC_FRAME_PATH_STATUS:
+        if (frame->status != XQC_APP_PATH_STATUS_AVAILABLE
+            && frame->status != XQC_APP_PATH_STATUS_STANDBY)
+        {
+            return;
+        }
+        p = xqc_sprintf(p, end,
+                        "path_status_%s|frame_path_id:%ui|"
+                        "sequence_number:%ui",
+                        xqc_qlog_preference(frame->status), frame->path_id,
+                        frame->sequence);
+        break;
+    case XQC_FRAME_MP_NEW_CONNECTION_ID: {
+        unsigned char cid[XQC_MAX_CID_LEN * 2 + 1];
+        xqc_hex_dump(cid, frame->cid->cid_buf, frame->cid->cid_len);
+        cid[2 * frame->cid->cid_len] = '\0';
+        p = xqc_sprintf(
+            p, end,
+            "path_new_connection_id|frame_path_id:%ui|"
+            "sequence_number:%ui|retire_prior_to:%ui|connection_id:%s",
+            frame->path_id, frame->cid->cid_seq_num, frame->retire_prior_to,
+            cid);
+        break;
+    }
+    case XQC_FRAME_MP_RETIRE_CONNECTION_ID:
+        p = xqc_sprintf(p, end,
+                        "path_retire_connection_id|frame_path_id:%ui|"
+                        "sequence_number:%ui",
+                        frame->path_id, frame->sequence);
+        break;
+    case XQC_FRAME_MAX_PATH_ID:
+        p = xqc_sprintf(p, end, "max_path_id|maximum:%ui", frame->maximum);
+        break;
+    case XQC_FRAME_STREAM: {
+        const xqc_po_stream_frame_t *sent = NULL;
+        const xqc_stream_frame_t    *received = frame->received;
+        if (out) {
+            sent = &out->po_stream_frames[out->po_stream_frames_idx - 1];
+            start = sent->ps_type_offset;
+        }
+        p = xqc_sprintf(p, end,
+                        "stream|stream_id:%ui|offset:%ui|length:%ud|fin:%d",
+                        sent ? sent->ps_stream_id : frame->stream_id,
+                        sent ? sent->ps_offset : received->data_offset,
+                        sent ? sent->ps_length : received->data_length,
+                        (int)(sent ? sent->ps_has_fin : received->fin));
+        break;
+    }
+    default:
+        return;
+    }
+    *p = '\0';
+
+    if (out) {
+        xqc_qlog_implement(log, TRA_MP_FRAME, func,
+                           "|mp_ready:1|op:created|id:%ui|prev:%ui|start:%ui|"
+                           "frame_type:%s|",
+                           id, out->po_qlog_frame, start, fields);
+        out->po_qlog_frame = id;
+    } else {
+        xqc_qlog_implement_with_fields(
+            log, TRA_MP_FRAME, func,
+            xqc_qlog_mp_fields(log, .path_id = in->pi_path_id),
+            "|op:parsed|id:%ui|prev:%ui|pkt_num:%ui|frame_type:%s|", id,
+            in->pi_qlog_frame, in->pi_pkt.pkt_num, fields);
+        in->pi_qlog_frame = id;
+    }
+}
+
 void
 xqc_log_TRA_PACKET_RECEIVED_callback(xqc_log_t *log, const char *func,
                                      xqc_packet_in_t *packet_in)
@@ -343,7 +494,8 @@ xqc_log_TRA_PACKET_RECEIVED_callback(xqc_log_t *log, const char *func,
         log, TRA_PACKET_RECEIVED, func,
         xqc_qlog_mp_fields(
             log, .path_id = xqc_qlog_packet_path(packet_in->pi_pkt.pkt_type,
-                                                 packet_in->pi_path_id)),
+                                                  packet_in->pi_path_id),
+                           .frame_id = packet_in->pi_qlog_frame),
         "|pkt_pns:%d|pkt_type:%s|pkt_num:%ui|len:%uz|"
         "frame_flag:%s|path_id:%ui|",
         packet_in->pi_pkt.pkt_pns,
@@ -384,7 +536,8 @@ xqc_log_TRA_PACKET_SENT_callback(xqc_log_t *log, const char *func,
             log, TRA_PACKET_SENT, func,
             xqc_qlog_mp_fields(log,
                                .path_id = xqc_qlog_packet_path(
-                                   packet_out->po_pkt.pkt_type, path->path_id)),
+                                   packet_out->po_pkt.pkt_type, path->path_id),
+                               .frame_id = packet_out->po_qlog_frame),
             "|<==|conn:%p|path_id:%ui|pkt_pns:%d|pkt_type:%s|"
             "pkt_num:%ui|size:%d|frame_flag:%s|"
             "sent:%z|inflight:%ud|now:%ui|stream_id:%ui|stream_offset:%ui|",

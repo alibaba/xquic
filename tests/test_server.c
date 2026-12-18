@@ -3233,6 +3233,7 @@ int main(int argc, char *argv[]) {
 
     if (g_test_case == 1386 || g_test_case == 1387) {
         conn_settings.init_max_path_id = 2;
+        conn_settings.mp_ack_on_any_path = g_test_case == 1386;
     }
 
     /* enable_reinjection */

@@ -117,6 +117,7 @@ xqc_qlog_event_2_level(xqc_log_type_t type)
         return EVENT_IMPORTANCE_BASE;
         
     case TRA_FRAMES_PROCESSED:
+    case TRA_MP_FRAME:
         return EVENT_IMPORTANCE_EXTRA;
 
     case TRA_STREAM_DATA_MOVED:
@@ -190,6 +191,7 @@ qlog_importance_2_log_level(xqc_log_type_t type){
     case TRA_PACKET_SENT:
     case TRA_PACKET_RECEIVED:
     case TRA_FRAMES_PROCESSED:
+    case TRA_MP_FRAME:
     case TRA_STREAM_DATA_MOVED:
     case TRA_DATAGRAM_DATA_MOVED:
     case REC_LOSS_TIMER_UPDATED:
@@ -267,6 +269,7 @@ xqc_log_type_str(xqc_log_type_t type)
         [CON_PATH_ABANDONED] = "path_abandoned",
         [CON_PATH_STATUS_UPDATED] = "path_status_updated",
         [TRA_PARAMETERS_ADVERTISED] = "parameters_advertised",
+        [TRA_MP_FRAME] = "mp_frame",
     };
     return event_type2str[type];
 }
@@ -383,6 +386,9 @@ xqc_qlog_implement_with_fields(xqc_log_t *log, xqc_log_type_t type,
     if (fields && log->mp_ready && fields->path_id <= XQC_MAX_UINT32_VALUE) {
         p = xqc_sprintf(p, last, "|mp_ready:1|event_path_id:%ui",
                         fields->path_id);
+        if (fields->frame_id) {
+            p = xqc_sprintf(p, last, "|mp_frame_id:%ui", fields->frame_id);
+        }
     }
 
     /* log */

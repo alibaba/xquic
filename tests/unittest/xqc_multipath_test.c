@@ -13,8 +13,10 @@
 #include "src/transport/xqc_frame_parser.h"
 #include "src/transport/xqc_multipath.h"
 #include "src/transport/xqc_packet_out.h"
+#include "src/transport/xqc_reinjection.h"
 #include "src/transport/xqc_send_ctl.h"
 #include "src/transport/xqc_send_queue.h"
+#include "src/transport/xqc_stream.h"
 #include "xqc_common_test.h"
 #include "xqc_random_test.h"
 
@@ -443,6 +445,11 @@ typedef struct {
     unsigned int abandoned;
     unsigned int created;
     unsigned int acked;
+    unsigned int ranges;
+    unsigned int lost;
+    unsigned int retransmit;
+    unsigned int resent;
+    char         frame[XQC_MAX_LOG_LEN];
 } xqc_test_path_events_t;
 
 static void
@@ -457,7 +464,22 @@ xqc_test_path_event(qlog_event_importance_t importance, const void *buf,
     }
     memcpy(line, buf, size);
     line[size] = '\0';
-    if (strstr(line, "[packets_acked]") && strstr(line, "|pkt_num:37|")) {
+    if (strstr(line, "[mp_frame]")) {
+        CU_ASSERT(importance == EVENT_IMPORTANCE_EXTRA);
+        CU_ASSERT_PTR_NULL(strstr(line, "sr_token"));
+        memcpy(events->frame, line, size + 1);
+        events->ranges += strstr(line, "|op:range|") != NULL;
+        events->retransmit += strstr(line, "|retransmit:1|") != NULL;
+    } else if (strstr(line, "[packet_lost]") && strstr(line, "|pkt_num:21|")) {
+        CU_ASSERT_PTR_NOT_NULL(strstr(line, "|event_path_id:1|"));
+        CU_ASSERT_PTR_NULL(strstr(line, "|mp_frame_id:"));
+        events->lost++;
+    } else if (strstr(line, "[packet_sent]") && strstr(line, "|pkt_num:46|")) {
+        CU_ASSERT_PTR_NOT_NULL(strstr(line, "|event_path_id:0|"));
+        CU_ASSERT_PTR_NOT_NULL(strstr(line, "|mp_frame_id:"));
+        events->resent++;
+    } else if (strstr(line, "[packets_acked]") && strstr(line, "|pkt_num:37|"))
+    {
         CU_ASSERT_PTR_NOT_NULL(strstr(line, "|event_path_id:1|"));
         events->acked++;
     } else if (strstr(line, "[path_status_updated]")) {
@@ -517,6 +539,159 @@ xqc_test_cross_path_ack(xqc_connection_t *conn, uint64_t path_id,
                   == XQC_OK);
     }
     CU_ASSERT(events->acked == 1);
+}
+
+void
+xqc_test_multipath_qlog_frames(void)
+{
+    xqc_test_pair_t       *pair = xqc_test_multipath_pair();
+    xqc_connection_t      *conn = pair->client.conn;
+    xqc_test_path_events_t events;
+    xqc_packet_out_t      *po = xqc_packet_out_create(XQC_QUIC_MAX_MSS);
+    xqc_packet_in_t        pi = {0};
+    xqc_recv_record_t      ranges = {0};
+    xqc_ack_info_t         ack = {0};
+    uint64_t               path_id, largest;
+    int                    gap;
+    ssize_t                len;
+
+    CU_ASSERT_PTR_NOT_NULL_FATAL(po);
+    po->po_pkt.pkt_type = pi.pi_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+    po->po_pkt.pkt_pns = pi.pi_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    xqc_test_capture_path_events(conn->log, &events);
+    conn->remote_settings.ack_delay_exponent = 3;
+    xqc_init_list_head(&ranges.list_head);
+    xqc_recv_record_add(&ranges, 11);
+
+    /* The same ACK on path 0 names path 1. The wire delay loses 7 us. */
+    for (int i = 0; i < 2; ++i) {
+        if (i) {
+            for (int pn = 5; pn <= 7; ++pn) {
+                xqc_recv_record_add(&ranges, pn);
+            }
+        }
+        len = xqc_gen_ack_mp_frame(conn, 1, po, 2007, 3, &ranges, 1000, &gap,
+                                   &largest);
+        CU_ASSERT_FATAL(len > 0);
+        CU_ASSERT_PTR_NOT_NULL(strstr(events.frame, "|ack_delay_us:1000|"));
+        CU_ASSERT_PTR_NOT_NULL(
+            strstr(events.frame, i ? "|range_count:2|" : "|range_count:1|"));
+        pi.pos = po->po_buf;
+        pi.last = pi.pos + len;
+        CU_ASSERT(xqc_parse_ack_mp_frame(&pi, conn, &path_id, &ack) == XQC_OK);
+        CU_ASSERT_PTR_NOT_NULL(strstr(events.frame, "|event_path_id:0|"));
+        CU_ASSERT_PTR_NOT_NULL(strstr(events.frame, "|frame_path_id:1|"));
+        CU_ASSERT_PTR_NOT_NULL(strstr(events.frame, "|ack_delay_us:1000|"));
+    }
+    CU_ASSERT(events.ranges == 6);
+    xqc_recv_record_destroy(&ranges);
+    uint64_t tail = pi.pi_qlog_frame;
+    pi.pos = po->po_buf;
+    pi.last--;
+    CU_ASSERT(xqc_parse_ack_mp_frame(&pi, conn, &path_id, &ack) != XQC_OK);
+    CU_ASSERT(pi.pi_qlog_frame == tail);
+    xqc_packet_in_init(&pi, po->po_buf, len, NULL, 0, 0);
+    CU_ASSERT(pi.pi_qlog_frame == 0);
+
+    uint64_t max_seq = (1ULL << 62) - 1;
+    CU_ASSERT(xqc_gen_path_status_frame(conn, po, 1, max_seq,
+                                        XQC_APP_PATH_STATUS_STANDBY)
+              > 0);
+    CU_ASSERT_PTR_NOT_NULL(
+        strstr(events.frame, "|sequence_number:4611686018427387903|"));
+    tail = po->po_qlog_frame;
+    CU_ASSERT(
+        xqc_gen_path_status_frame(conn, po, 1, 0, XQC_APP_PATH_STATUS_FROZEN)
+        > 0);
+    CU_ASSERT(po->po_qlog_frame == tail);
+    CU_ASSERT(
+        xqc_gen_path_status_frame(conn, po, 1, 1, XQC_APP_PATH_STATUS_AVAILABLE)
+        > 0);
+    CU_ASSERT_PTR_NOT_NULL(
+        strstr(events.frame, "|frame_type:path_status_available|"));
+    CU_ASSERT(xqc_gen_path_abandon_frame(conn, po, 1, 62) > 0);
+    CU_ASSERT_PTR_NOT_NULL(strstr(events.frame, "|error_code:62|"));
+    for (uint64_t id = 0; id < 2; ++id) {
+        CU_ASSERT(xqc_write_mp_retire_conn_id_frame_to_packet(conn, 3, id)
+                  == XQC_OK);
+        CU_ASSERT_PTR_NOT_NULL(strstr(events.frame, id ? "|frame_path_id:1|"
+                                                       : "|frame_path_id:0|"));
+        CU_ASSERT_PTR_NOT_NULL(strstr(events.frame, "|sequence_number:3|"));
+    }
+    CU_ASSERT(xqc_write_max_path_id_to_packet(conn, 9) == XQC_OK);
+    CU_ASSERT_PTR_NOT_NULL(strstr(events.frame, "|maximum:9|"));
+
+    /* Reusing a packet must never link it back to its old frames. */
+    xqc_send_queue_t *queue = conn->conn_send_queue;
+    xqc_list_add(&po->po_list, &queue->sndq_free_packets);
+    queue->sndq_packets_free++;
+    xqc_packet_out_t *reused = xqc_packet_out_get(queue);
+    CU_ASSERT_PTR_EQUAL_FATAL(reused, po);
+    CU_ASSERT(reused->po_qlog_frame == 0);
+    xqc_packet_out_destroy(reused);
+    xqc_test_pair_destroy(pair);
+}
+
+void
+xqc_test_multipath_qlog_loss(void)
+{
+    xqc_test_pair_t       *pair = xqc_test_multipath_pair();
+    xqc_connection_t      *conn = pair->client.conn;
+    xqc_send_queue_t      *queue = conn->conn_send_queue;
+    xqc_test_path_events_t events;
+    xqc_stream_t           stream = {.stream_conn = conn, .stream_id = 4};
+    size_t                 written;
+    xqc_usec_t             now = xqc_monotonic_timestamp();
+    uint64_t               id = xqc_test_multipath_pair_add_path(pair);
+    xqc_path_ctx_t        *path = xqc_conn_find_path_by_path_id(conn, id);
+    xqc_send_ctl_t        *ctl = path->path_send_ctl;
+
+    xqc_test_capture_path_events(conn->log, &events);
+    CU_ASSERT_FATAL(xqc_write_stream_frame_to_packet(
+                        conn, &stream, XQC_PTYPE_SHORT_HEADER, 1,
+                        (const unsigned char *)"xyz", 3, &written)
+                    == XQC_OK);
+    xqc_packet_out_t *po = xqc_list_entry(queue->sndq_send_packets.prev,
+                                          xqc_packet_out_t, po_list);
+    CU_ASSERT_FATAL(po->po_qlog_frame != 0);
+    CU_ASSERT_PTR_NOT_NULL(strstr(events.frame, "|frame_type:stream|"));
+    CU_ASSERT_PTR_NULL(strstr(events.frame, "xyz"));
+    xqc_pn_ctl_t *pn = xqc_get_pn_ctl(conn, path);
+    xqc_recv_record_add(&pn->ctl_recv_record[XQC_PNS_APP_DATA], 37);
+    CU_ASSERT_FATAL(
+        xqc_write_ack_mp_to_one_packet(conn, path, po, XQC_PNS_APP_DATA)
+        == XQC_OK);
+    CU_ASSERT(po->po_frame_types & XQC_FRAME_BIT_ACK_MP);
+    xqc_send_queue_remove_send(&po->po_list);
+    po->po_pkt.pkt_num = 21;
+    po->po_sent_time = now;
+    po->po_flag |= XQC_POF_IN_FLIGHT;
+    xqc_send_queue_insert_unacked(
+        po, &queue->sndq_unacked_packets[XQC_PNS_APP_DATA], queue);
+    ctl->ctl_largest_acked[XQC_PNS_APP_DATA] = 30;
+    ctl->ctl_bytes_in_flight += po->po_used_size;
+    xqc_send_ctl_detect_lost(ctl, queue, XQC_PNS_APP_DATA, now);
+    CU_ASSERT_FATAL(events.lost == 1 && events.retransmit == 1);
+    CU_ASSERT_PTR_NOT_NULL(strstr(events.frame, "|event_path_id:1|"));
+    CU_ASSERT_FATAL(!xqc_list_empty(&queue->sndq_lost_packets));
+    xqc_packet_out_t *copy = xqc_list_entry(queue->sndq_lost_packets.prev,
+                                            xqc_packet_out_t, po_list);
+    CU_ASSERT(copy->po_qlog_frame != po->po_qlog_frame);
+    CU_ASSERT(copy->po_used_size == po->po_ack_offset);
+    CU_ASSERT(copy->po_frame_types == XQC_FRAME_BIT_STREAM);
+    copy->po_pkt.pkt_num = 46;
+    xqc_log_event(conn->log, TRA_PACKET_SENT, conn, copy,
+                  conn->conn_initial_path, now, copy->po_used_size, XQC_FALSE);
+    CU_ASSERT(events.resent == 1);
+    xqc_send_queue_copy_to_probe(po, queue, conn->conn_initial_path);
+    CU_ASSERT_PTR_NOT_NULL(strstr(events.frame, "|retransmit:0|"));
+    CU_ASSERT(xqc_conn_try_reinject_packet(conn, po) == XQC_OK);
+    CU_ASSERT_PTR_NOT_NULL(strstr(events.frame, "|retransmit:0|"));
+    CU_ASSERT(events.retransmit == 1);
+    xqc_list_splice_tail_init(
+        &conn->conn_initial_path->path_reinj_tmp_buf,
+        &conn->conn_initial_path->path_schedule_buf[XQC_SEND_TYPE_NORMAL]);
+    xqc_test_pair_destroy(pair);
 }
 
 void

@@ -366,6 +366,8 @@ xqc_send_queue_copy_to_lost(xqc_packet_out_t *packet_out, xqc_send_queue_t *send
 
     xqc_packet_out_copy(new_po, packet_out);
     xqc_packet_out_remove_ack_frame(new_po);
+    xqc_log_mp_frame(conn, new_po, NULL, .source = packet_out,
+                     .retransmit = mark_retrans);
 
     if (new_po->po_path_flag & XQC_PATH_SPECIFIED_BY_PTO) {
         new_po->po_path_flag &= ~XQC_PATH_SPECIFIED_BY_PTO;
@@ -393,6 +395,8 @@ xqc_send_queue_copy_to_probe(xqc_packet_out_t *packet_out, xqc_send_queue_t *sen
 
     xqc_packet_out_copy(new_po, packet_out);
     xqc_packet_out_remove_ack_frame(new_po);
+    xqc_log_mp_frame(conn, new_po, NULL, .source = packet_out,
+                     .retransmit = XQC_FALSE);
 
     new_po->po_path_flag |= XQC_PATH_SPECIFIED_BY_PTO;
     new_po->po_path_id = path->path_id;

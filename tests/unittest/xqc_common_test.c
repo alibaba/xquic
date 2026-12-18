@@ -357,7 +357,7 @@ xqc_test_multipath_qlog(void)
         XQC_LOG_TIMER_CANCEL);
     CU_ASSERT_STRING_EQUAL(line,
                            "|timer|event_type:cancel|type:LOSS_DETECTION|");
-    xqc_qlog_fields_t fields = {.path_id = 1};
+    xqc_qlog_fields_t fields = {.path_id = 1, .frame_id = 42};
     xqc_qlog_implement_with_fields(&log, TRA_PACKET_SENT, "send", &fields,
                                    "|pkt_num:%ui|", (uint64_t)37);
     CU_ASSERT_STRING_EQUAL(line, "|send|pkt_num:37|");
@@ -383,10 +383,17 @@ xqc_test_multipath_qlog(void)
     CU_ASSERT_STRING_EQUAL(line, "|tp|initiator:remote|initial_max_path_id:0|");
     CU_ASSERT(log.mp_ready);
     fields.path_id = XQC_MAX_UINT32_VALUE;
+    fields.frame_id = 0;
     xqc_qlog_implement_with_fields(&log, TRA_PACKET_SENT, "send", &fields,
                                    "|pkt_num:%ui|", (uint64_t)37);
     CU_ASSERT_STRING_EQUAL(
         line, "|send|mp_ready:1|event_path_id:4294967295|pkt_num:37|");
+    fields.frame_id = 42;
+    xqc_qlog_implement_with_fields(&log, TRA_PACKET_SENT, "send", &fields,
+                                   "|pkt_num:%ui|", (uint64_t)37);
+    CU_ASSERT_STRING_EQUAL(
+        line, "|send|mp_ready:1|event_path_id:4294967295|mp_frame_id:42|"
+              "pkt_num:37|");
     xqc_qlog_implement(&log, CON_MTU_UPDATED, "mtu", "|new:1350|");
     CU_ASSERT_STRING_EQUAL(line, "|mtu|new:1350|");
     fields.path_id++;

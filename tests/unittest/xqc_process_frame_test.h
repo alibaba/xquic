@@ -102,6 +102,14 @@ void xqc_test_conn_close_valid_packet_types(void);
 
 void xqc_test_conn_close_app_error_in_handshake_rejected(void);
 
+void xqc_test_0rtt_1rtt_frames_rejected_in_initial_handshake(void);
+
+void xqc_test_ih1_and_1rtt_only_frames_rejected(void);
+
+void xqc_test_frame_type_valid_packet_types(void);
+
+void xqc_test_extension_frame_in_initial_not_rejected(void);
+
 void xqc_test_peer_key_update_error_not_0rtt(void);
 
 /* RFC 9000 stream directionality checks */

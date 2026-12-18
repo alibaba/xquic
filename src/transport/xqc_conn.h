@@ -173,6 +173,11 @@ typedef enum {
     XQC_CONN_FLAG_SERVER_ACCEPT_SHIFT = 41,
     XQC_CONN_FLAG_RETRY_SENT_SHIFT = 42,
     XQC_CONN_FLAG_DESTROYING_SHIFT = 43,
+    XQC_CONN_FLAG_PENDING_STREAMS_BLOCKED_BIDI_SHIFT = 44,
+    XQC_CONN_FLAG_PENDING_STREAMS_BLOCKED_UNI_SHIFT = 45,
+    XQC_CONN_FLAG_PENDING_MAX_STREAMS_BIDI_SHIFT = 46,
+    XQC_CONN_FLAG_PENDING_MAX_STREAMS_UNI_SHIFT = 47,
+    XQC_CONN_FLAG_PENDING_MAX_STREAM_DATA_SHIFT = 48,
     XQC_CONN_FLAG_SHIFT_NUM,
 } xqc_conn_flag_shift_t;
 
@@ -228,6 +233,27 @@ typedef uint64_t xqc_conn_flag_t;
 #define XQC_CONN_FLAG_DESTROYING                                               \
     ((xqc_conn_flag_t)1ULL << XQC_CONN_FLAG_DESTROYING_SHIFT)
 
+/*
+ * flow-control frames which were requested before the connection was able
+ * to send 1RTT packets, see xqc_conn_can_write_flow_ctrl()
+ */
+#define XQC_CONN_FLAG_PENDING_STREAMS_BLOCKED_BIDI                             \
+    ((xqc_conn_flag_t)1ULL << XQC_CONN_FLAG_PENDING_STREAMS_BLOCKED_BIDI_SHIFT)
+#define XQC_CONN_FLAG_PENDING_STREAMS_BLOCKED_UNI                              \
+    ((xqc_conn_flag_t)1ULL << XQC_CONN_FLAG_PENDING_STREAMS_BLOCKED_UNI_SHIFT)
+#define XQC_CONN_FLAG_PENDING_MAX_STREAMS_BIDI                                 \
+    ((xqc_conn_flag_t)1ULL << XQC_CONN_FLAG_PENDING_MAX_STREAMS_BIDI_SHIFT)
+#define XQC_CONN_FLAG_PENDING_MAX_STREAMS_UNI                                  \
+    ((xqc_conn_flag_t)1ULL << XQC_CONN_FLAG_PENDING_MAX_STREAMS_UNI_SHIFT)
+#define XQC_CONN_FLAG_PENDING_MAX_STREAM_DATA                                  \
+    ((xqc_conn_flag_t)1ULL << XQC_CONN_FLAG_PENDING_MAX_STREAM_DATA_SHIFT)
+#define XQC_CONN_FLAG_PENDING_FLOW_CTRL                                        \
+    (XQC_CONN_FLAG_PENDING_STREAMS_BLOCKED_BIDI                                \
+     | XQC_CONN_FLAG_PENDING_STREAMS_BLOCKED_UNI                               \
+     | XQC_CONN_FLAG_PENDING_MAX_STREAMS_BIDI                                  \
+     | XQC_CONN_FLAG_PENDING_MAX_STREAMS_UNI                                   \
+     | XQC_CONN_FLAG_PENDING_MAX_STREAM_DATA)
+
 /* Compile-time guards: regression here would silently break Windows multipath. */
 _Static_assert(sizeof(xqc_conn_flag_t) == 8,
                "xqc_conn_flag_t must be 64-bit (MSVC truncates plain enum to int)");
@@ -237,6 +263,10 @@ _Static_assert(XQC_CONN_FLAG_MP_READY_NOTIFY == ((xqc_conn_flag_t)1ULL << 39),
                "XQC_CONN_FLAG_MP_READY_NOTIFY must be bit 39");
 _Static_assert(XQC_CONN_FLAG_RETRY_SENT == ((xqc_conn_flag_t)1ULL << 42),
                "XQC_CONN_FLAG_RETRY_SENT must be bit 42");
+_Static_assert(XQC_CONN_FLAG_PENDING_MAX_STREAM_DATA
+                   == ((xqc_conn_flag_t)1ULL << 48),
+               "XQC_CONN_FLAG_PENDING_MAX_STREAM_DATA must be bit 48 (highest "
+               "currently-defined flag)");
 _Static_assert(XQC_CONN_FLAG_SHIFT_NUM <= 64, "connection flags must fit");
 
 typedef struct {
@@ -662,6 +692,23 @@ xqc_int_t xqc_conn_process_undecrypt_packet_in(xqc_connection_t *conn, xqc_encry
 void xqc_conn_buff_1rtt_packet(xqc_connection_t *conn, xqc_packet_out_t *po);
 void xqc_conn_buff_1rtt_packets(xqc_connection_t *conn);
 void xqc_conn_write_buffed_1rtt_packets(xqc_connection_t *conn);
+void xqc_conn_write_pending_flow_ctrl_frames(xqc_connection_t *conn);
+
+/*
+ * Flow-control frames are written into 1RTT packets only. Before the
+ * 1RTT send keys are ready and the DCID is confirmed, a packet built now
+ * would either be lost with a rejected 0RTT flight or carry a DCID of stale
+ * length, so writers record a pending flag instead and
+ * xqc_conn_write_pending_flow_ctrl_frames() generates the frames from the
+ * current state once this returns true.
+ */
+static inline xqc_bool_t
+xqc_conn_can_write_flow_ctrl(const xqc_connection_t *conn)
+{
+    return (conn->conn_flag & XQC_CONN_FLAG_CAN_SEND_1RTT)
+           && (conn->conn_flag & XQC_CONN_FLAG_DCID_OK);
+}
+
 xqc_usec_t xqc_conn_next_wakeup_time(xqc_connection_t *conn);
 
 char *xqc_local_addr_str(xqc_engine_t *engine, const struct sockaddr *local_addr, socklen_t local_addrlen);

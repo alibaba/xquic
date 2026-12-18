@@ -942,6 +942,10 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_flow_ctrl_frames_immediate_after_1rtt",
                         xqc_test_flow_ctrl_frames_immediate_after_1rtt)
+#ifdef XQC_TEST_ALLOC_WRAP
+        || !CU_add_test(pSuite, "xqc_test_flow_ctrl_release_alloc_failure",
+                        xqc_test_flow_ctrl_release_alloc_failure)
+#endif
         || !CU_add_test(pSuite, "xqc_test_flow_ctl_fin_without_credit",
                         xqc_test_flow_ctl_fin_without_credit)
         || !CU_add_test(pSuite, "xqc_test_flow_ctl_fin_blocked",

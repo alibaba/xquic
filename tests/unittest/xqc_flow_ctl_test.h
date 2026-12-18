@@ -19,4 +19,8 @@ void xqc_test_flow_ctrl_frames_deferred_before_1rtt(void);
 
 void xqc_test_flow_ctrl_frames_immediate_after_1rtt(void);
 
+#ifdef XQC_TEST_ALLOC_WRAP
+void xqc_test_flow_ctrl_release_alloc_failure(void);
+#endif
+
 #endif /* _XQC_TEST_FLOW_CTL_H_INCLUDED_ */

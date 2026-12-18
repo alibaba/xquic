@@ -16,6 +16,9 @@
 #include "src/transport/xqc_packet_out.h"
 #include "src/transport/xqc_send_queue.h"
 #include "xqc_common_test.h"
+#ifdef XQC_TEST_ALLOC_WRAP
+#include "xqc_alloc_wrap.h"
+#endif
 
 /*
  * Place the receive limit less than one window below the bound so a single
@@ -501,6 +504,84 @@ xqc_test_flow_ctrl_frames_immediate_after_1rtt(void)
 
     xqc_engine_destroy(conn->engine);
 }
+
+#ifdef XQC_TEST_ALLOC_WRAP
+/*
+ * A packet that cannot be built must not consume the pending request: the
+ * request stays pending and the next release writes the frame with the credit
+ * current at that time.
+ */
+void
+xqc_test_flow_ctrl_release_alloc_failure(void)
+{
+    xqc_connection_t *conn;
+    xqc_send_queue_t *sq;
+    xqc_stream_t     *stream;
+    int               n_high;
+
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+
+    conn->conn_flag |= XQC_CONN_FLAG_CAN_SEND_1RTT | XQC_CONN_FLAG_DCID_OK;
+    sq = conn->conn_send_queue;
+    stream = xqc_stream_create_with_direction(conn, XQC_STREAM_BIDI, NULL);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+    conn->conn_flag &= ~XQC_CONN_FLAG_PENDING_FLOW_CTRL;
+    stream->stream_flag &= ~XQC_STREAM_FLAG_MAX_STREAM_DATA_PENDING;
+    n_high = xqc_test_count_packets(&sq->sndq_send_packets_high_pri);
+
+    /* the packet allocation of MAX_STREAMS fails */
+    conn->conn_flag |= XQC_CONN_FLAG_PENDING_MAX_STREAMS_BIDI;
+    xqc_test_alloc_failed = 0;
+    xqc_test_alloc_fail_at = 1;
+    xqc_test_alloc_count = 0;
+    xqc_conn_write_pending_flow_ctrl_frames(conn);
+    xqc_test_alloc_count = -1;
+    CU_ASSERT(xqc_test_alloc_failed);
+
+    CU_ASSERT_EQUAL(xqc_test_count_packets(&sq->sndq_send_packets_high_pri),
+                    n_high);
+    CU_ASSERT_EQUAL(conn->conn_flag & XQC_CONN_FLAG_PENDING_FLOW_CTRL,
+                    XQC_CONN_FLAG_PENDING_MAX_STREAMS_BIDI);
+
+    /* the next release writes the frame and clears the request */
+    xqc_conn_write_pending_flow_ctrl_frames(conn);
+    CU_ASSERT_EQUAL(conn->conn_flag & XQC_CONN_FLAG_PENDING_FLOW_CTRL, 0);
+    CU_ASSERT_EQUAL(
+        xqc_test_count_packets_with_frame(&sq->sndq_send_packets_high_pri,
+                                          XQC_FRAME_BIT_MAX_STREAMS),
+        1);
+
+    /* the same for MAX_STREAM_DATA, which is pending on the stream */
+    conn->conn_flag |= XQC_CONN_FLAG_PENDING_MAX_STREAM_DATA;
+    stream->stream_flag |= XQC_STREAM_FLAG_MAX_STREAM_DATA_PENDING;
+    xqc_test_alloc_failed = 0;
+    xqc_test_alloc_fail_at = 1;
+    xqc_test_alloc_count = 0;
+    xqc_conn_write_pending_flow_ctrl_frames(conn);
+    xqc_test_alloc_count = -1;
+    CU_ASSERT(xqc_test_alloc_failed);
+
+    CU_ASSERT_EQUAL(xqc_test_count_packets(&sq->sndq_send_packets_high_pri),
+                    n_high + 1);
+    CU_ASSERT_EQUAL(conn->conn_flag & XQC_CONN_FLAG_PENDING_FLOW_CTRL,
+                    XQC_CONN_FLAG_PENDING_MAX_STREAM_DATA);
+    CU_ASSERT(stream->stream_flag & XQC_STREAM_FLAG_MAX_STREAM_DATA_PENDING);
+
+    xqc_conn_write_pending_flow_ctrl_frames(conn);
+    CU_ASSERT_EQUAL(conn->conn_flag & XQC_CONN_FLAG_PENDING_FLOW_CTRL, 0);
+    CU_ASSERT_EQUAL(
+        stream->stream_flag & XQC_STREAM_FLAG_MAX_STREAM_DATA_PENDING, 0);
+    CU_ASSERT_EQUAL(
+        xqc_test_count_packets_with_frame(&sq->sndq_send_packets_high_pri,
+                                          XQC_FRAME_BIT_MAX_STREAM_DATA),
+        1);
+    CU_ASSERT_EQUAL(xqc_test_count_packets(&sq->sndq_send_packets_high_pri),
+                    n_high + 2);
+
+    xqc_engine_destroy(conn->engine);
+}
+#endif
 
 /*
  * A stream of a connection that can send 1-RTT packets, with the stream and

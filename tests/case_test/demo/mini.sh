@@ -34,7 +34,10 @@ mini_client_request_check()
     local status=0
 
     build_dir="$(case_test_build_dir "${ROOT_DIR}")"
-    case_test_start_server "${build_dir}/mini/mini_server" > svr_stdlog 2>&1
+    # mini_server does not report that it is ready: wait the fixed
+    # CASE_TEST_SERVER_WAIT for it instead
+    CASE_TEST_SERVER_READY_TIMEOUT=0 case_test_start_server \
+        "${build_dir}/mini/mini_server" > svr_stdlog 2>&1
     mini_client_run || status=$?
     case_test_stop_server
     case_test_snapshot_case_logs "${name}"

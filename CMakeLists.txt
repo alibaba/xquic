@@ -238,6 +238,10 @@ set(
     "src/http3/xqc_h3_ext_bytestream.c"
 )
 
+# The symbols of scripts/xquic.lds, or patterns of them, that the switches
+# below leave out of the library. The shared library does not export them.
+set(XQC_UNBUILT_SYMBOLS)
+
 # Native WebTransport over HTTP/3
 if(XQC_ENABLE_WEBTRANSPORT)
     set(WEBTRANSPORT_SOURCES
@@ -250,6 +254,9 @@ if(XQC_ENABLE_WEBTRANSPORT)
         "src/webtransport/xqc_webtransport_session.c"
         "src/webtransport/xqc_webtransport_stream.c"
     )
+else()
+    # xqc_webtransport_connect and every xqc_wt_* function
+    list(APPEND XQC_UNBUILT_SYMBOLS "xqc_(wt|webtransport)_[a-z0-9_]+")
 endif()
 
 # Transport source
@@ -295,6 +302,8 @@ if(XQC_ENABLE_MP_INTEROP)
         ${TRANSPORT_SOURCES}
         "src/transport/scheduler/xqc_scheduler_interop.c"
     )
+else()
+    list(APPEND XQC_UNBUILT_SYMBOLS xqc_interop_scheduler_cb)
 endif()
 
 
@@ -313,6 +322,8 @@ if(XQC_ENABLE_XOR OR XQC_ENABLE_PKM)
         ${FEC_FRAMEWORK_SOURCE}
         "src/transport/fec_schemes/xqc_xor.c"
     )
+else()
+    list(APPEND XQC_UNBUILT_SYMBOLS xqc_xor_code_cb)
 endif()
 
 if(XQC_ENABLE_RSC)
@@ -321,6 +332,8 @@ if(XQC_ENABLE_RSC)
         ${FEC_FRAMEWORK_SOURCE}
         "src/transport/fec_schemes/xqc_reed_solomon.c"
     )
+else()
+    list(APPEND XQC_UNBUILT_SYMBOLS xqc_reed_solomon_code_cb)
 endif()
 
 if(XQC_ENABLE_PKM)
@@ -329,6 +342,8 @@ if(XQC_ENABLE_PKM)
         ${FEC_FRAMEWORK_SOURCE}
         "src/transport/fec_schemes/xqc_packet_mask.c"
     )
+else()
+    list(APPEND XQC_UNBUILT_SYMBOLS xqc_packet_mask_code_cb)
 endif()
 
 if(XQC_ENABLE_FEC)
@@ -337,6 +352,9 @@ if(XQC_ENABLE_FEC)
         ${TRANSPORT_SOURCES}
         ${FEC_FRAMEWORK_SOURCE}
     )
+else()
+    list(APPEND XQC_UNBUILT_SYMBOLS xqc_xor_code_cb xqc_reed_solomon_code_cb
+         xqc_packet_mask_code_cb)
 endif()
 
 # TLS source
@@ -401,6 +419,8 @@ if(XQC_ENABLE_RENO)
         ${CONGESTION_CONTROL_SOURCES}
         "src/congestion_control/xqc_new_reno.c"
     )
+else()
+    list(APPEND XQC_UNBUILT_SYMBOLS xqc_reno_cb)
 endif()
 
 if(XQC_ENABLE_BBR2)
@@ -409,6 +429,8 @@ if(XQC_ENABLE_BBR2)
         ${CONGESTION_CONTROL_SOURCES}
         "src/congestion_control/xqc_bbr2.c"
     )
+else()
+    list(APPEND XQC_UNBUILT_SYMBOLS xqc_bbr2_cb)
 endif()
 
 if(XQC_ENABLE_COPA)
@@ -417,6 +439,8 @@ if(XQC_ENABLE_COPA)
         ${CONGESTION_CONTROL_SOURCES}
         "src/congestion_control/xqc_copa.c"
     )
+else()
+    list(APPEND XQC_UNBUILT_SYMBOLS xqc_copa_cb)
 endif()
 
 if(XQC_ENABLE_UNLIMITED)
@@ -425,6 +449,8 @@ if(XQC_ENABLE_UNLIMITED)
         ${CONGESTION_CONTROL_SOURCES}
         "src/congestion_control/xqc_unlimited_cc.c"
     )
+else()
+    list(APPEND XQC_UNBUILT_SYMBOLS xqc_unlimited_cc_cb)
 endif()
 
 
@@ -474,23 +500,39 @@ if(APPLE OR PLATFORM MATCHES "mac")
         ${XQC_CXX_RUNTIME}
     )
 else()
-    # scripts/xquic.lds exports symbols that the feature switches above may have
-    # compiled out (xqc_reno_cb, xqc_copa_cb, the FEC scheme callbacks, ...). GNU
-    # ld only warns about those, while lld rejects them outright, so ask lld to
-    # tolerate them. Older GNU ld does not know the flag, hence the Android scope.
-    if(ANDROID)
-        set(XQC_UNDEFINED_VERSION "-Wl,--undefined-version")
+    # scripts/xquic.lds lists the API of every feature. Link with a copy that
+    # leaves out XQC_UNBUILT_SYMBOLS: GNU ld ignores a version script entry
+    # that names no defined symbol, but lld rejects it.
+    set(XQC_VERSION_SCRIPT_FILE "${CMAKE_CURRENT_BINARY_DIR}/xquic.lds")
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/scripts/xquic.lds"
+         XQC_VERSION_SCRIPT)
+    foreach(XQC_SYMBOL IN LISTS XQC_UNBUILT_SYMBOLS)
+        string(REGEX REPLACE "\n[ \t]*${XQC_SYMBOL};" ""
+               XQC_VERSION_SCRIPT "${XQC_VERSION_SCRIPT}")
+    endforeach()
+    file(WRITE "${XQC_VERSION_SCRIPT_FILE}" "${XQC_VERSION_SCRIPT}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+                 "${CMAKE_CURRENT_SOURCE_DIR}/scripts/xquic.lds")
+
+    # Pass the script to the linker as one argument, which a space in the
+    # build directory must not split, and for libxquic only, not for the
+    # targets linked with it. target_link_options() needs CMake 3.13.
+    if(CMAKE_VERSION VERSION_LESS 3.13)
+        set_property(TARGET xquic APPEND_STRING PROPERTY LINK_FLAGS
+                     " \"-Wl,--version-script=${XQC_VERSION_SCRIPT_FILE}\"")
     else()
-        set(XQC_UNDEFINED_VERSION)
+        target_link_options(xquic PRIVATE
+                            "-Wl,--version-script=${XQC_VERSION_SCRIPT_FILE}")
     endif()
 
     target_link_libraries(
         xquic
-        "-ldl -Wl,--whole-archive -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/scripts/xquic.lds"
+        -ldl
+        -Wl,--whole-archive
         ${SSL_LIB_PATH}
-        "-Wl,--no-whole-archive"
-        ${XQC_UNDEFINED_VERSION}
+        -Wl,--no-whole-archive
         -pthread
+        -lm
         ${XQC_CXX_RUNTIME}
     )
 endif()

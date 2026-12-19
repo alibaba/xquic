@@ -94,6 +94,20 @@ fec_recovered_function_of_stream_pm()
     [ -z "$errlog" ] && [ -n "$slog_res1" ]
 }
 
+fec_recovered_after_block_number_restart()
+{
+    fec_start_stream_recovery_server
+
+    clear_log
+    echo -e "check fec recovery after the block numbers restart ...\c"
+    case_test_sudo ${CLIENT_BIN} -s 5120000 -l e -E -d 30 -g -M -i lo -i lo -x 1600 > stdlog
+    restart_armed=`grep -a '\[fec-block-restart\]|next_block:' stdlog`
+    # a block numbered after the restart, other than block 0
+    slog_res=`grep -a '|process packet of block [1-9][0-9]\{0,6\} successfully' slog`
+    errlog=`grep_err_log`
+    [ -z "$errlog" ] && [ -n "$restart_armed" ] && [ -n "$slog_res" ]
+}
+
 fec_send_repair_ahead()
 {
     fec_start_stream_recovery_server
@@ -197,6 +211,7 @@ case_test_case "negotiate_decoder_fec_scheme" --id native --run fec_negotiate_de
 case_test_case "fec_recovered_function_of_stream_xor" --id native --run fec_recovered_function_of_stream_xor
 case_test_case "fec_recovered_function_of_stream_rsc" --id native --run fec_recovered_function_of_stream_rsc
 case_test_case "fec_recovered_function_of_stream_pm" --id native --run fec_recovered_function_of_stream_pm
+case_test_case "fec_recovered_after_block_number_restart" --id 1600 --run fec_recovered_after_block_number_restart
 case_test_case "fec_send_repair_ahead" --id native --run fec_send_repair_ahead
 case_test_case "frame_type_bit_repair_sent" --id native --run frame_type_bit_repair_sent
 case_test_case "frame_type_bit_repair_received" --id native --run frame_type_bit_repair_received

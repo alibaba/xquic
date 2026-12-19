@@ -2339,6 +2339,29 @@ xqc_client_conn_handshake_finished(xqc_connection_t *conn, void *user_data, void
     }
 }
 
+#define XQC_TEST_CASE_FEC_BLOCK_NUMBER_RESTART 1600
+
+/*
+ * Case 1600: the client numbers the FEC blocks of the default mode from 100
+ * blocks before the restart of their numbers, which comes after more than
+ * three million blocks otherwise (xqc_fec_ctl_init_send_params()).
+ */
+static void
+xqc_client_fec_block_number_restart(xqc_connection_t *conn)
+{
+    uint32_t next_block;
+
+    if (g_test_case != XQC_TEST_CASE_FEC_BLOCK_NUMBER_RESTART
+        || conn->fec_ctl == NULL)
+    {
+        return;
+    }
+
+    next_block = XQC_FEC_MAX_BLOCK_NUM - 100 * XQC_BLOCK_MODE_LEN;
+    conn->fec_ctl->fec_send_block_num[XQC_DEFAULT_SIZE_REQ] = next_block;
+    printf("[fec-block-restart]|next_block:%u|\n", next_block);
+}
+
 int
 xqc_client_h3_conn_create_notify(xqc_h3_conn_t *conn, const xqc_cid_t *cid, void *user_data)
 {
@@ -2351,6 +2374,7 @@ xqc_client_h3_conn_create_notify(xqc_h3_conn_t *conn, const xqc_cid_t *cid, void
 
     user_conn->dgram_mss = xqc_h3_ext_datagram_get_mss(conn);
     user_conn->h3_conn = conn;
+    xqc_client_fec_block_number_restart(xqc_h3_conn_get_xqc_conn(conn));
 
     if (g_test_case == 904) {
         struct timeval tv = { 0, 1000 };

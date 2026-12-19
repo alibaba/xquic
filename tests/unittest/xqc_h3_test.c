@@ -4413,3 +4413,106 @@ xqc_test_h3_ext_bytestream_create_failure_keeps_stream_id(void)
 }
 
 #endif
+
+/*
+ * cli_bidi_streams counts the client-initiated bidirectional streams of a
+ * connection. A request or byte stream that xqc_h3_request_create() or
+ * xqc_h3_ext_bytestream_create() returns counts one; a creation that returns
+ * NULL gives the application no stream and counts none.
+ */
+void
+xqc_test_h3_bidi_stream_count(void)
+{
+    uint32_t          count;
+    const xqc_cid_t  *cid;
+    xqc_connection_t *conn;
+
+    conn = xqc_test_h3bs_connect(XQC_FALSE, &cid);
+    count = conn->cli_bidi_streams;
+    CU_ASSERT(xqc_h3_request_create(conn->engine, cid, NULL, NULL) != NULL);
+    CU_ASSERT(conn->cli_bidi_streams == count + 1);
+
+    /* a connection without the h3 extension refuses a byte stream */
+    count = conn->cli_bidi_streams;
+    CU_ASSERT(xqc_h3_ext_bytestream_create(conn->engine, cid, NULL) == NULL);
+    CU_ASSERT(conn->cli_bidi_streams == count);
+    xqc_engine_destroy(conn->engine);
+
+    conn = xqc_test_h3bs_connect(XQC_TRUE, &cid);
+    count = conn->cli_bidi_streams;
+    CU_ASSERT(xqc_h3_ext_bytestream_create(conn->engine, cid, NULL) != NULL);
+    CU_ASSERT(conn->cli_bidi_streams == count + 1);
+    xqc_engine_destroy(conn->engine);
+}
+
+#ifdef XQC_TEST_ALLOC_WRAP
+
+/*
+ * Creates a request, or a byte stream if byte_stream is set, on a new
+ * connection, with the h3 extension for a byte stream, while the allocation
+ * numbered n fails (xqc_alloc_wrap.h). Checks the count, and returns whether
+ * an allocation failed.
+ */
+static int
+xqc_test_h3_count_alloc_failure(xqc_bool_t byte_stream, long n)
+{
+    int               failed;
+    void             *created;
+    uint32_t          count;
+    const xqc_cid_t  *cid;
+    xqc_connection_t *conn;
+
+    conn = xqc_test_h3bs_connect(byte_stream, &cid);
+    count = conn->cli_bidi_streams;
+
+    xqc_test_alloc_failed = 0;
+    xqc_test_alloc_fail_at = n;
+    xqc_test_alloc_count = 0;
+    if (byte_stream) {
+        created = xqc_h3_ext_bytestream_create(conn->engine, cid, NULL);
+
+    } else {
+        created = xqc_h3_request_create(conn->engine, cid, NULL, NULL);
+    }
+    xqc_test_alloc_count = -1;
+    failed = xqc_test_alloc_failed;
+
+    if (created == NULL) {
+        CU_ASSERT(failed);
+        CU_ASSERT(conn->cli_bidi_streams == count);
+
+    } else {
+        CU_ASSERT(conn->cli_bidi_streams == count + 1);
+    }
+
+    xqc_engine_destroy(conn->engine);
+    return failed;
+}
+
+/*
+ * Each allocation of a request creation fails in turn, then each one of a
+ * byte stream creation. A failure to allocate the h3 stream, the request or
+ * byte stream, or the BIDI_STREAM_TYPE frame that starts a byte stream fails
+ * the creation. Each sweep ends with a creation in which nothing fails.
+ */
+void
+xqc_test_h3_bidi_stream_count_alloc_failures(void)
+{
+    long n;
+
+    for (n = 1; n < 1000; n++) {
+        if (!xqc_test_h3_count_alloc_failure(XQC_FALSE, n)) {
+            break;
+        }
+    }
+    CU_ASSERT(n > 1 && n < 1000);
+
+    for (n = 1; n < 1000; n++) {
+        if (!xqc_test_h3_count_alloc_failure(XQC_TRUE, n)) {
+            break;
+        }
+    }
+    CU_ASSERT(n > 1 && n < 1000);
+}
+
+#endif

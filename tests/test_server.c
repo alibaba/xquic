@@ -1145,9 +1145,12 @@ xqc_server_h3_conn_create_notify(xqc_h3_conn_t *h3_conn, const xqc_cid_t *cid, v
 {
 
     DEBUG;
-    /* user_conn_t *user_conn = (xqc_server_ctx_t*)conn_user_data; */
-
-    user_conn_t *user_conn = calloc(1, sizeof(user_conn_t));
+    /*
+     * the user_conn of xqc_server_accept(): xqc_h3_conn_set_user_data()
+     * below keeps it as the transport user data, and
+     * xqc_server_h3_conn_close_notify() frees it
+     */
+    user_conn_t *user_conn = (user_conn_t *)conn_user_data;
 
     user_conn->h3_conn = h3_conn;
 
@@ -2437,12 +2440,21 @@ xqc_server_accept(xqc_engine_t *engine, xqc_connection_t *conn, const xqc_cid_t 
 #endif
     }
 
+    /*
+     * xqc_server_refuse() frees user_conn only for an accepted connection:
+     * a refusal frees it here, and only an accepted connection gets it
+     */
+    if (g_test_case == 11) {
+        g_test_case = -1;
+        return -1;
+    }
+
     user_conn_t *user_conn = calloc(1, sizeof(*user_conn));
-    xqc_conn_set_transport_user_data(conn, user_conn);
 
     xqc_int_t ret = xqc_conn_get_peer_addr(conn, (struct sockaddr *)&user_conn->peer_addr,
                                            sizeof(user_conn->peer_addr), &user_conn->peer_addrlen);
     if (ret != XQC_OK) {
+        free(user_conn);
         return -1;
     }
 
@@ -2463,19 +2475,16 @@ xqc_server_accept(xqc_engine_t *engine, xqc_connection_t *conn, const xqc_cid_t 
         printf("test_701: reduced max_streams_bidi to 1 for next conn\n");
     }
 
-    if (g_test_case == 11) {
-        g_test_case = -1;
-        return -1;
-    }
-
     if (g_batch) {
         int ret = connect(ctx.fd, (struct sockaddr *)&user_conn->peer_addr, user_conn->peer_addrlen);
         if (ret != 0) {
             printf("connect error, errno: %d\n", get_sys_errno());
+            free(user_conn);
             return ret;
         }
     }
 
+    xqc_conn_set_transport_user_data(conn, user_conn);
     return 0;
 }
 

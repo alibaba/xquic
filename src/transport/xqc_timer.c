@@ -17,6 +17,7 @@ static const char * const timer_type_2_str[XQC_TIMER_N] = {
     [XQC_TIMER_PACING]          = "PACING",
     [XQC_TIMER_NAT_REBINDING]   = "NAT_REBINDING",
     [XQC_TIMER_PATH_IDLE]       = "PATH_IDLE",
+    [XQC_TIMER_PATH_MTU_VALIDATION] = "PATH_MTU_VALIDATION",
     [XQC_TIMER_PATH_DRAINING]   = "PATH_DRAINING",
 
     /* connection level (conn->conn_timer_manager->timer[XQC_TIMER_N]) */
@@ -126,6 +127,15 @@ xqc_timer_nat_rebinding_timeout(xqc_timer_type_t type, xqc_usec_t now, void *use
     xqc_send_ctl_t *send_ctl = (xqc_send_ctl_t *)user_data;
 
     xqc_path_rebinding_on_timeout(send_ctl->ctl_conn, send_ctl->ctl_path, now);
+}
+
+void
+xqc_timer_path_mtu_validation_timeout(xqc_timer_type_t type, xqc_usec_t now,
+                                      void *user_data)
+{
+    xqc_send_ctl_t *send_ctl = (xqc_send_ctl_t *)user_data;
+
+    xqc_path_mtu_validation_timeout(send_ctl->ctl_path, now);
 }
 
 void
@@ -404,6 +414,10 @@ xqc_timer_init(xqc_timer_manager_t *manager, xqc_log_t *log, void *user_data)
 
         } else if (type == XQC_TIMER_PATH_IDLE) {
             timer->timeout_cb = xqc_timer_path_idle_timeout;
+            timer->user_data = user_data;
+
+        } else if (type == XQC_TIMER_PATH_MTU_VALIDATION) {
+            timer->timeout_cb = xqc_timer_path_mtu_validation_timeout;
             timer->user_data = user_data;
 
         } else if (type == XQC_TIMER_PATH_DRAINING) {

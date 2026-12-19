@@ -194,6 +194,100 @@ xqc_generate_path_challenge_data(xqc_connection_t *conn, xqc_path_ctx_t *path)
                           path->path_challenge_data, XQC_PATH_CHALLENGE_DATA_LEN);
 }
 
+/*
+ * Validate the path MTU of a path whose peer address an unexpanded
+ * PATH_CHALLENGE validated: challenge it in a datagram expanded to 1200
+ * bytes, whose PATH_RESPONSE validates the path MTU, within the time of a
+ * path validation (RFC 9000 Sections 8.2.1, 8.2.3 and 8.2.4).
+ */
+static void
+xqc_path_challenge_mtu(xqc_path_ctx_t *path)
+{
+    xqc_connection_t *conn = path->parent_conn;
+    xqc_int_t         ret;
+
+    /*
+     * RFC 9000 Section 8.2.3: a PATH_RESPONSE to the unexpanded PATH_CHALLENGE
+     * still matches, but it validates the peer address only. A PTO sends it
+     * twice when no ACK told of its loss, and the PATH_RESPONSE to one copy
+     * comes after the one to the other validated the path.
+     */
+    xqc_memcpy(path->path_challenge_prev, path->path_challenge_data,
+               XQC_PATH_CHALLENGE_DATA_LEN);
+    path->path_challenge_prev_set = XQC_TRUE;
+
+    path->path_mtu_state = XQC_PATH_MTU_VALIDATING;
+    xqc_timer_set(&path->path_send_ctl->path_timer_manager,
+                  XQC_TIMER_PATH_MTU_VALIDATION, xqc_monotonic_timestamp(),
+                  xqc_path_get_validation_timeout(path));
+
+    ret = xqc_generate_path_challenge_data(conn, path);
+    if (ret == XQC_OK) {
+        ret = xqc_write_path_challenge_frame_to_packet(conn, path, XQC_FALSE);
+    }
+
+    /* the timer ends the validation without the PATH_CHALLENGE */
+    if (ret != XQC_OK) {
+        xqc_log(conn->log, XQC_LOG_ERROR,
+                "|path MTU challenge error|path:%ui|ret:%d|", path->path_id,
+                ret);
+    }
+}
+
+/*
+ * The time of a validation of the path MTU ran out with no PATH_RESPONSE to
+ * the expanded PATH_CHALLENGE. Its datagram may have arrived and only the
+ * PATH_RESPONSE been lost, which leaves no PATH_CHALLENGE in flight to send
+ * again, so, as for the MTU of a NAT rebinding, the path is challenged again,
+ * up to XQC_PATH_MTU_MAX_PROBE_RETRIES times, with the same data: a late
+ * PATH_RESPONSE to an earlier copy still validates the path MTU. After that,
+ * the path is taken not to carry datagrams of 1200 bytes, and the endpoint
+ * stops using it (RFC 9000 Section 14), as for a failed path validation, but
+ * for the only active path of the connection.
+ */
+void
+xqc_path_mtu_validation_timeout(xqc_path_ctx_t *path, xqc_usec_t now)
+{
+    xqc_connection_t *conn = path->parent_conn;
+    xqc_int_t         ret;
+
+    if (path->path_mtu_state != XQC_PATH_MTU_VALIDATING) {
+        return;
+    }
+
+    if (path->path_state == XQC_PATH_STATE_ACTIVE
+        && path->path_mtu_probe_retries < XQC_PATH_MTU_MAX_PROBE_RETRIES)
+    {
+        path->path_mtu_probe_retries++;
+        xqc_timer_set(&path->path_send_ctl->path_timer_manager,
+                      XQC_TIMER_PATH_MTU_VALIDATION, now,
+                      xqc_path_get_validation_timeout(path));
+        ret = xqc_write_path_challenge_frame_to_packet(conn, path, XQC_FALSE);
+        if (ret != XQC_OK) {
+            xqc_log(conn->log, XQC_LOG_ERROR,
+                    "|path MTU challenge error|path:%ui|ret:%d|", path->path_id,
+                    ret);
+        }
+
+        xqc_log(conn->log, XQC_LOG_DEBUG,
+                "|path MTU challenge again|path:%ui|retries:%ud|",
+                path->path_id, path->path_mtu_probe_retries);
+        return;
+    }
+
+    path->path_mtu_state = XQC_PATH_MTU_UNVALIDATED;
+    xqc_log(conn->log, XQC_LOG_INFO,
+            "|path MTU validation failed|path:%ui|state:%d|"
+            "active_path_count:%ud|",
+            path->path_id, path->path_state, conn->active_path_count);
+
+    if (path->path_state == XQC_PATH_STATE_ACTIVE
+        && conn->active_path_count >= 2)
+    {
+        xqc_path_immediate_close(path);
+    }
+}
+
 static void
 xqc_path_rebinding_add_recv(xqc_path_rebinding_t *rebinding, size_t bytes)
 {
@@ -221,16 +315,9 @@ xqc_path_rebinding_add_sent(xqc_path_rebinding_t *rebinding, size_t bytes)
 static uint64_t
 xqc_path_rebinding_remaining_budget(xqc_path_rebinding_t *rebinding)
 {
-    uint64_t limit;
-
-    if (rebinding->recv_bytes > XQC_MAX_UINT64_VALUE / 3) {
-        limit = XQC_MAX_UINT64_VALUE;
-
-    } else {
-        limit = rebinding->recv_bytes * 3;
-    }
-
-    return rebinding->sent_bytes < limit ? limit - rebinding->sent_bytes : 0;
+    return xqc_anti_amplification_budget(rebinding->recv_bytes,
+                                         rebinding->sent_bytes,
+                                         XQC_DEFAULT_ANTI_AMPLIFICATION_LIMIT);
 }
 
 
@@ -613,6 +700,8 @@ xqc_path_init(xqc_path_ctx_t *path, xqc_connection_t *conn)
     if (path->path_id == XQC_INITIAL_PATH_ID) {
         xqc_set_path_state(path, XQC_PATH_STATE_ACTIVE);
         conn->validated_path_count++;
+        /* the Initial packets of the handshake validate it */
+        path->path_mtu_state = XQC_PATH_MTU_VALIDATED;
 
     } else {
         /* write path challenge frame & send immediately */
@@ -1555,6 +1644,47 @@ xqc_path_get_validation_timeout(xqc_path_ctx_t *path)
     return 3 * xqc_max(current_pto, new_path_pto);
 }
 
+/*
+ * A PATH_RESPONSE echoing data arrived for the path: whether it echoes its
+ * PATH_CHALLENGE or the one before (RFC 9000 Section 8.2.3). The one
+ * before, unexpanded, validated the peer address already, and not the path
+ * MTU. The last one validates the peer address of a path being validated,
+ * or else, expanded, the path MTU that that validation left to validate.
+ */
+xqc_bool_t
+xqc_path_on_response(xqc_path_ctx_t *path, const unsigned char *data)
+{
+    xqc_connection_t *conn = path->parent_conn;
+
+    if (path->path_challenge_prev_set
+        && memcmp(path->path_challenge_prev, data, XQC_PATH_CHALLENGE_DATA_LEN)
+               == 0)
+    {
+        return XQC_TRUE;
+    }
+
+    if (memcmp(path->path_challenge_data, data, XQC_PATH_CHALLENGE_DATA_LEN)
+        != 0)
+    {
+        return XQC_FALSE;
+    }
+
+    if (path->path_state == XQC_PATH_STATE_VALIDATING) {
+        xqc_path_validate(path);
+
+    } else if (path->path_state == XQC_PATH_STATE_ACTIVE
+               && path->path_mtu_state != XQC_PATH_MTU_VALIDATED)
+    {
+        path->path_mtu_state = XQC_PATH_MTU_VALIDATED;
+        xqc_timer_unset(&path->path_send_ctl->path_timer_manager,
+                        XQC_TIMER_PATH_MTU_VALIDATION);
+        xqc_log(conn->log, XQC_LOG_DEBUG, "|path MTU validated|path:%ui|",
+                path->path_id);
+    }
+
+    return XQC_TRUE;
+}
+
 void
 xqc_path_validate(xqc_path_ctx_t *path)
 {
@@ -1566,6 +1696,19 @@ xqc_path_validate(xqc_path_ctx_t *path)
         xqc_timer_set(&path->path_send_ctl->path_timer_manager,
                       XQC_TIMER_PATH_IDLE, xqc_monotonic_timestamp(),
                       xqc_path_get_idle_timeout(path) * 1000);
+
+        /*
+         * RFC 9000 Section 8.2.3: a PATH_CHALLENGE that the anti-amplification
+         * limit kept from being expanded validated the peer address, not the
+         * path MTU: validate it again with an expanded datagram.
+         */
+        if (path->path_challenge_unpadded) {
+            path->path_challenge_unpadded = XQC_FALSE;
+            xqc_path_challenge_mtu(path);
+
+        } else {
+            path->path_mtu_state = XQC_PATH_MTU_VALIDATED;
+        }
 
         xqc_log(conn->log, XQC_LOG_DEBUG, 
                 "|path validated|path_id:%ui|validated_path_count:%ud|", 

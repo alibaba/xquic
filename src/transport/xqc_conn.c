@@ -2361,6 +2361,8 @@ xqc_path_send_burst_packets(xqc_connection_t *conn, xqc_path_ctx_t *path,
     xqc_list_head_t  *pos, *next;
     xqc_send_ctl_t   *send_ctl = path->path_send_ctl;
     uint32_t          total_bytes_to_send = 0;
+    /* the datagrams of the burst, AEAD tags included, as ctl_bytes_send */
+    size_t total_datagram_bytes = 0;
 
     /* process packets */
     xqc_usec_t now = xqc_monotonic_timestamp();
@@ -2376,10 +2378,14 @@ xqc_path_send_burst_packets(xqc_connection_t *conn, xqc_path_ctx_t *path,
             }
 
             /* check the anti-amplification limit, will allow a bit larger than 3x received */
-            if (xqc_send_ctl_check_anti_amplification(send_ctl, total_bytes_to_send)) {
+            if (!xqc_send_ctl_amplification_allows(send_ctl, packet_out,
+                                                   total_datagram_bytes))
+            {
                 xqc_log(conn->log, XQC_LOG_INFO,
-                        "|blocked by anti amplification limit|total_sent:%ui|3*total_recv:%ui|",
-                        send_ctl->ctl_bytes_send + total_bytes_to_send, 3 * send_ctl->ctl_bytes_recv);
+                        "|blocked by anti amplification limit"
+                        "|total_sent:%ui|3*total_recv:%ui|",
+                        send_ctl->ctl_bytes_send + total_datagram_bytes,
+                        3 * send_ctl->ctl_bytes_recv);
                 break;
             }
 
@@ -2406,6 +2412,7 @@ xqc_path_send_burst_packets(xqc_connection_t *conn, xqc_path_ctx_t *path,
             }
 
             total_bytes_to_send += packet_out->po_used_size;
+            total_datagram_bytes += iov_array[burst_cnt].iov_len;
 
         } else {
             xqc_memcpy(iov_array[burst_cnt].iov_base, packet_out->po_buf, packet_out->po_used_size);
@@ -2507,7 +2514,7 @@ xqc_path_send_packets(xqc_connection_t *conn, xqc_path_ctx_t *path,
         }
 
         /* check the anti-amplification limit, will allow a bit larger than 3x received */
-        if (xqc_send_ctl_check_anti_amplification(send_ctl, 0)) {
+        if (!xqc_send_ctl_amplification_allows(send_ctl, packet_out, 0)) {
             xqc_log(conn->log, XQC_LOG_INFO,
                     "|blocked by anti amplification limit|total_sent:%ui|3*total_recv:%ui|",
                     send_ctl->ctl_bytes_send, 3 * send_ctl->ctl_bytes_recv);
@@ -4967,7 +4974,11 @@ xqc_conn_next_wakeup_time(xqc_connection_t *conn)
     xqc_usec_t wakeup_time;
     xqc_timer_t *timer;
 
-    for (xqc_timer_type_t type = 0; type < XQC_TIMER_N; ++type) {
+    /*
+     * A connection sets the timers of the connection level and a path those
+     * of the path level: check those only, as this runs at every pass.
+     */
+    for (xqc_timer_type_t type = XQC_TIMER_PATH_N; type < XQC_TIMER_N; ++type) {
         timer = &conn->conn_timer_manager.timer[type];
         if (timer->timer_is_set) {
             min_time = xqc_min(min_time, timer->expire_time);
@@ -4999,7 +5010,7 @@ xqc_conn_next_wakeup_time(xqc_connection_t *conn)
             continue;
         }
 
-        for (xqc_timer_type_t type = 0; type < XQC_TIMER_N; ++type) {
+        for (xqc_timer_type_t type = 0; type < XQC_TIMER_PATH_N; ++type) {
             timer = &path->path_send_ctl->path_timer_manager.timer[type];
             if (timer->timer_is_set) {
                 min_time = xqc_min(min_time, timer->expire_time);

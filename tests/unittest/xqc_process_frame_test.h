@@ -20,6 +20,8 @@ void xqc_test_path_challenge_stream_tail_normal(void);
 void xqc_test_path_challenge_stream_tail_budget_full(void);
 void xqc_test_path_challenge_truncated_tail_budget_full(void);
 
+void xqc_test_unknown_frame_type(void);
+
 void xqc_test_multipath_frames_require_negotiation(void);
 
 void xqc_test_multipath_version_requires_negotiation(void);

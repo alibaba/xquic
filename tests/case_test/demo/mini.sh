@@ -45,14 +45,16 @@ mini_client_request_check()
     ! grep -q '\[error\]' stdlog
 }
 
-# Run mini_client without a server, then check that it printed the given
-# error and exited with status 1 before it sent a request.
+# Run mini_client without a server, stopping one that an earlier case left
+# running, then check that it printed the given error and exited with
+# status 1 before it sent a request.
 mini_client_setup_error_check()
 {
     local name="$1"
     local message="$2"
     local status=0
 
+    case_test_stop_server
     mini_client_run || status=$?
     case_test_snapshot_case_logs "${name}"
     mini_remove_files

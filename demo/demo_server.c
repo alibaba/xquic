@@ -1890,7 +1890,7 @@ main(int argc, char *argv[])
     xqc_demo_svr_init_ctx(ctx, args);
 
     /* engine event */
-    struct event_base *eb = event_base_new();
+    struct event_base *eb = xqc_demo_event_base_new();
     ctx->ev_engine = event_new(eb, -1, 0, xqc_demo_svr_engine_callback, ctx);
     ctx->eb = eb;
 #ifdef XQC_ENABLE_WEBTRANSPORT_INTEROP

@@ -3591,7 +3591,7 @@ main(int argc, char *argv[])
     xqc_demo_cli_init_ctx(ctx, args);
 
     /* engine event */
-    ctx->eb = event_base_new();
+    ctx->eb = xqc_demo_event_base_new();
     ctx->ev_engine = event_new(ctx->eb, -1, 0, xqc_demo_cli_engine_callback, ctx);
 #ifdef XQC_ENABLE_WEBTRANSPORT_INTEROP
     if (xqc_demo_wt_app_is_interop()) {

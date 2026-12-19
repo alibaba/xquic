@@ -118,6 +118,9 @@ xqc_timer_pacing_timeout(xqc_timer_type_t type, xqc_usec_t now, void *user_data)
 
     xqc_pacing_t *pacing = &send_ctl->ctl_pacing;
     xqc_pacing_on_timeout(pacing);
+
+    /* the pacer holds nothing back until it defers another packet */
+    send_ctl->ctl_is_pacing_limited = 0;
 }
 
 void

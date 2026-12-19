@@ -13,6 +13,9 @@
  * A connection that xqc_connect() or xqc_h3_connect() cannot queue, when
  * the engine's active queue cannot grow, must be destroyed rather than
  * left behind.
+ *
+ * A stream whose creation fails must not reach the application's
+ * callbacks, which would free the user data that the caller still owns.
  */
 
 #include <CUnit/CUnit.h>
@@ -528,6 +531,79 @@ xqc_test_client_connect_active_queue_full(void)
     xqc_test_af_active_queue_full(&config, 1);
 }
 
+static int  g_af_stream_created, g_af_stream_closed;
+static char g_af_stream_data; /* the user data of the stream created */
+
+static int
+xqc_test_af_stream_create_notify(xqc_stream_t *stream, void *user_data)
+{
+    g_af_stream_created++;
+    return 0;
+}
+
+static int
+xqc_test_af_stream_close_notify(xqc_stream_t *stream, void *user_data)
+{
+    CU_ASSERT(user_data == &g_af_stream_data);
+    g_af_stream_closed++;
+    return 0;
+}
+
+/*
+ * Each allocation of xqc_stream_create() fails in turn, the one that
+ * records the stream in its connection included: a creation that fails
+ * calls neither stream callback, and leaves nothing allocated once the
+ * engine is destroyed. The sweep ends with a run in which nothing fails:
+ * the stream is created, then closed once with its connection.
+ */
+void
+xqc_test_stream_create_alloc_failures(void)
+{
+    long                      n;
+    int                       run;
+    xqc_engine_t             *engine;
+    const xqc_cid_t          *cid;
+    xqc_stream_t             *stream;
+    xqc_app_proto_callbacks_t ap = {{NULL}, {NULL}};
+
+    ap.stream_cbs.stream_create_notify = xqc_test_af_stream_create_notify;
+    ap.stream_cbs.stream_close_notify = xqc_test_af_stream_close_notify;
+
+    /* the first run makes the allocations made once per process */
+    for (n = 0, run = 0; n < 1000; n++, run++) {
+        xqc_test_alloc_live = 0;
+        xqc_test_alloc_tracking = run > 0;
+        engine = xqc_test_af_engine(XQC_ENGINE_CLIENT);
+        CU_ASSERT_FATAL(engine != NULL);
+        xqc_engine_register_alpn(engine, "transport", 9, &ap, NULL);
+        cid = xqc_test_af_connect(engine);
+        CU_ASSERT_FATAL(cid != NULL);
+
+        g_af_stream_created = 0;
+        g_af_stream_closed = 0;
+        xqc_test_alloc_failed = 0;
+        xqc_test_alloc_fail_at = n;
+        xqc_test_alloc_count = 0;
+        stream = xqc_stream_create(engine, cid, NULL, &g_af_stream_data);
+        xqc_test_alloc_count = -1;
+        CU_ASSERT(stream != NULL || xqc_test_alloc_failed);
+        CU_ASSERT(g_af_stream_created == (stream != NULL));
+        CU_ASSERT(g_af_stream_closed == 0);
+
+        xqc_engine_destroy(engine);
+        CU_ASSERT(g_af_stream_closed == (stream != NULL));
+        xqc_test_alloc_tracking = 0;
+        if (run > 0) {
+            CU_ASSERT(xqc_test_alloc_live == 0);
+        }
+        if (run > 0 && !xqc_test_alloc_failed) {
+            /* nothing failed: the sweep is over */
+            break;
+        }
+    }
+    CU_ASSERT(n > 1 && n < 1000);
+}
+
 #endif
 
 #ifndef XQC_TEST_ALLOC_SWEEP
@@ -564,6 +640,12 @@ void
 xqc_test_client_connect_active_queue_full(void)
 {
     /* counts allocations through the linker's --wrap */
+}
+
+void
+xqc_test_stream_create_alloc_failures(void)
+{
+    /* needs the linker's --wrap (see tests/CMakeLists.txt) */
 }
 
 #endif

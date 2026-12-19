@@ -1228,16 +1228,13 @@ xqc_test_pair_addr(struct sockaddr_in *addr, uint16_t port)
 }
 
 /*
- * A client and a server engine connected in memory with settings, both
- * done with the handshake, or NULL. Their engine timers never fire: a test
- * runs an engine when it wants to, and moves the datagrams itself.
+ * A client and a server engine for a test pair, not connected yet, or NULL:
+ * a test can change their configuration before xqc_test_pair_handshake().
  */
 xqc_test_pair_t *
-xqc_test_pair_connect(const xqc_conn_settings_t *settings)
+xqc_test_pair_create(void)
 {
-    xqc_test_pair_t      *pair;
-    xqc_conn_ssl_config_t conn_ssl_config;
-    const xqc_cid_t      *cid;
+    xqc_test_pair_t *pair;
 
     pair = xqc_calloc(1, sizeof(xqc_test_pair_t));
     if (pair == NULL) {
@@ -1251,8 +1248,25 @@ xqc_test_pair_connect(const xqc_conn_settings_t *settings)
     pair->server.engine
         = xqc_test_pair_engine(XQC_ENGINE_SERVER, &pair->server);
     if (pair->client.engine == NULL || pair->server.engine == NULL) {
-        goto fail;
+        xqc_test_pair_destroy(pair);
+        return NULL;
     }
+
+    return pair;
+}
+
+/*
+ * The client of the pair connects to the server with settings, in memory:
+ * whether both are done with the handshake. Their engine timers never fire:
+ * a test runs an engine when it wants to, and moves the datagrams itself.
+ */
+xqc_bool_t
+xqc_test_pair_handshake(xqc_test_pair_t           *pair,
+                        const xqc_conn_settings_t *settings)
+{
+    xqc_conn_ssl_config_t conn_ssl_config;
+    const xqc_cid_t      *cid;
+
     xqc_server_set_conn_settings(pair->server.engine, settings);
 
     memset(&conn_ssl_config, 0, sizeof(conn_ssl_config));
@@ -1260,21 +1274,30 @@ xqc_test_pair_connect(const xqc_conn_settings_t *settings)
                       &conn_ssl_config, (struct sockaddr *)&pair->server.addr,
                       sizeof(pair->server.addr), "transport", &pair->client);
     if (cid == NULL) {
-        goto fail;
+        return XQC_FALSE;
     }
 
     xqc_test_pair_exchange(pair);
-    if (pair->client.conn == NULL || pair->server.conn == NULL
-        || !(pair->client.conn->conn_flag & XQC_CONN_FLAG_HANDSHAKE_CONFIRMED)
-        || !(pair->server.conn->conn_flag & XQC_CONN_FLAG_HANDSHAKE_CONFIRMED))
-    {
-        goto fail;
-    }
-    return pair;
+    return pair->client.conn != NULL && pair->server.conn != NULL
+           && xqc_conn_is_handshake_confirmed(pair->client.conn)
+           && xqc_conn_is_handshake_confirmed(pair->server.conn);
+}
 
-fail:
-    xqc_test_pair_destroy(pair);
-    return NULL;
+/*
+ * A client and a server engine connected in memory with settings, both
+ * done with the handshake, or NULL (xqc_test_pair_handshake()).
+ */
+xqc_test_pair_t *
+xqc_test_pair_connect(const xqc_conn_settings_t *settings)
+{
+    xqc_test_pair_t *pair = xqc_test_pair_create();
+
+    if (pair != NULL && !xqc_test_pair_handshake(pair, settings)) {
+        xqc_test_pair_destroy(pair);
+        pair = NULL;
+    }
+
+    return pair;
 }
 
 /* to receives the datagrams that from has written since its last delivery */

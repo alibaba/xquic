@@ -947,6 +947,11 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite, "xqc_test_flow_ctl_fin_blocked",
                         xqc_test_flow_ctl_fin_blocked)
         || !CU_add_test(pSuite, "xqc_test_recv_record", xqc_test_recv_record)
+        || !CU_add_test(pSuite, "xqc_test_recv_record_del_keeps_largest",
+                        xqc_test_recv_record_del_keeps_largest)
+        || !CU_add_test(pSuite,
+                        "xqc_test_recv_record_largest_pn_after_reordering",
+                        xqc_test_recv_record_largest_pn_after_reordering)
         || !CU_add_test(pSuite, "xqc_test_recv_timestamps_range_flag",
                         xqc_test_recv_timestamps_range_flag)
         || !CU_add_test(pSuite, "xqc_test_ack_timer_late_event_loop",
@@ -1066,6 +1071,8 @@ main(int argc, char *argv[])
                         xqc_test_coalesced_initial_datagram_minimum)
         || !CU_add_test(pSuite, "xqc_test_coalesced_initial_datagram_too_small",
                         xqc_test_coalesced_initial_datagram_too_small)
+        || !CU_add_test(pSuite, "xqc_test_packet_decode_after_ranges_deleted",
+                        xqc_test_packet_decode_after_ranges_deleted)
         || !CU_add_test(pSuite, "xqc_test_parse_uint32_high_bytes",
                         xqc_test_parse_uint32_high_bytes)
         || !CU_add_test(pSuite, "xqc_test_transport_params",

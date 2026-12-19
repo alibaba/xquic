@@ -1410,6 +1410,12 @@ main(int argc, char *argv[])
                         xqc_test_h3_missing_settings)
         || !CU_add_test(pSuite, "xqc_test_h3_request_frame_unexpected",
                         xqc_test_h3_request_frame_unexpected)
+        || !CU_add_test(pSuite, "xqc_test_h3_request_fin_between_frames",
+                        xqc_test_h3_request_fin_between_frames)
+        || !CU_add_test(pSuite, "xqc_test_h3_request_fin_inside_frame",
+                        xqc_test_h3_request_fin_inside_frame)
+        || !CU_add_test(pSuite, "xqc_test_h3_request_fin_after_blocked_headers",
+                        xqc_test_h3_request_fin_after_blocked_headers)
         || !CU_add_test(pSuite, "xqc_test_h3_data_after_headers_accepted",
                         xqc_test_h3_data_after_headers_accepted)
         || !CU_add_test(pSuite, "xqc_test_h3_data_before_headers_rejected",
@@ -1533,9 +1539,12 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite, "xqc_test_dgram_mss_zero_notified_once",
                         xqc_test_dgram_mss_zero_notified_once)
         || !CU_add_test(pSuite, "xqc_test_h3_ext_frame", xqc_test_h3_ext_frame)
-        || !CU_add_test(pSuite,
-                        "xqc_test_h3_ext_bytestream_read_frees_message",
+        || !CU_add_test(pSuite, "xqc_test_h3_ext_bytestream_read_frees_message",
                         xqc_test_h3_ext_bytestream_read_frees_message)
+        || !CU_add_test(pSuite, "xqc_test_h3_ext_bytestream_fin_inside_frame",
+                        xqc_test_h3_ext_bytestream_fin_inside_frame)
+        || !CU_add_test(pSuite, "xqc_test_h3_ext_first_frame_cut_by_fin",
+                        xqc_test_h3_ext_first_frame_cut_by_fin)
 #ifdef XQC_TEST_MOQ
         || !CU_add_test(pSuite, "xqc_test_moq_loc_video_timestamp",
                         xqc_test_moq_loc_video_timestamp)

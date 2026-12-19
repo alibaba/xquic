@@ -548,6 +548,12 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_conn_sched_min_srtt_skips_inactive_paths",
                         xqc_test_conn_sched_min_srtt_skips_inactive_paths)
+        || !CU_add_test(pSuite,
+                        "xqc_test_conn_sched_backup_keeps_mid_available",
+                        xqc_test_conn_sched_backup_keeps_mid_available)
+        || !CU_add_test(pSuite,
+                        "xqc_test_conn_sched_backup_leaves_low_available",
+                        xqc_test_conn_sched_backup_leaves_low_available)
         /* RFC 9000 §20.1 CRYPTO_ERROR dynamic construction */
         || !CU_add_test(pSuite,
                         "xqc_test_conn_tls_error_cb_constructs_crypto_error",

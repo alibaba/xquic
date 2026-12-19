@@ -24,16 +24,16 @@ xqc_h3_headers_realloc_buf(xqc_http_headers_t *headers, size_t capacity)
         return -XQC_H3_EPARAM;
     }
 
-    xqc_http_header_t *old = headers->headers;
-
-    headers->headers = xqc_malloc(sizeof(xqc_http_header_t) * capacity);
-    if (headers->headers == NULL) {
+    /* on failure, the headers keep those already decoded, for their owner */
+    xqc_http_header_t *buf = xqc_malloc(sizeof(xqc_http_header_t) * capacity);
+    if (buf == NULL) {
         return -XQC_H3_EMALLOC;
     }
 
+    memcpy(buf, headers->headers, headers->count * sizeof(xqc_http_header_t));
+    xqc_free(headers->headers);
+    headers->headers = buf;
     headers->capacity = capacity;
-    memcpy(headers->headers, old, headers->count * sizeof(xqc_http_header_t));
-    xqc_free(old);
 
     return XQC_OK;
 }

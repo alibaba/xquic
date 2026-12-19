@@ -99,18 +99,22 @@ xqc_decoder_name_index(xqc_decoder_t *dec, xqc_flag_t t, uint64_t idx, xqc_var_b
 xqc_int_t
 xqc_decoder_copy_header(xqc_http_header_t *hdr, xqc_var_buf_t *name, xqc_var_buf_t *value)
 {
-    hdr->name.iov_len = name->data_len;
+    /*
+     * Make room for both terminators before taking over either buffer: on
+     * failure, both stay with the decoding context, which frees them.
+     */
     xqc_int_t ret = xqc_var_buf_save_prepare(name, 1);
     if (ret != XQC_OK) {
         return ret;
     }
-    hdr->name.iov_base = xqc_var_buf_take_over(name);
-
-    hdr->value.iov_len = value->data_len;
     ret = xqc_var_buf_save_prepare(value, 1);
     if (ret != XQC_OK) {
         return ret;
     }
+
+    hdr->name.iov_len = name->data_len;
+    hdr->name.iov_base = xqc_var_buf_take_over(name);
+    hdr->value.iov_len = value->data_len;
     hdr->value.iov_base = xqc_var_buf_take_over(value);
 
     *((unsigned char *)hdr->name.iov_base + hdr->name.iov_len) = '\0';

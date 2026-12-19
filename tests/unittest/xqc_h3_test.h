@@ -10,6 +10,8 @@ void xqc_test_h3_optional_frame_accepted(void);
 void xqc_test_h3_optional_frame_errors(void);
 void xqc_test_h3_single_vint_frame_valid();
 void xqc_test_h3_single_vint_frame_length_error();
+void xqc_test_h3_push_promise_push_id_length(void);
+void xqc_test_h3_push_promise_payload_limit(void);
 void xqc_test_stream();
 void xqc_test_ins();
 void xqc_test_rep();
@@ -68,6 +70,7 @@ void xqc_test_h3_data_before_headers_rejected();
 /* issue #849: RFC 9114 §7.2.5 PUSH_PROMISE sender role */
 void xqc_test_h3_server_reserved_request_frame_accepted();
 void xqc_test_h3_server_push_promise_rejected();
+void xqc_test_h3_push_promise_push_id_truncated(void);
 
 /* issue #746: RFC 9114 §4.2 forbidden connection-specific headers */
 void xqc_test_h3_message_error_enum();

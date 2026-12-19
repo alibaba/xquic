@@ -1231,6 +1231,12 @@ main(int argc, char *argv[])
                         xqc_test_new_token_frame_without_save_token)
         || !CU_add_test(pSuite, "xqc_test_conn_close_reason_truncated",
                         xqc_test_conn_close_reason_truncated)
+        || !CU_add_test(pSuite, "xqc_test_path_abandon_reason_phrase",
+                        xqc_test_path_abandon_reason_phrase)
+        || !CU_add_test(pSuite, "xqc_test_path_abandon_reason_past_packet",
+                        xqc_test_path_abandon_reason_past_packet)
+        || !CU_add_test(pSuite, "xqc_test_frame_length_past_packet",
+                        xqc_test_frame_length_past_packet)
         || !CU_add_test(pSuite, "xqc_test_conn_close_valid_packet_types",
                         xqc_test_conn_close_valid_packet_types)
         || !CU_add_test(pSuite,
@@ -1622,6 +1628,9 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_multipath_ping_at_round_end_conn_closing",
                         xqc_test_multipath_ping_at_round_end_conn_closing)
+        || !CU_add_test(pSuite,
+                        "xqc_test_multipath_abandon_reason_past_buffered",
+                        xqc_test_multipath_abandon_reason_past_buffered)
         || !CU_add_test(pSuite, "xqc_test_send_ctl_update_rtt_ack_delay_cap",
                         xqc_test_send_ctl_update_rtt_ack_delay_cap)
         || !CU_add_test(pSuite,

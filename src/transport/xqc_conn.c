@@ -4617,8 +4617,11 @@ xqc_conn_process_stream_credit(xqc_connection_t *conn)
     }
 
     uint8_t mask = conn->stream_credit_notify_mask;
+    if (mask == 0) {
+        return;
+    }
     conn->stream_credit_notify_mask = 0;
-    if (conn->stream_credit_notify == NULL || mask == 0) {
+    if (conn->stream_credit_notify == NULL) {
         return;
     }
     if ((mask & XQC_STREAM_CREDIT_NOTIFY_UNI)

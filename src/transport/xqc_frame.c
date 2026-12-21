@@ -350,6 +350,14 @@ xqc_process_frames(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
 {
     xqc_int_t ret;
     unsigned char *last_pos = NULL;
+    /*
+     * Every frame type of RFC 9000 Section 12.4 Table 3 may travel in a 1RTT
+     * packet, and a FEC recovered packet is processed as 1RTT, so only Initial,
+     * Handshake and 0-RTT packets need the check, and they need it per frame.
+     */
+    xqc_bool_t check_frame_types
+        = packet_in->pi_pkt.pkt_type != XQC_PTYPE_SHORT_HEADER
+          && (packet_in->pi_flag & XQC_PIF_FEC_RECOVERED) == 0;
 #ifdef XQC_PING_ATTACK_PROTECT
     xqc_bool_t first_server_initial;
 
@@ -364,12 +372,13 @@ xqc_process_frames(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
         last_pos = packet_in->pos;
 
         unsigned char *pos = packet_in->pos;
-        unsigned char *end = packet_in->last;
-        ssize_t frame_type_len;
-        uint64_t frame_type = 0;
-        frame_type_len = xqc_vint_read(pos, end, &frame_type);
-        if (frame_type_len < 0) {
-            return -XQC_EVINTREAD;
+        uint64_t       frame_type = *pos;
+        if (frame_type > XQC_VINT_MASK) {
+            uint64_t decoded_type;
+            if (xqc_vint_read(pos, packet_in->last, &decoded_type) < 0) {
+                return -XQC_EVINTREAD;
+            }
+            frame_type = decoded_type;
         }
 
         if (conn->conn_state == XQC_CONN_STATE_CLOSING) {
@@ -396,9 +405,11 @@ xqc_process_frames(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
 
         xqc_log(conn->log, XQC_LOG_DEBUG, "|frame_type:%xL|", frame_type);
 
-        ret = xqc_validate_frame_type_in_pkt(conn, packet_in, frame_type);
-        if (ret != XQC_OK) {
-            return ret;
+        if (check_frame_types) {
+            ret = xqc_validate_frame_type_in_pkt(conn, packet_in, frame_type);
+            if (ret != XQC_OK) {
+                return ret;
+            }
         }
 
         switch (frame_type) {

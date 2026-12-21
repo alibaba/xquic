@@ -10,6 +10,8 @@ void xqc_test_multipath_mark_path_refused_no_wakeup(void);
 void xqc_test_multipath_mark_at_round_end_sent(void);
 void xqc_test_multipath_mark_at_round_end_unchanged(void);
 void xqc_test_multipath_mark_in_destroy_refused(void);
+void xqc_test_multipath_qlog_frames(void);
+void xqc_test_multipath_qlog_loss(void);
 void xqc_test_multipath_path_events(void);
 void xqc_test_multipath_challenge_retry(void);
 void xqc_test_multipath_close_path_at_round_end_sent(void);

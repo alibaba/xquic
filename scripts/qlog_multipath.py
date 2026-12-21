@@ -1,5 +1,6 @@
 """Contained JSON export for draft-huitema-quic-qlog-multipath-00."""
 
+from collections import OrderedDict
 import datetime
 import re
 import sys
@@ -116,34 +117,204 @@ def state_data(name, fields):
     return data
 
 
-def event_from_line(match, line):
-    timestamp, tag, _ = match.groups()
-    name = NAMES.get(tag, tag)
-    if name not in EVENTS:
-        return None
-    if not line.rstrip().endswith("|"):
+ERRORS = dict(enumerate((
+    "no_error", "internal_error", "connection_refused", "flow_control_error",
+    "stream_limit_error", "stream_state_error", "final_size_error",
+    "frame_encoding_error", "transport_parameter_error", "connection_id_limit_error",
+    "protocol_violation", "invalid_token", "application_error", "crypto_buffer_exceeded",
+    "key_update_error", "aead_limit_reached", "no_viable_path",
+)))
+ERRORS.update({
+    0x3e: "application_abandon_path", 0x3e75: "path_resource_limit_reached",
+    0x3e76: "path_unstable_or_poor", 0x3e77: "no_cid_available_for_path",
+})
+ECN = ("ect0", "ect1", "ce")
+
+
+def frame_data(fields):
+    kind = fields["frame_type"]
+    frame = {"frame_type": kind}
+    if kind == "stream":
+        for key in ("stream_id", "offset"):
+            frame[key] = number(fields, key)
+        frame["raw"] = {"length": number(fields, "length")}
+        frame["fin"] = choice(fields, "fin", ("0", "1")) == "1"
+        return frame
+    if kind in ("max_path_id", "paths_blocked"):
+        key = "maximum" if kind == "max_path_id" else "limit"
+        frame[key] = number(fields, key, 32)
+        return frame
+
+    frame["path_id"] = number(fields, "frame_path_id", 32)
+    if kind == "path_ack":
+        if "ack_delay_us" in fields:
+            frame["ack_delay"] = number(fields, "ack_delay_us", 64) / 1000
+        if any(key in fields for key in ECN) or fields.get("ecn") == "1":
+            for key in ECN:
+                frame[key] = number(fields, key)
+    elif kind == "path_abandon":
+        code = number(fields, "error_code")
+        error = ERRORS.get(code, "unknown")
+        if 0x100 <= code <= 0x1ff:
+            error = f"crypto_error_{code:#x}"
+        if error == "unknown":
+            frame["error_code"] = code
+        frame["error"] = error
+    elif kind == "path_cids_blocked":
+        frame["next_sequence_number"] = number(fields, "next_sequence_number")
+    elif kind in ("path_status_available", "path_status_backup",
+                  "path_new_connection_id", "path_retire_connection_id"):
+        frame["sequence_number"] = number(fields, "sequence_number")
+        if kind == "path_new_connection_id":
+            frame["retire_prior_to"] = number(fields, "retire_prior_to")
+            cid = fields["connection_id"]
+            if not re.fullmatch(r"(?:[a-fA-F0-9]{2}){1,20}", cid):
+                raise ValueError("invalid connection_id")
+            frame["connection_id"] = cid.lower()
+            frame["connection_id_length"] = len(cid) // 2
+    else:
+        raise ValueError("unsupported frame_type")
+    return frame
+
+
+class FrameLog:
+    """Bounded per-connection history. A missing link never implies adjacency."""
+
+    MAX_RECORDS = 4096
+    MAX_RANGES = 64  # XQC_MAX_ACK_RANGE_CNT
+
+    def __init__(self):
+        """Start a connection with no frame history or pending ACK ranges."""
+        self.history = OrderedDict()
+        self.ranges = OrderedDict()
+        self.last_id = 0
+
+    def frames(self, tail, identity):
+        frames = []
+        cut = None
+        while tail:
+            if tail not in self.history:
+                raise ValueError("incomplete frame chain")
+            tail, source, start, frame = self.history[tail]
+            if source != identity:
+                raise ValueError("packet or direction mismatch")
+            if frame is None:  # A copy after ACK removal.
+                cut = start if cut is None else min(cut, start)
+            elif start is None or cut is None or start < cut:
+                frames.append(frame)
+                # Appending to a STREAM rewrites the same byte position.
+                cut = start
+        return frames[::-1]
+
+    def consume(self, fields, location):
+        key = number(fields, "id", 64)
+        op = choice(fields, "op", ("range", "copy", "created", "parsed"))
+        if key <= self.last_id:
+            self.history.pop(key, None)
+            raise ValueError("reused frame id")
+        if op == "range":
+            if len(self.ranges) >= self.MAX_RANGES and key not in self.ranges:
+                self.ranges.popitem(last=False)
+            ranges = self.ranges.setdefault(key, {})
+            index = number(fields, "index")
+            low, high = number(fields, "low"), number(fields, "high")
+            if index >= self.MAX_RANGES or low > high or index in ranges:
+                self.ranges.pop(key)
+                raise ValueError("invalid ACK range")
+            ranges[index] = [low] if low == high else [low, high]
+            return None
+
+        self.last_id = key
+        prev = number(fields, "prev", 64)
+        if prev >= key or fields.get("mp_ready") != "1":
+            raise ValueError("invalid frame link or negotiation")
+        if len(self.history) >= self.MAX_RECORDS:
+            self.history.popitem(last=False)
+        if op == "copy":
+            number(fields, "event_path_id", 32)
+            cut = number(fields, "cut", 32)
+            self.history[key] = (prev, "created", cut, None)
+            if choice(fields, "retransmit", ("0", "1")) == "1":
+                frames = self.frames(key, "created")
+                if frames:
+                    return "marked_for_retransmit", {"frames": frames}
+            return None
+
+        frame = frame_data(fields)
+        if frame["frame_type"] == "path_ack" and "range_count" in fields:
+            count = number(fields, "range_count")
+            ranges = self.ranges.pop(key, {})
+            if count and len(ranges) == count and max(ranges) == count - 1:
+                frame["acked_ranges"] = sorted(ranges.values())
+            else:
+                print(f"{location}: incomplete ACK ranges", file=sys.stderr)
+        data = {"frames": [frame]}
+        if op == "parsed":
+            packet = number(fields, "pkt_num")
+            data["packet_numbers"] = [packet]
+            identity = (number(fields, "event_path_id", 32), packet)
+            start = None
+        else:
+            identity = "created"
+            start = number(fields, "start", 32)
+        self.history[key] = (prev, identity, start, frame)
+        return "frames_" + op, data
+
+
+def record_fields(line, start):
+    if len(line.rstrip("\r\n")) > 2048 or not line.rstrip().endswith("|"):
         raise ValueError("truncated record")
     fields = {}
-    for field in line[match.end():].strip().split("|"):
+    for field in line[start:].strip().split("|"):
         key, sep, value = field.partition(":")
         if sep:
             if key in fields:
                 raise ValueError(f"duplicate {key}")
             fields[key] = value
+    return fields
 
+
+def attach_packet_frames(event, fields, log, location):
+    try:
+        if log is None:
+            raise ValueError("missing frame history")
+        data = event["data"]
+        identity = "created"
+        if event["name"] == "quic:packet_received":
+            identity = (event["path_id"], data["header"]["packet_number"])
+        frames = log.frames(number(fields, "mp_frame_id", 64), identity)
+        if frames:
+            data["frames"] = frames
+    except (KeyError, ValueError) as exc:
+        print(f"{location}: cannot associate frames: {exc}", file=sys.stderr)
+
+
+def event_from_line(match, line, logs, location):
+    timestamp, tag, scid = match.groups()
+    name = NAMES.get(tag, tag)
+    if name not in EVENTS and tag != "mp_frame":
+        return None
+    fields = record_fields(line, match.end())
     # Received ranges can overlap. Only pkt_num identifies a first ACK.
     if tag == "packets_acked" and "pkt_num" not in fields:
         return None
 
     instant = datetime.datetime.strptime(timestamp, "%Y/%m/%d %H:%M:%S %f")
-    event = {"time": instant.timestamp() * 1000, "name": "quic:" + name}
     eligible = name not in ("parameters_set", "mtu_updated")
-    if name in PACKETS:
+    if tag == "mp_frame":
+        if scid not in logs:
+            logs[scid] = FrameLog()
+        result = logs[scid].consume(fields, location)
+        if result is None:
+            return None
+        name, data = result
+    elif name in PACKETS:
         kind, data = packet_data(name, fields)
         eligible = kind == "1RTT"
     else:
         data = state_data(name, fields)
 
+    event = {"time": instant.timestamp() * 1000, "name": "quic:" + name}
     # Section 6 requires explicit negotiation evidence for the event path.
     if eligible and fields.get("mp_ready") == "1":
         if "event_path_id" in fields:
@@ -153,12 +324,16 @@ def event_from_line(match, line):
     if name in PATHS and "path_id" not in event:
         raise ValueError("missing negotiated path")
     event["data"] = data
+    if ("mp_frame_id" in fields and "path_id" in event
+            and name in ("packet_sent", "packet_received")):
+        attach_packet_frames(event, fields, logs.get(scid), location)
     return event
 
 
 def endpoint_traces(filename, endpoint):
     traces = []
     active = {}
+    logs = {}
     with open(filename, encoding="utf-8", errors="replace") as source:
         for index, line in enumerate(source, 1):
             match = PREFIX.match(line)
@@ -169,9 +344,10 @@ def endpoint_traces(filename, endpoint):
             # recovery was initialized and even after the first packet.
             if match[2] == "connection_closed":
                 active.pop(scid, None)
+                logs.pop(scid, None)
                 continue
             try:
-                event = event_from_line(match, line)
+                event = event_from_line(match, line, logs, f"{filename}:{index}")
             except (KeyError, ValueError, OverflowError, OSError) as exc:
                 print(f"{filename}:{index}: {match[2]}: {exc}", file=sys.stderr)
                 continue
@@ -191,7 +367,8 @@ def endpoint_traces(filename, endpoint):
                 active[scid] = trace
                 traces.append(trace)
             trace = active[scid]
-            if "path_id" in event or "initial_max_path_id" in event["data"]:
+            if (match[2] == "mp_frame" or "path_id" in event
+                    or "initial_max_path_id" in event["data"]):
                 if MULTIPATH not in trace["event_schemas"]:
                     trace["event_schemas"].append(MULTIPATH)
             trace["events"].append(event)

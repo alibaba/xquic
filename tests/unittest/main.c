@@ -1606,6 +1606,10 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite, "xqc_test_multipath_mark_in_destroy_refused",
                         xqc_test_multipath_mark_in_destroy_refused)
 #ifdef XQC_ENABLE_EVENT_LOG
+        || !CU_add_test(pSuite, "xqc_test_multipath_qlog_frames",
+                        xqc_test_multipath_qlog_frames)
+        || !CU_add_test(pSuite, "xqc_test_multipath_qlog_loss",
+                        xqc_test_multipath_qlog_loss)
         || !CU_add_test(pSuite, "xqc_test_multipath_path_events",
                         xqc_test_multipath_path_events)
 #endif

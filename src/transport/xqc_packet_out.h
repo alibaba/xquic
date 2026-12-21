@@ -136,6 +136,7 @@ typedef struct xqc_packet_out_s {
     /* Multipath */
     uint8_t                 po_path_flag;
     uint64_t                po_path_id;
+    uint64_t                po_qlog_frame;
     unsigned int            po_cc_size; /* TODO: check cc size != send size */
 
     /* Reinjection */

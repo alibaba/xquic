@@ -1531,7 +1531,11 @@ xqc_test_frame_type_valid_packet_types(void)
     unsigned char ping[] = {0x01};
     unsigned char max_data[] = {0x10, 0x00};
     /* stream 1 is server-initiated, so the client passively creates it */
-    unsigned char  max_stream_data[] = {0x11, 0x01, 0x00};
+    unsigned char max_stream_data[] = {0x11, 0x01, 0x00};
+    /* NEW_TOKEN: token_length=1 */
+    unsigned char  new_token[] = {0x07, 0x01, 0x00};
+    unsigned char  path_response[] = {0x1b, 0, 0, 0, 0, 0, 0, 0, 0};
+    unsigned char  handshake_done[] = {0x1e};
     xqc_pkt_type_t pkt_types[] = {XQC_PTYPE_INIT, XQC_PTYPE_HSK, XQC_PTYPE_0RTT,
                                   XQC_PTYPE_SHORT_HEADER};
     size_t         i;
@@ -1551,6 +1555,17 @@ xqc_test_frame_type_valid_packet_types(void)
     xqc_test_frame_allowed_in_pkt_type(max_stream_data, sizeof(max_stream_data),
                                        XQC_PTYPE_SHORT_HEADER,
                                        XQC_FRAME_BIT_MAX_STREAM_DATA, 0);
+
+    /* ___1: the 1RTT only frames pass in 1RTT packets, which are not checked */
+    xqc_test_frame_allowed_in_pkt_type(new_token, sizeof(new_token),
+                                       XQC_PTYPE_SHORT_HEADER,
+                                       XQC_FRAME_BIT_NEW_TOKEN, 0);
+    xqc_test_frame_allowed_in_pkt_type(path_response, sizeof(path_response),
+                                       XQC_PTYPE_SHORT_HEADER,
+                                       XQC_FRAME_BIT_PATH_RESPONSE, 0);
+    xqc_test_frame_allowed_in_pkt_type(handshake_done, sizeof(handshake_done),
+                                       XQC_PTYPE_SHORT_HEADER,
+                                       XQC_FRAME_BIT_HANDSHAKE_DONE, 0);
 
     /* FEC-recovered packets bypass the packet type check. */
     xqc_test_frame_allowed_in_pkt_type(

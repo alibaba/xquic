@@ -1038,6 +1038,20 @@ xqc_server_stream_read_notify(xqc_stream_t *stream, void *user_data)
     unsigned char fin = 0;
     user_stream_t *user_stream = (user_stream_t *) user_data;
 
+    if (g_test_case == XQC_TEST_CASE_CLOSE_AFTER_DATA_RECVD
+        && xqc_stream_id(stream) == 2
+        && stream->stream_state_recv == XQC_RECV_STREAM_ST_DATA_RECVD)
+    {
+        xqc_connection_t *conn = stream->stream_conn;
+        uint64_t          before = conn->conn_flow_ctl.fc_data_read;
+        int               ret = xqc_stream_close(stream);
+        printf("[stream-close-data-recvd-test]|close_ret:%d|credit:%" PRIu64
+               "|\n",
+               ret, conn->conn_flow_ctl.fc_data_read - before);
+        fflush(stdout);
+        return ret;
+    }
+
     if (g_test_case == XQC_TEST_CASE_RELIABLE_RESET_PREFIX
         && xqc_stream_id(stream) == 2)
     {

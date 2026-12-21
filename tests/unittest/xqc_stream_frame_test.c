@@ -675,6 +675,88 @@ xqc_test_process_stream_bytes(xqc_connection_t *conn, unsigned char *frame,
     return xqc_process_stream_frame(conn, &pi);
 }
 
+void
+xqc_test_stream_close_credit(void)
+{
+    unsigned char data[] = {0x0b, 0, 4, 'a', 'b', 'c', 'd'};
+    unsigned char byte, fin;
+
+    for (int partial = 0; partial <= 1; partial++) {
+        xqc_connection_t *conn = test_engine_connect();
+        CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+        xqc_stream_t *stream
+            = xqc_stream_create_with_direction(conn, XQC_STREAM_BIDI, NULL);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+        conn->conn_flow_ctl.fc_max_data_can_recv = 4;
+        conn->conn_flow_ctl.fc_recv_windows_size = 4;
+        CU_ASSERT_FATAL(xqc_test_process_stream_bytes(conn, data, sizeof(data))
+                        == XQC_OK);
+        if (partial) {
+            CU_ASSERT(xqc_stream_recv(stream, &byte, 1, &fin) == 1);
+            CU_ASSERT(!fin);
+        }
+        CU_ASSERT(conn->conn_flow_ctl.fc_data_read == partial);
+        CU_ASSERT(conn->conn_flow_ctl.fc_max_data_can_recv == 4);
+        CU_ASSERT(xqc_stream_close(stream) == XQC_OK);
+        CU_ASSERT(stream->stream_state_recv == XQC_RECV_STREAM_ST_DATA_READ);
+        CU_ASSERT(!(stream->stream_flag & XQC_STREAM_FLAG_READY_TO_READ));
+        CU_ASSERT(xqc_list_empty(&stream->stream_data_in.frames_tailq));
+        CU_ASSERT(conn->buffered_stream_frame_count == 0);
+        CU_ASSERT(stream->stream_data_in.buffered_data_bytes == 0);
+        CU_ASSERT(conn->conn_flow_ctl.fc_max_data_can_recv > 4);
+        CU_ASSERT(xqc_stream_close(stream) == XQC_OK);
+        CU_ASSERT(conn->conn_flow_ctl.fc_data_recved == 4);
+        CU_ASSERT(conn->conn_flow_ctl.fc_data_read == 4);
+        xqc_engine_destroy(conn->engine);
+    }
+}
+
+void
+xqc_test_stream_discard_credit(void)
+{
+    unsigned char   tail[] = {0x0e, 0, 3, 1, 'd'};
+    unsigned char   head[] = {0x0a, 0, 1, 'a'};
+    unsigned char   reset[] = {0x04, 0, 1, 5};
+    xqc_packet_in_t pi = {0};
+
+    for (int limit = 0; limit < 3; limit++) {
+        xqc_connection_t *conn = test_engine_connect();
+        CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+        xqc_stream_t *stream
+            = xqc_stream_create_with_direction(conn, XQC_STREAM_BIDI, NULL);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+        stream->stream_flag |= XQC_STREAM_FLAG_DISCARDED;
+        conn->conn_flow_ctl.fc_max_data_can_recv = limit == 1 ? 3 : 4;
+        conn->conn_flow_ctl.fc_recv_windows_size = 4;
+        stream->stream_flow_ctl.fc_max_stream_data_can_recv
+            = limit == 2 ? 3 : 8;
+        int ret = xqc_test_process_stream_bytes(conn, tail, sizeof(tail));
+        if (limit) {
+            CU_ASSERT(ret == -XQC_EPROTO);
+            CU_ASSERT(conn->conn_err == TRA_FLOW_CONTROL_ERROR);
+            CU_ASSERT(conn->conn_flow_ctl.fc_data_read == 0);
+            xqc_engine_destroy(conn->engine);
+            continue;
+        }
+        CU_ASSERT(ret == XQC_OK);
+        CU_ASSERT(xqc_test_process_stream_bytes(conn, tail, sizeof(tail))
+                  == XQC_OK);
+        CU_ASSERT(xqc_test_process_stream_bytes(conn, head, sizeof(head))
+                  == XQC_OK);
+        CU_ASSERT(conn->conn_flow_ctl.fc_data_recved == 4);
+        CU_ASSERT(conn->conn_flow_ctl.fc_data_read == 4);
+        CU_ASSERT(conn->conn_flow_ctl.fc_max_data_can_recv > 4);
+        CU_ASSERT(conn->buffered_stream_frame_count == 0);
+        pi.pi_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+        pi.pos = reset;
+        pi.last = reset + sizeof(reset);
+        CU_ASSERT(xqc_process_reset_stream_frame(conn, &pi) == XQC_OK);
+        CU_ASSERT(conn->conn_flow_ctl.fc_data_recved == 5);
+        CU_ASSERT(conn->conn_flow_ctl.fc_data_read == 5);
+        xqc_engine_destroy(conn->engine);
+    }
+}
+
 /*
  * RFC 9000 Section 4.5 and Section 20: a STREAM frame with FIN cannot end
  * the stream below data already received, nor change a final size that is

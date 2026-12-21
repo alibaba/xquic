@@ -1126,6 +1126,10 @@ main(int argc, char *argv[])
                         xqc_test_conn_buffered_frame_config)
         || !CU_add_test(pSuite, "xqc_test_stream_frame_final_size",
                         xqc_test_stream_frame_final_size)
+        || !CU_add_test(pSuite, "xqc_test_stream_close_credit",
+                        xqc_test_stream_close_credit)
+        || !CU_add_test(pSuite, "xqc_test_stream_discard_credit",
+                        xqc_test_stream_discard_credit)
         || !CU_add_test(pSuite,
                         "xqc_test_stop_sending_drops_queued_stream_packets",
                         xqc_test_stop_sending_drops_queued_stream_packets)

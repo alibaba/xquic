@@ -1062,8 +1062,8 @@ xqc_stream_close_with_error(xqc_stream_t *stream, uint64_t err_code)
     if ((send_only
          && stream->stream_state_send >= XQC_SEND_STREAM_ST_RESET_SENT)
         || (recv_only
-            && (stream->stream_flag
-                & XQC_STREAM_FLAG_STOP_SENDING_SENT)))
+            && stream->stream_state_recv != XQC_RECV_STREAM_ST_DATA_RECVD
+            && (stream->stream_flag & XQC_STREAM_FLAG_STOP_SENDING_SENT)))
     {
         return XQC_OK;
     }
@@ -1098,6 +1098,26 @@ xqc_stream_close_with_error(xqc_stream_t *stream, uint64_t err_code)
         {
             stream->stream_err = err_code;
         }
+    }
+
+    /*
+     * RFC 9000 Sections 3.2 and 4.5. Local close consumes the unread
+     * suffix once. A pending reliable reset owns its prefix and final size.
+     */
+    if (!send_only && stream->stream_state_recv == XQC_RECV_STREAM_ST_DATA_RECVD
+        && stream->reset_at.recv_state == XQC_RESET_AT_RECV_NONE)
+    {
+        xqc_stream_data_in_t *in = &stream->stream_data_in;
+        uint64_t              unread = in->stream_length - in->next_read_offset;
+        conn->conn_flow_ctl.fc_data_read += unread;
+        in->next_read_offset = in->stream_length;
+        xqc_destroy_frame_list(&in->frames_tailq);
+        xqc_release_buffered_frames_budget(conn, stream);
+        in->buffered_data_bytes = 0;
+        xqc_stream_recv_state_update(stream, XQC_RECV_STREAM_ST_DATA_READ);
+        xqc_stream_shutdown_read(stream);
+        xqc_stream_do_recv_conn_flow_ctl(stream);
+        xqc_stream_maybe_need_close(stream);
     }
 
     /* A STOP_SENDING frame can be sent for streams in the "Recv" or "Size

@@ -561,6 +561,30 @@ xqc_process_padding_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
     return XQC_OK;
 }
 
+static xqc_int_t xqc_stream_account_recv_offset(xqc_connection_t *conn,
+                                                xqc_stream_t     *stream,
+                                                uint64_t          end);
+
+static xqc_int_t
+xqc_stream_account_recv_offset(xqc_connection_t *conn, xqc_stream_t *stream,
+                               uint64_t end)
+{
+    end = xqc_max(end, stream->stream_max_recv_offset);
+    uint64_t increase = end - stream->stream_max_recv_offset;
+    if (end > stream->stream_flow_ctl.fc_max_stream_data_can_recv
+        || conn->conn_flow_ctl.fc_data_recved
+               > conn->conn_flow_ctl.fc_max_data_can_recv
+        || increase > conn->conn_flow_ctl.fc_max_data_can_recv
+                          - conn->conn_flow_ctl.fc_data_recved)
+    {
+        XQC_CONN_ERR(conn, TRA_FLOW_CONTROL_ERROR);
+        return -XQC_EPROTO;
+    }
+
+    conn->conn_flow_ctl.fc_data_recved += increase;
+    stream->stream_max_recv_offset = end;
+    return XQC_OK;
+}
 
 xqc_int_t
 xqc_process_stream_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
@@ -735,12 +759,26 @@ xqc_process_stream_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
         goto error;
     }
 
-    /* if stream is discarded, drop all data */
+    /* RFC 9000 Sections 4.1 and 4.5 apply even to discarded offsets. */
     if (stream->stream_flag & XQC_STREAM_FLAG_DISCARDED) {
-        xqc_log(conn->log, XQC_LOG_DEBUG, "|stream[%ui] data discarded|"
-                "offset:%ui|len:%ui", stream->stream_id,
-                stream_frame->data_offset,
-                stream_frame->data_length);
+        uint64_t end = stream_frame->data_offset + stream_frame->data_length;
+        uint64_t previous = stream->stream_max_recv_offset;
+        ret = xqc_stream_account_recv_offset(conn, stream, end);
+        if (ret != XQC_OK) {
+            goto error;
+        }
+
+        uint64_t credit = stream->stream_max_recv_offset - previous;
+        if (credit) {
+            conn->conn_flow_ctl.fc_data_read += credit;
+            stream->stream_data_in.next_read_offset = end;
+            xqc_stream_do_recv_conn_flow_ctl(stream);
+        }
+        xqc_log(conn->log, XQC_LOG_DEBUG,
+                "|stream[%ui] data discarded|"
+                "offset:%ui|len:%ui|credit:%ui|",
+                stream->stream_id, stream_frame->data_offset,
+                stream_frame->data_length, credit);
 
         /* if all data is discarded, try to close the stream */
         if (stream_frame->fin) {
@@ -1443,20 +1481,7 @@ xqc_stream_account_reset_final_size(xqc_connection_t *conn,
         return -XQC_EPROTO;
     }
 
-    uint64_t increase = final_size - stream->stream_max_recv_offset;
-    if (final_size > stream->stream_flow_ctl.fc_max_stream_data_can_recv
-        || conn->conn_flow_ctl.fc_data_recved
-            > conn->conn_flow_ctl.fc_max_data_can_recv
-        || increase > conn->conn_flow_ctl.fc_max_data_can_recv
-            - conn->conn_flow_ctl.fc_data_recved)
-    {
-        XQC_CONN_ERR(conn, TRA_FLOW_CONTROL_ERROR);
-        return -XQC_EPROTO;
-    }
-
-    conn->conn_flow_ctl.fc_data_recved += increase;
-    stream->stream_max_recv_offset = final_size;
-    return XQC_OK;
+    return xqc_stream_account_recv_offset(conn, stream, final_size);
 }
 
 static xqc_int_t

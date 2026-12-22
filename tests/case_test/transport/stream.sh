@@ -252,6 +252,8 @@ fi
 
 case_transport_stream_reset_stream_when_receiving()
 {
+local first_close reset final errlog
+
 case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
 rm -f test_session tp_localhost xqc_token
 
@@ -261,17 +263,26 @@ grep_err_log|grep -a -v stream
 clear_log
 echo -e "Reset stream when receiving...\c"
 ${CLIENT_BIN} -s 1024000 -l d -t 1 -E -x 21 > stdlog
-reset=`grep -a "xqc_write_reset_stream_to_packet" clog`
-# RFC 9000 Sections 3.1 and 3.4: an acknowledged send stays Data Recvd.
-flag=`grep -a 'xqc_destroy_stream|err:0x10c|.*send_state:[35]|recv_state:5|stream_id:0|' clog`
-errlog=`grep_err_log|grep -a -v stream`
-if [ -n "$flag" ] && [ -z "$errlog" ] && [ -z "$reset" ]; then
+first_close=$(grep -a -m 1 'xqc_stream_close_with_error|stream_id:0|' clog)
+reset=$(grep -a 'xqc_write_reset_stream_to_packet|stream_id:0|' clog)
+final=$(grep -a 'xqc_destroy_stream|err:0x10c|.*recv_state:5|stream_id:0|' clog)
+errlog=$(grep_err_log | grep -a -v stream)
+
+# RFC 9000 Sections 3.1 and 3.3. The response can precede the final ACK.
+# Data Sent (2) can reset to Reset Recvd (5). Data Recvd (3) is terminal.
+if [[ -z "$errlog" && (
+    ( "$first_close" == *"|stream_state_send:2|"* && -n "$reset" &&
+      "$final" == *"|send_state:5|"* ) ||
+    ( "$first_close" == *"|stream_state_send:3|"* && -z "$reset" &&
+      "$final" == *"|send_state:3|"* )
+) ]]; then
     echo ">>>>>>>> pass:1"
     case_print_result "reset_stream_when_receiving" "pass"
 else
     echo ">>>>>>>> pass:0"
     case_print_result "reset_stream_when_receiving" "fail"
-    echo "$flag"
+    echo "$first_close"
+    echo "$final"
     echo "$errlog"
     echo "$reset"
 fi

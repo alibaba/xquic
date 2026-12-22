@@ -22,6 +22,9 @@
 
 static xqc_int_t xqc_generate_new_scid(xqc_connection_t *conn, uint64_t path_id,
                                        xqc_cid_t *cid);
+static inline xqc_packet_out_t *
+xqc_write_packet_for_stream(xqc_connection_t *conn, xqc_pkt_type_t pkt_type,
+                            unsigned need, xqc_stream_t *stream);
 
 xqc_packet_out_t *
 xqc_packet_out_create(size_t po_buf_size)
@@ -374,8 +377,9 @@ error:
     return NULL;
 }
 
-xqc_packet_out_t *
-xqc_write_packet_for_stream(xqc_connection_t *conn, xqc_pkt_type_t pkt_type, unsigned need, xqc_stream_t *stream)
+static inline xqc_packet_out_t *
+xqc_write_packet_for_stream(xqc_connection_t *conn, xqc_pkt_type_t pkt_type,
+                            unsigned need, xqc_stream_t *stream)
 {
     int ret;
     xqc_packet_out_t *packet_out;

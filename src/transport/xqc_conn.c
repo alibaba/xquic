@@ -2126,22 +2126,24 @@ xqc_check_acked_or_dropped_pkt(xqc_connection_t *conn,
     return XQC_FALSE;
 }
 
+static void xqc_conn_schedule_packets(xqc_connection_t *conn,
+                                      xqc_list_head_t *head, xqc_usec_t now,
+                                      xqc_bool_t cc, xqc_send_type_t send_type);
 
-void
-xqc_conn_schedule_packets(xqc_connection_t *conn,  xqc_list_head_t *head, 
-    xqc_bool_t  packets_are_limited_by_cc, xqc_send_type_t send_type)
+static void
+xqc_conn_schedule_packets(xqc_connection_t *conn, xqc_list_head_t *head,
+                          xqc_usec_t now, xqc_bool_t packets_are_limited_by_cc,
+                          xqc_send_type_t send_type)
 {
     ssize_t ret;
     uint32_t send_repair_num, src_syb_num;
     uint64_t stream_id;
     xqc_bool_t cc_blocked, reset_rpr_timer;
-    xqc_usec_t now, cq_fin_timeout;
     xqc_path_ctx_t *path;
     xqc_list_head_t *pos, *next;
     xqc_packet_out_t *packet_out;
     xqc_stream_t *stream;
 
-    now = xqc_monotonic_timestamp();
     reset_rpr_timer = 0;
 
     xqc_list_for_each_safe(pos, next, head) {
@@ -2212,7 +2214,7 @@ xqc_conn_schedule_packets(xqc_connection_t *conn,  xqc_list_head_t *head,
         && send_type == XQC_SEND_TYPE_NORMAL
         && reset_rpr_timer)
     {
-        cq_fin_timeout = xqc_conn_get_queue_fin_timeout(conn);
+        xqc_usec_t cq_fin_timeout = xqc_conn_get_queue_fin_timeout(conn);
         if (cq_fin_timeout) {
             xqc_timer_set(&conn->conn_timer_manager, XQC_TIMER_QUEUE_FIN, now, cq_fin_timeout * 1000);
         }
@@ -2975,21 +2977,36 @@ xqc_conn_drop_obsolete_scheduled_packets(xqc_connection_t *conn)
 void
 xqc_conn_schedule_packets_to_paths(xqc_connection_t *conn)
 {
+    xqc_usec_t       now;
+    xqc_list_head_t *head;
+
     xqc_conn_drop_obsolete_scheduled_packets(conn);
     xqc_conn_schedule_start(conn);
 
-    /* do neither CC nor Pacing */
-    xqc_list_head_t *head = &conn->conn_send_queue->sndq_pto_probe_packets;
-
-    xqc_conn_schedule_packets(conn, head, XQC_FALSE, XQC_SEND_TYPE_PTO_PROBE);
+    /*
+     * Read the application clock once per queue, including empty queues.
+     * PTO probes bypass congestion control and pacing.
+     */
+    head = &conn->conn_send_queue->sndq_pto_probe_packets;
+    now = xqc_monotonic_timestamp();
+    if (!xqc_list_empty(head)) {
+        xqc_conn_schedule_packets(conn, head, now, XQC_FALSE,
+                                  XQC_SEND_TYPE_PTO_PROBE);
+    }
 
     head = &conn->conn_send_queue->sndq_lost_packets;
-    
-    xqc_conn_schedule_packets(conn, head, XQC_TRUE, XQC_SEND_TYPE_RETRANS);
+    now = xqc_monotonic_timestamp();
+    if (!xqc_list_empty(head)) {
+        xqc_conn_schedule_packets(conn, head, now, XQC_TRUE,
+                                  XQC_SEND_TYPE_RETRANS);
+    }
 
     head = &conn->conn_send_queue->sndq_send_packets_high_pri;
-    xqc_conn_schedule_packets(conn, head, XQC_FALSE, 
-                              XQC_SEND_TYPE_NORMAL_HIGH_PRI);
+    now = xqc_monotonic_timestamp();
+    if (!xqc_list_empty(head)) {
+        xqc_conn_schedule_packets(conn, head, now, XQC_FALSE,
+                                  XQC_SEND_TYPE_NORMAL_HIGH_PRI);
+    }
 
     /* try to reinject unacked packets if paths still have cwnd */
     if (conn->conn_settings.mp_enable_reinjection & XQC_REINJ_UNACK_BEFORE_SCHED) {
@@ -2997,7 +3014,11 @@ xqc_conn_schedule_packets_to_paths(xqc_connection_t *conn)
     }
 
     head = &conn->conn_send_queue->sndq_send_packets;
-    xqc_conn_schedule_packets(conn, head, XQC_TRUE, XQC_SEND_TYPE_NORMAL);
+    now = xqc_monotonic_timestamp();
+    if (!xqc_list_empty(head)) {
+        xqc_conn_schedule_packets(conn, head, now, XQC_TRUE,
+                                  XQC_SEND_TYPE_NORMAL);
+    }
 
     /* all packets are scheduled, we need to check if there are paths not fully utilized */
     xqc_conn_check_path_utilization(conn);
@@ -3006,9 +3027,7 @@ xqc_conn_schedule_packets_to_paths(xqc_connection_t *conn)
     if (conn->conn_settings.mp_enable_reinjection & XQC_REINJ_UNACK_AFTER_SCHED) {
         xqc_conn_reinject_unack_packets(conn, XQC_REINJ_UNACK_AFTER_SCHED);
     }
-
 }
-
 
 void 
 xqc_conn_transmit_pto_probe_packets(xqc_connection_t *conn)

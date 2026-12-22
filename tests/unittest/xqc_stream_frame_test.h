@@ -17,6 +17,7 @@ void  xqc_test_stream_full_budget_duplicate(void);
 void  xqc_test_stream_full_budget_new_frame(void);
 void  xqc_test_stream_frame_final_size(void);
 void  xqc_test_stream_close_credit(void);
+void  xqc_test_stream_close_next_readable(void);
 void  xqc_test_stream_discard_credit(void);
 
 void  xqc_test_stop_sending_drops_queued_stream_packets();

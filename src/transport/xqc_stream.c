@@ -2222,15 +2222,18 @@ xqc_process_read_streams(xqc_connection_t *conn)
     XQC_DEBUG_PRINT
     xqc_int_t ret;
     xqc_stream_t *stream;
-    xqc_list_head_t *pos, *next;
+    xqc_list_head_t pending = xqc_list_head_init(pending);
 
-    xqc_list_for_each_safe(pos, next, &conn->conn_read_streams) {
-        if (pos->next == pos) {
-            xqc_log(conn->log, XQC_LOG_FATAL, "|pos:%p|conn:%p|",
-                     pos, conn);
-            XQC_CONN_ERR(conn, TRA_INTERNAL_ERROR);
-            return;
-        }
+    /*
+     * A callback can unlink any readable stream, including its successor.
+     * Take each entry from the live batch and leave new work for the next
+     * pass. A stream that stays readable remains on the connection queue.
+     */
+    xqc_list_splice_init(&conn->conn_read_streams, &pending);
+    while (!xqc_list_empty(&pending)) {
+        xqc_list_head_t *pos = pending.next;
+        xqc_list_del(pos);
+        xqc_list_add_tail(pos, &conn->conn_read_streams);
         stream = xqc_list_entry(pos, xqc_stream_t, read_stream_list);
         xqc_log(conn->log, XQC_LOG_DEBUG, "|stream_read_notify|flag:%d|stream_id:%ui|conn:%p|",
                 stream->stream_flag, stream->stream_id, stream->stream_conn);
@@ -2238,6 +2241,7 @@ xqc_process_read_streams(xqc_connection_t *conn)
             xqc_log(conn->log, XQC_LOG_ERROR, "|stream_read_notify is NULL|flag:%d|stream_id:%ui|conn:%p|",
                     stream->stream_flag, stream->stream_id, stream->stream_conn);
             XQC_CONN_ERR(conn, TRA_INTERNAL_ERROR);
+            xqc_list_splice_tail_init(&pending, &conn->conn_read_streams);
             return;
         }
         ret = stream->stream_if->stream_read_notify(stream, stream->user_data);

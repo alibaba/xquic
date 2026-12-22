@@ -711,6 +711,70 @@ xqc_test_stream_close_credit(void)
     }
 }
 
+typedef struct {
+    xqc_stream_t *next;
+    unsigned      calls;
+} xqc_test_read_queue_t;
+
+static xqc_int_t xqc_test_close_next_readable(xqc_stream_t *stream,
+                                              void         *user_data);
+
+static xqc_int_t
+xqc_test_close_next_readable(xqc_stream_t *stream, void *user_data)
+{
+    xqc_test_read_queue_t *queue = user_data;
+    unsigned char          byte, fin;
+
+    if (queue->calls++ == 0) {
+        CU_ASSERT(stream->stream_id + 4 == queue->next->stream_id);
+        CU_ASSERT(xqc_stream_close(queue->next) == XQC_OK);
+        CU_ASSERT(xqc_stream_close(queue->next) == XQC_OK);
+        CU_ASSERT(stream->stream_conn->conn_flow_ctl.fc_data_read == 1);
+    } else {
+        CU_ASSERT(stream->stream_id == queue->next->stream_id + 4);
+    }
+    CU_ASSERT(xqc_stream_recv(stream, &byte, 1, &fin) == 1);
+    CU_ASSERT(fin == 1);
+    return XQC_OK;
+}
+
+void
+xqc_test_stream_close_next_readable(void)
+{
+    for (int bidi = 0; bidi <= 1; bidi++) {
+        xqc_connection_t *conn = test_engine_connect();
+        CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+        xqc_test_read_queue_t queue = {0};
+        conn->app_proto_cbs.stream_cbs.stream_read_notify
+            = xqc_test_close_next_readable;
+        for (int i = 0; i < 3; i++) {
+            unsigned char id = (bidi ? 0 : 3) + i * 4;
+            unsigned char data[] = {0x0b, id, 1, 'a'};
+            xqc_stream_t *stream
+                = bidi ? xqc_stream_create_with_direction(conn, XQC_STREAM_BIDI,
+                                                          NULL)
+                       : xqc_passive_create_stream(conn, id, NULL);
+            CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+            stream->user_data = &queue;
+            if (i == 1) {
+                queue.next = stream;
+            }
+            CU_ASSERT_FATAL(
+                xqc_test_process_stream_bytes(conn, data, sizeof(data))
+                == XQC_OK);
+        }
+        conn->engine->eng_flag |= XQC_ENG_FLAG_RUNNING;
+        xqc_process_read_streams(conn);
+        conn->engine->eng_flag &= ~XQC_ENG_FLAG_RUNNING;
+        CU_ASSERT(queue.calls == 2);
+        CU_ASSERT(conn->conn_err == 0);
+        CU_ASSERT(xqc_list_empty(&conn->conn_read_streams));
+        CU_ASSERT(conn->conn_flow_ctl.fc_data_read == 3);
+        CU_ASSERT(conn->buffered_stream_frame_count == 0);
+        xqc_engine_destroy(conn->engine);
+    }
+}
+
 void
 xqc_test_stream_discard_credit(void)
 {

@@ -355,6 +355,10 @@ main(int argc, char *argv[])
                         xqc_test_reliable_reset_transport_params)
         || !CU_add_test(pSuite, "xqc_test_reliable_reset_receive_order",
                         xqc_test_reliable_reset_receive_order)
+        || !CU_add_test(pSuite, "xqc_test_refused_stream_reset_credit",
+                        xqc_test_refused_stream_reset_credit)
+        || !CU_add_test(pSuite, "xqc_test_reliable_reset_refused_prefix",
+                        xqc_test_reliable_reset_refused_prefix)
         || !CU_add_test(pSuite, "xqc_test_reliable_reset_receive_errors",
                         xqc_test_reliable_reset_receive_errors)
         || !CU_add_test(pSuite, "xqc_test_reliable_reset_ack_order",
@@ -1128,6 +1132,8 @@ main(int argc, char *argv[])
                         xqc_test_stream_frame_final_size)
         || !CU_add_test(pSuite, "xqc_test_stream_close_credit",
                         xqc_test_stream_close_credit)
+        || !CU_add_test(pSuite, "xqc_test_stream_close_next_readable",
+                        xqc_test_stream_close_next_readable)
         || !CU_add_test(pSuite, "xqc_test_stream_discard_credit",
                         xqc_test_stream_discard_credit)
         || !CU_add_test(pSuite,

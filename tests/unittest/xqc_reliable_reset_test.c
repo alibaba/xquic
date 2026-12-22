@@ -17,6 +17,9 @@
 #include "src/transport/xqc_transport_params.h"
 
 static xqc_connection_t *xqc_reset_test_conn(void);
+static xqc_int_t xqc_reset_test_refuse(xqc_stream_t *stream, void *user_data);
+static void xqc_reset_test_window_notify(xqc_stream_t *stream, xqc_int_t error,
+                                         void *user_data);
 static xqc_int_t xqc_reset_test_input(xqc_connection_t *conn,
     unsigned char *data, size_t length);
 static unsigned xqc_reset_test_packet_count(xqc_connection_t *conn,
@@ -308,6 +311,111 @@ xqc_test_reliable_reset_transport_params(void)
     CU_ASSERT(decoded.initial_max_streams_bidi == ULONG_MAX);
     CU_ASSERT(decoded.initial_max_stream_data_uni == ULONG_MAX);
     CU_ASSERT(decoded.initial_max_data == 123);
+}
+
+static xqc_int_t
+xqc_reset_test_refuse(xqc_stream_t *stream, void *user_data)
+{
+    return -1;
+}
+
+static void
+xqc_reset_test_window_notify(xqc_stream_t *stream, xqc_int_t error,
+                             void *user_data)
+{
+    xqc_connection_t *conn = stream->stream_conn;
+    CU_ASSERT(conn->conn_flow_ctl.fc_data_read == 4);
+    CU_ASSERT(conn->conn_flow_ctl.fc_max_data_can_recv > 4);
+    CU_ASSERT(xqc_reset_test_packet_count(conn, XQC_FRAME_BIT_MAX_DATA) == 1);
+}
+
+void
+xqc_test_refused_stream_reset_credit(void)
+{
+    /* RFC 9000 Section 4.2. Only the reset crosses the window threshold. */
+    unsigned char     data[] = {0x0a, 3, 1, 'a'};
+    unsigned char     reset[] = {0x04, 3, 9, 4};
+    xqc_connection_t *conn = xqc_reset_test_conn();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    conn->local_settings.reset_stream_at = XQC_FALSE;
+    conn->app_proto_cbs.stream_cbs.stream_create_notify = xqc_reset_test_refuse;
+    conn->app_proto_cbs.stream_cbs.stream_closing_notify
+        = xqc_reset_test_window_notify;
+    conn->conn_flow_ctl.fc_max_data_can_recv = 4;
+    conn->conn_flow_ctl.fc_recv_windows_size = 4;
+    CU_ASSERT_FATAL(xqc_reset_test_input(conn, data, sizeof(data)) == XQC_OK);
+    CU_ASSERT(conn->conn_flow_ctl.fc_data_read == 1);
+    CU_ASSERT(conn->conn_flow_ctl.fc_max_data_can_recv == 4);
+    CU_ASSERT(xqc_reset_test_packet_count(conn, XQC_FRAME_BIT_MAX_DATA) == 0);
+    for (int i = 0; i < 2; i++) {
+        CU_ASSERT(xqc_reset_test_input(conn, reset, sizeof(reset)) == XQC_OK);
+        CU_ASSERT(conn->conn_flow_ctl.fc_data_recved == 4);
+        CU_ASSERT(conn->conn_flow_ctl.fc_data_read == 4);
+        CU_ASSERT(conn->conn_flow_ctl.fc_max_data_can_recv > 4);
+        CU_ASSERT(xqc_reset_test_packet_count(conn, XQC_FRAME_BIT_MAX_DATA)
+                  == 1);
+    }
+    CU_ASSERT(conn->conn_err == 0);
+    xqc_engine_destroy(conn->engine);
+}
+
+void
+xqc_test_reliable_reset_refused_prefix(void)
+{
+    /* draft-ietf-quic-reliable-stream-reset-09 Section 5.3. */
+    unsigned char reset[] = {0x24, 3, 9, 4, 2};
+    unsigned char prefix[] = {0x0a, 3, 2, 'a', 'b'};
+    unsigned char tail[] = {0x0e, 3, 1, 1, 'b'};
+    unsigned char head[] = {0x0a, 3, 1, 'a'};
+    for (int first = 0; first <= 1; first++) {
+        for (int gap = 0; gap <= 1; gap++) {
+            xqc_connection_t *conn = xqc_reset_test_conn();
+            CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+            conn->app_proto_cbs.stream_cbs.stream_create_notify
+                = xqc_reset_test_refuse;
+            conn->conn_flow_ctl.fc_max_data_can_recv = 4;
+            conn->conn_flow_ctl.fc_recv_windows_size = 4;
+            if (first) {
+                CU_ASSERT(xqc_reset_test_input(conn, reset, sizeof(reset))
+                          == XQC_OK);
+            }
+            unsigned char *data = gap ? tail : prefix;
+            size_t         len = gap ? sizeof(tail) : sizeof(prefix);
+            CU_ASSERT(xqc_reset_test_input(conn, data, len) == XQC_OK);
+            if (!first) {
+                CU_ASSERT(xqc_reset_test_input(conn, reset, sizeof(reset))
+                          == XQC_OK);
+            }
+            xqc_stream_t *stream = xqc_find_stream_by_id(3, conn->streams_hash);
+            CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+            CU_ASSERT(stream->stream_flag & XQC_STREAM_FLAG_DISCARDED);
+            if (gap) {
+                CU_ASSERT(xqc_reset_test_input(conn, tail, sizeof(tail))
+                          == XQC_OK);
+                CU_ASSERT(stream->stream_state_recv
+                          == XQC_RECV_STREAM_ST_SIZE_KNOWN);
+                CU_ASSERT(conn->conn_flow_ctl.fc_max_data_can_recv == 4);
+                CU_ASSERT(xqc_reset_test_input(conn, head, sizeof(head))
+                          == XQC_OK);
+            }
+            CU_ASSERT(stream->stream_state_recv
+                      == XQC_RECV_STREAM_ST_RESET_READ);
+            CU_ASSERT(stream->stream_flag & XQC_STREAM_FLAG_NEED_CLOSE);
+            CU_ASSERT(xqc_list_empty(&conn->conn_read_streams));
+            CU_ASSERT(conn->buffered_stream_frame_count == 0);
+            CU_ASSERT(xqc_reset_test_input(conn, reset, sizeof(reset))
+                      == XQC_OK);
+            CU_ASSERT(xqc_reset_test_input(conn, prefix, sizeof(prefix))
+                      == XQC_OK);
+            CU_ASSERT(conn->conn_flow_ctl.fc_data_recved == 4);
+            CU_ASSERT(conn->conn_flow_ctl.fc_data_read == 4);
+            CU_ASSERT(conn->conn_flow_ctl.fc_max_data_can_recv > 4);
+            CU_ASSERT(xqc_reset_test_packet_count(conn, XQC_FRAME_BIT_MAX_DATA)
+                      == 1);
+            CU_ASSERT(conn->conn_err == 0);
+            xqc_engine_destroy(conn->engine);
+        }
+    }
 }
 
 void

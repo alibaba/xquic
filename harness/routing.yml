@@ -182,6 +182,7 @@ modules:
       stream:
         paths:
           - src/transport/xqc_stream*
+          - tests/unittest/xqc_stream_frame_test.*
         validation:
           level: targeted
           hints: [stream, flow-control]
@@ -272,6 +273,8 @@ modules:
           unit:
             - xqc_test_reliable_reset_transport_params
             - xqc_test_reliable_reset_receive_order
+            - xqc_test_refused_stream_reset_credit
+            - xqc_test_reliable_reset_refused_prefix
             - xqc_test_reliable_reset_receive_errors
             - xqc_test_reliable_reset_ack_order
             - xqc_test_reliable_reset_stop_sending

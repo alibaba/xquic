@@ -586,6 +586,43 @@ xqc_stream_account_recv_offset(xqc_connection_t *conn, xqc_stream_t *stream,
     return XQC_OK;
 }
 
+static void xqc_stream_check_discarded_reset(xqc_stream_t *stream);
+static void xqc_stream_advance_discarded_prefix(xqc_stream_t *stream,
+                                                uint64_t      end);
+
+/* draft-ietf-quic-reliable-stream-reset-09 Section 5.3. */
+static void
+xqc_stream_check_discarded_reset(xqc_stream_t *stream)
+{
+    if (stream->stream_data_in.merged_offset_end >= stream->reset_at.recv_size)
+    {
+        xqc_stream_complete_recv_reset(stream, stream->reset_at.recv_error,
+                                       stream->stream_data_in.stream_length,
+                                       XQC_TRUE);
+    }
+}
+
+/* Only out-of-order ranges are retained, without their payloads. */
+static void
+xqc_stream_advance_discarded_prefix(xqc_stream_t *stream, uint64_t end)
+{
+    xqc_stream_data_in_t *in = &stream->stream_data_in;
+    in->merged_offset_end = end;
+    while (!xqc_list_empty(&in->frames_tailq)) {
+        xqc_list_head_t    *pos = in->frames_tailq.next;
+        xqc_stream_frame_t *range
+            = xqc_list_entry(pos, xqc_stream_frame_t, sf_list);
+        if (range->data_offset > in->merged_offset_end) {
+            break;
+        }
+        in->merged_offset_end = xqc_max(
+            in->merged_offset_end, range->data_offset + range->data_length);
+        xqc_list_del(pos);
+        xqc_release_buffered_frame(stream->stream_conn, stream);
+        xqc_destroy_stream_frame(range);
+    }
+}
+
 xqc_int_t
 xqc_process_stream_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
 {
@@ -729,7 +766,11 @@ xqc_process_stream_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
     }
 
     stream->stream_stats.final_packet_time = xqc_monotonic_timestamp();
-    if (stream_frame->data_offset + stream_frame->data_length <= stream->stream_data_in.merged_offset_end) {
+    if (stream_frame->data_offset + stream_frame->data_length
+            <= stream->stream_data_in.merged_offset_end
+        && !(stream_frame->fin
+             && (stream->stream_flag & XQC_STREAM_FLAG_DISCARDED)))
+    {
         if (!(stream_frame->fin && stream_frame->data_length == 0 && stream->stream_data_in.stream_length == 0)) {
             xqc_log(conn->log, XQC_LOG_DEBUG, "|already recvd|data_offset:%ui|data_length:%ud|merged_offset_end:%ui|",
                     stream_frame->data_offset, stream_frame->data_length, stream->stream_data_in.merged_offset_end);
@@ -780,11 +821,41 @@ xqc_process_stream_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
                 stream->stream_id, stream_frame->data_offset,
                 stream_frame->data_length, credit);
 
-        /* if all data is discarded, try to close the stream */
-        if (stream_frame->fin) {
-            xqc_stream_close_discarded_stream(stream);
+        /*
+         * Final Size can be charged before the reliable bytes arrive.
+         * Check the contiguous prefix even when no credit was added.
+         */
+        xqc_bool_t reliable
+            = stream->reset_at.recv_state == XQC_RESET_AT_RELIABLE;
+        if (conn->local_settings.reset_stream_at && stream_frame->data_length) {
+            if (stream_frame->data_offset
+                <= stream->stream_data_in.merged_offset_end)
+            {
+                xqc_stream_advance_discarded_prefix(stream, end);
+                if (reliable) {
+                    xqc_stream_check_discarded_reset(stream);
+                    goto free;
+                }
+
+            } else if (reliable ? stream_frame->data_offset
+                                      < stream->reset_at.recv_size
+                                : !stream_frame->fin)
+            {
+                ret = xqc_insert_stream_frame(conn, stream, stream_frame);
+                if (ret == XQC_OK) {
+                    xqc_free(stream_frame->data);
+                    stream_frame->data = NULL;
+                    return XQC_OK;
+                }
+                if (ret == -XQC_EDUP_FRAME) {
+                    ret = XQC_OK;
+                }
+            }
         }
 
+        if (stream_frame->fin && !reliable) {
+            xqc_stream_close_discarded_stream(stream);
+        }
         goto free;
     }
 
@@ -1710,23 +1781,12 @@ xqc_process_reset_stream_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_i
     }
 
     if (stream->stream_state_recv < XQC_RECV_STREAM_ST_RESET_RECVD) {
-        xqc_stream_recv_state_update(stream, XQC_RECV_STREAM_ST_RESET_RECVD);
-        if (stream->stream_stats.peer_reset_time == 0) {
-            stream->stream_stats.peer_reset_time = xqc_monotonic_timestamp(); 
-        }
-        conn->conn_flow_ctl.fc_data_recved += (int64_t)final_size - (int64_t)stream->stream_max_recv_offset;
-        conn->conn_flow_ctl.fc_data_read += (int64_t)final_size - (int64_t)stream->stream_data_in.next_read_offset;
-        xqc_destroy_frame_list(&stream->stream_data_in.frames_tailq);
-        xqc_release_buffered_frames_budget(conn, stream);
-        xqc_stream_ready_to_read(stream);
+        conn->conn_flow_ctl.fc_data_recved
+            += final_size - stream->stream_max_recv_offset;
     }
 
-    /*
-     * MUST stay the last statement that uses `stream`: the notified
-     * application may destroy this stream before the callback returns.
-     */
-    xqc_stream_closing(stream, err_code);
-
+    /* RFC 9000 Section 4.2. Update MAX_DATA before notifying the reader. */
+    xqc_stream_complete_recv_reset(stream, err_code, final_size, XQC_FALSE);
     return XQC_OK;
 }
 
@@ -2995,6 +3055,11 @@ xqc_process_reset_stream_at_frame(xqc_connection_t *conn,
     stream->reset_at.recv_size = reliable_size;
     stream->reset_at.recv_error = error;
     stream->stream_stats.peer_reset_time = xqc_monotonic_timestamp();
+    if (stream->stream_flag & XQC_STREAM_FLAG_DISCARDED) {
+        xqc_stream_recv_state_update(stream, XQC_RECV_STREAM_ST_SIZE_KNOWN);
+        xqc_stream_check_discarded_reset(stream);
+        return XQC_OK;
+    }
     if (stream->stream_data_in.next_read_offset >= reliable_size) {
         xqc_stream_complete_recv_reset(stream, error, final_size, XQC_FALSE);
         return XQC_OK;

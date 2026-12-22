@@ -225,7 +225,12 @@ xqc_test_moqt_interop_validator(void)
         }
     }
     CU_ASSERT_TRUE(xqc_interop_validator_complete(&validator, 0));
+    xqc_moqt_object_t terminal
+        = {.group_id = 3, .status = XQC_MOQT_OBJECT_END_TRACK};
+    xqc_interop_validator_object(&validator, &terminal);
+    CU_ASSERT_TRUE(xqc_interop_validator_complete(&validator, 0));
     CU_ASSERT_EQUAL(validator.objects, 15);
+    CU_ASSERT_EQUAL(validator.markers, 0);
     CU_ASSERT_FALSE(xqc_interop_validator_complete(&validator, 1));
     xqc_moqt_location_t start = {0, 0}, end = {2, 4};
     CU_ASSERT_TRUE(xqc_interop_history_complete(&validator, &start, &end));
@@ -372,6 +377,29 @@ xqc_test_moqt_interop_validator_errors(void)
     xqc_moqt_location_t start = {0, 0}, end = {2, 4};
     CU_ASSERT_FALSE(xqc_interop_history_complete(&validator, &start, &end));
     CU_ASSERT_TRUE(xqc_interop_validator_complete(&validator, 1));
+    xqc_moqt_object_t terminal
+        = {.group_id = 2, .object_id = 5, .status = XQC_MOQT_OBJECT_END_TRACK};
+    xqc_interop_validator_object(&validator, &terminal);
+    CU_ASSERT_FALSE(validator.failed);
+    CU_ASSERT_FALSE(xqc_interop_validator_complete(&validator, 0));
+
+    const xqc_moqt_object_t invalid[] = {
+        {.group_id = 2, .object_id = 4, .status = XQC_MOQT_OBJECT_END_TRACK},
+        {.group_id = 3,
+         .status = XQC_MOQT_OBJECT_END_TRACK,
+         .payload_length = 1},
+        {.group_id = 3,
+         .status = XQC_MOQT_OBJECT_END_TRACK,
+         .range = XQC_MOQT_RANGE_NONEXISTENT},
+        {.group_id = 3, .status = XQC_MOQT_OBJECT_NORMAL},
+        {.group_id = 3, .status = XQC_MOQT_OBJECT_END_GROUP},
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        xqc_interop_validator_object(&validator, &invalid[i]);
+        CU_ASSERT_TRUE(validator.failed);
+        validator.failed = 0;
+    }
+
     char bytes[64];
     memset(bytes, 't', sizeof(bytes));
     xqc_moqt_object_t o = {.priority = 128, .payload_length = 64,

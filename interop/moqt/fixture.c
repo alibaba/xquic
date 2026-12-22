@@ -254,6 +254,16 @@ xqc_interop_validator_object(xqc_interop_validator_t *o,
         return;
     }
     uint64_t g = obj->group_id, id = obj->object_id;
+    /* Draft-22 Section 11.1.1 defines END_OF_TRACK as an exclusive bound. */
+    if (obj->status == XQC_MOQT_OBJECT_END_TRACK) {
+        if (g < f->last_group || (g == f->last_group && id <= f->last_object)
+            || obj->range != XQC_MOQT_RANGE_NONE || obj->payload_length
+            || obj->payload_offset || obj->payload.iov_len)
+        {
+            o->failed = 1;
+        }
+        return;
+    }
     if (g < f->first_group || g > f->last_group
         || id < f->first_object || id > f->last_object
         || (g - f->first_group) % f->group_step

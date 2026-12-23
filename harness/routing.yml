@@ -277,6 +277,8 @@ modules:
             - xqc_test_reliable_reset_refused_prefix
             - xqc_test_reliable_reset_refused_bidi
             - xqc_test_reliable_reset_refused_fin
+            - xqc_test_reliable_reset_close_credit
+            - xqc_test_reliable_reset_refused_deadline
             - xqc_test_reliable_reset_receive_errors
             - xqc_test_reliable_reset_ack_order
             - xqc_test_reliable_reset_stop_sending

@@ -1102,7 +1102,7 @@ xqc_stream_close_with_error(xqc_stream_t *stream, uint64_t err_code)
 
     /*
      * RFC 9000 Sections 3.2 and 4.5. Local close consumes the unread
-     * suffix once. A pending reliable reset owns its prefix and final size.
+     * suffix once. Finish reliable resets last, as they can run callbacks.
      */
     if (!send_only && stream->stream_state_recv == XQC_RECV_STREAM_ST_DATA_RECVD
         && stream->reset_at.recv_state == XQC_RESET_AT_RECV_NONE)
@@ -1146,6 +1146,18 @@ xqc_stream_close_with_error(xqc_stream_t *stream, uint64_t err_code)
     xqc_engine_add_active_queue(conn->engine, conn);
 
     xqc_stream_shutdown_write(stream);
+    /*
+     * Draft-09 Section 5.3. Data Recvd means the prefix is available.
+     * An explicit close abandons it without another application read.
+     * The closing callback may destroy stream.
+     */
+    if (stream->stream_state_recv == XQC_RECV_STREAM_ST_DATA_RECVD
+        && stream->reset_at.recv_state == XQC_RESET_AT_RELIABLE)
+    {
+        xqc_stream_complete_recv_reset(stream, stream->reset_at.recv_error,
+                                       stream->stream_data_in.stream_length,
+                                       XQC_TRUE);
+    }
     xqc_engine_conn_logic(conn->engine, conn);
     return XQC_OK;
 }

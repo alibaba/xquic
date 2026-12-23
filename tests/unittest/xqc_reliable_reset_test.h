@@ -7,6 +7,8 @@ void xqc_test_refused_stream_reset_credit(void);
 void xqc_test_reliable_reset_refused_prefix(void);
 void xqc_test_reliable_reset_refused_bidi(void);
 void xqc_test_reliable_reset_refused_fin(void);
+void xqc_test_reliable_reset_close_credit(void);
+void xqc_test_reliable_reset_refused_deadline(void);
 void xqc_test_reliable_reset_receive_errors(void);
 void xqc_test_reliable_reset_ack_order(void);
 void xqc_test_reliable_reset_stop_sending(void);

@@ -604,6 +604,19 @@ xqc_stream_check_discarded_reset(xqc_stream_t *stream)
         xqc_stream_complete_recv_reset(stream, stream->reset_at.recv_error,
                                        stream->stream_data_in.stream_length,
                                        XQC_TRUE);
+
+    } else if (stream->stream_flag & XQC_STREAM_FLAG_NEED_CLOSE) {
+        /*
+         * Draft-09 Section 5.1. A FIN received before the reset may have
+         * scheduled cleanup. Keep the stream until the prefix arrives.
+         */
+        xqc_connection_t *conn = stream->stream_conn;
+        xqc_list_del_init(&stream->closing_stream_list);
+        stream->stream_flag &= ~XQC_STREAM_FLAG_NEED_CLOSE;
+        stream->stream_close_time = 0;
+        if (xqc_list_empty(&conn->conn_closing_streams)) {
+            xqc_timer_unset(&conn->conn_timer_manager, XQC_TIMER_STREAM_CLOSE);
+        }
     }
 }
 
@@ -1632,6 +1645,15 @@ xqc_process_reset_stream_fields(xqc_connection_t *conn,
             stream->stream_id, stream->stream_state_recv,
             stream->stream_state_send);
 
+    /* Draft-09 Section 5.2. Lowering a pending prefix can finish refusal. */
+    if ((stream->stream_flag & XQC_STREAM_FLAG_DISCARDED)
+        && stream->reset_at.recv_state == XQC_RESET_AT_ORDINARY)
+    {
+        if (stream->stream_state_recv < XQC_RECV_STREAM_ST_RESET_RECVD) {
+            xqc_stream_check_discarded_reset(stream);
+        }
+        return XQC_OK;
+    }
     xqc_stream_complete_recv_reset(stream, err_code, final_size, XQC_FALSE);
     return XQC_OK;
 }

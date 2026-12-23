@@ -359,6 +359,10 @@ main(int argc, char *argv[])
                         xqc_test_refused_stream_reset_credit)
         || !CU_add_test(pSuite, "xqc_test_reliable_reset_refused_prefix",
                         xqc_test_reliable_reset_refused_prefix)
+        || !CU_add_test(pSuite, "xqc_test_reliable_reset_refused_bidi",
+                        xqc_test_reliable_reset_refused_bidi)
+        || !CU_add_test(pSuite, "xqc_test_reliable_reset_refused_fin",
+                        xqc_test_reliable_reset_refused_fin)
         || !CU_add_test(pSuite, "xqc_test_reliable_reset_receive_errors",
                         xqc_test_reliable_reset_receive_errors)
         || !CU_add_test(pSuite, "xqc_test_reliable_reset_ack_order",

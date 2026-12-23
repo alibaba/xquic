@@ -18,6 +18,8 @@
 
 static xqc_connection_t *xqc_reset_test_conn(void);
 static xqc_int_t xqc_reset_test_refuse(xqc_stream_t *stream, void *user_data);
+static void xqc_reset_test_expire_close(xqc_stream_t *stream, xqc_int_t error,
+                                        void *user_data);
 static void xqc_reset_test_window_notify(xqc_stream_t *stream, xqc_int_t error,
                                          void *user_data);
 static xqc_int_t xqc_reset_test_input(xqc_connection_t *conn,
@@ -415,6 +417,120 @@ xqc_test_reliable_reset_refused_prefix(void)
             CU_ASSERT(conn->conn_err == 0);
             xqc_engine_destroy(conn->engine);
         }
+    }
+}
+
+static void
+xqc_reset_test_expire_close(xqc_stream_t *stream, xqc_int_t error,
+                            void *user_data)
+{
+    xqc_connection_t *conn = stream->stream_conn;
+    CU_ASSERT(stream->stream_state_recv == XQC_RECV_STREAM_ST_RESET_READ);
+    CU_ASSERT(stream->stream_flag & XQC_STREAM_FLAG_NEED_CLOSE);
+    CU_ASSERT(
+        xqc_timer_is_set(&conn->conn_timer_manager, XQC_TIMER_STREAM_CLOSE));
+    xqc_timer_expire(&conn->conn_timer_manager, stream->stream_close_time);
+}
+
+void
+xqc_test_reliable_reset_refused_bidi(void)
+{
+    /* RFC 9000 Section 4.6. Reclaim the only peer bidi slot on expiry. */
+    unsigned char     reset[] = {0x24, 1, 9, 4, 2};
+    unsigned char     fin[] = {0x0b, 1, 4, 'a', 'b', 'c', 'd'};
+    xqc_connection_t *conn = xqc_reset_test_conn();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    conn->app_proto_cbs.stream_cbs.stream_create_notify = xqc_reset_test_refuse;
+    conn->app_proto_cbs.stream_cbs.stream_closing_notify
+        = xqc_reset_test_expire_close;
+    conn->local_settings.max_streams_bidi = 1;
+    conn->conn_flow_ctl.fc_max_streams_bidi_can_recv = 1;
+    conn->conn_flow_ctl.fc_max_streams_bidi_recv_wind = 1;
+    CU_ASSERT_FATAL(xqc_reset_test_input(conn, reset, sizeof(reset)) == XQC_OK);
+    CU_ASSERT(conn->passive_bidi_stream_cnt == 1);
+    CU_ASSERT(xqc_list_empty(&conn->conn_closing_streams));
+    CU_ASSERT(xqc_reset_test_packet_count(conn, XQC_FRAME_BIT_MAX_STREAMS)
+              == 0);
+    CU_ASSERT_FATAL(xqc_reset_test_input(conn, fin, sizeof(fin)) == XQC_OK);
+    CU_ASSERT_PTR_NULL(xqc_find_stream_by_id(1, conn->streams_hash));
+    CU_ASSERT(conn->passive_bidi_stream_cnt == 0);
+    CU_ASSERT(conn->conn_flow_ctl.fc_max_streams_bidi_can_recv == 2);
+    CU_ASSERT(conn->conn_flow_ctl.fc_data_read == 4);
+    CU_ASSERT(conn->conn_err == 0);
+    CU_ASSERT(xqc_reset_test_packet_count(conn, XQC_FRAME_BIT_MAX_STREAMS)
+              == 1);
+    xqc_list_head_t *pos;
+    int              bidi = 0;
+    uint64_t         limit = 0;
+    xqc_list_for_each(pos, &conn->conn_send_queue->sndq_send_packets_high_pri)
+    {
+        xqc_packet_out_t *po = xqc_list_entry(pos, xqc_packet_out_t, po_list);
+        if (po->po_frame_types & XQC_FRAME_BIT_MAX_STREAMS) {
+            xqc_packet_in_t in = {0};
+            in.pos = po->po_payload;
+            in.last = po->po_buf + po->po_used_size;
+            CU_ASSERT(xqc_parse_max_streams_frame(&in, &limit, &bidi, conn)
+                      == XQC_OK);
+        }
+    }
+    CU_ASSERT(bidi == 1 && limit == 2);
+    xqc_engine_destroy(conn->engine);
+}
+
+void
+xqc_test_reliable_reset_refused_fin(void)
+{
+    /* draft-ietf-quic-reliable-stream-reset-09 Sections 5.1 to 5.3. */
+    unsigned char reset[] = {0x24, 3, 9, 4, 3};
+    unsigned char tail[] = {0x0f, 3, 2, 2, 'c', 'd'};
+    unsigned char head[] = {0x0a, 3, 2, 'a', 'b'};
+    for (int fin_first = 0; fin_first <= 1; fin_first++) {
+        xqc_reset_test_notifications_t notifications = {0};
+        xqc_connection_t              *conn = xqc_reset_test_conn();
+        CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+        conn->app_proto_cbs.stream_cbs.stream_create_notify
+            = xqc_reset_test_refuse;
+        conn->conn_flow_ctl.fc_max_data_can_recv = 4;
+        conn->conn_flow_ctl.fc_recv_windows_size = 4;
+        if (!fin_first) {
+            CU_ASSERT_FATAL(xqc_reset_test_input(conn, reset, sizeof(reset))
+                            == XQC_OK);
+        }
+        CU_ASSERT_FATAL(xqc_reset_test_input(conn, tail, sizeof(tail))
+                        == XQC_OK);
+        xqc_stream_t *stream = xqc_find_stream_by_id(3, conn->streams_hash);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+        stream->user_data = &notifications;
+        stream->stream_if->stream_closing_notify
+            = xqc_reset_test_closing_notify;
+        if (fin_first) {
+            CU_ASSERT(stream->stream_flag & XQC_STREAM_FLAG_NEED_CLOSE);
+            CU_ASSERT_FATAL(xqc_reset_test_input(conn, reset, sizeof(reset))
+                            == XQC_OK);
+        }
+        CU_ASSERT(stream->stream_state_recv == XQC_RECV_STREAM_ST_SIZE_KNOWN);
+        CU_ASSERT(notifications.closing_count == 0);
+        CU_ASSERT(conn->buffered_stream_frame_count == 1);
+        xqc_list_head_t *ranges = &stream->stream_data_in.frames_tailq;
+        if (!xqc_list_empty(ranges)) {
+            xqc_stream_frame_t *range
+                = xqc_list_entry(ranges->next, xqc_stream_frame_t, sf_list);
+            CU_ASSERT_PTR_NULL(range->data);
+        }
+        CU_ASSERT_FATAL(xqc_reset_test_input(conn, head, sizeof(head))
+                        == XQC_OK);
+        CU_ASSERT(stream->stream_state_recv == XQC_RECV_STREAM_ST_RESET_READ);
+        CU_ASSERT(stream->stream_flag & XQC_STREAM_FLAG_NEED_CLOSE);
+        CU_ASSERT(stream->stream_data_in.merged_offset_end == 4);
+        CU_ASSERT(notifications.closing_count == 1);
+        CU_ASSERT(xqc_reset_test_input(conn, tail, sizeof(tail)) == XQC_OK);
+        CU_ASSERT(xqc_reset_test_input(conn, reset, sizeof(reset)) == XQC_OK);
+        CU_ASSERT(notifications.closing_count == 1);
+        CU_ASSERT(conn->buffered_stream_frame_count == 0);
+        CU_ASSERT(conn->conn_flow_ctl.fc_data_recved == 4);
+        CU_ASSERT(conn->conn_flow_ctl.fc_data_read == 4);
+        CU_ASSERT(conn->conn_err == 0);
+        xqc_engine_destroy(conn->engine);
     }
 }
 

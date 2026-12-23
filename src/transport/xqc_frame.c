@@ -596,6 +596,11 @@ xqc_stream_check_discarded_reset(xqc_stream_t *stream)
 {
     if (stream->stream_data_in.merged_offset_end >= stream->reset_at.recv_size)
     {
+        /*
+         * A refused bidi stream has no writer to finish its send side.
+         * Schedule cleanup before the closing callback can reap it.
+         */
+        xqc_stream_close_discarded_stream(stream);
         xqc_stream_complete_recv_reset(stream, stream->reset_at.recv_error,
                                        stream->stream_data_in.stream_length,
                                        XQC_TRUE);
@@ -827,6 +832,11 @@ xqc_process_stream_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
          */
         xqc_bool_t reliable
             = stream->reset_at.recv_state == XQC_RESET_AT_RELIABLE;
+        if (stream_frame->fin && !reliable) {
+            xqc_stream_close_discarded_stream(stream);
+        }
+
+        /* Draft-09 Section 5.1 permits RESET_STREAM_AT after FIN. */
         if (conn->local_settings.reset_stream_at && stream_frame->data_length) {
             if (stream_frame->data_offset
                 <= stream->stream_data_in.merged_offset_end)
@@ -837,9 +847,9 @@ xqc_process_stream_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
                     goto free;
                 }
 
-            } else if (reliable ? stream_frame->data_offset
-                                      < stream->reset_at.recv_size
-                                : !stream_frame->fin)
+            } else if (!reliable
+                       || stream_frame->data_offset
+                              < stream->reset_at.recv_size)
             {
                 ret = xqc_insert_stream_frame(conn, stream, stream_frame);
                 if (ret == XQC_OK) {
@@ -853,9 +863,6 @@ xqc_process_stream_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
             }
         }
 
-        if (stream_frame->fin && !reliable) {
-            xqc_stream_close_discarded_stream(stream);
-        }
         goto free;
     }
 

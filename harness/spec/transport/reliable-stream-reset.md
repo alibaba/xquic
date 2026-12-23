@@ -130,8 +130,11 @@ receive completion or closing notification.
   independent.
 - For a refused stream, transport discards the payload and tracks contiguous
   receipt separately from the largest offset charged to flow control.
-  Once the reliable prefix is complete, transport consumes the reset without
-  waiting for an application read. Both reset paths return any remaining
+  Out-of-order FIN ranges can contribute to a later reliable reset
+  (draft-09 Sections 5.1–5.3). Once the prefix is complete, transport
+  schedules cleanup before notifying the application, even if the refused
+  bidirectional stream has no writer to finish its send side. The close
+  timer releases the stream slot. Both reset paths return any remaining
   connection credit once and check the window before notifying callbacks
   (RFC 9000 Sections 4.2 and 4.5, draft-09 Section 5.3).
 - A local zero boundary emits ordinary `RESET_STREAM`. A received

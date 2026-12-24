@@ -8,6 +8,7 @@
 #include "src/http3/xqc_h3_header.h"
 #include "src/http3/xqc_h3_conn.h"
 #include "src/http3/xqc_h3_stream.h"
+#include "src/http3/xqc_h3_request.h"
 #include "src/http3/qpack/xqc_qpack.h"
 #include "src/http3/qpack/xqc_ins.h"
 #include "src/http3/qpack/dtable/xqc_dtable.h"
@@ -2117,6 +2118,93 @@ xqc_test_qpack_dtable_duplicate_log(void)
 #endif
 }
 
+/* more field lines than an empty header array first holds */
+#define XQC_QPACK_TEST_LINES (XQC_H3_REQUEST_INITIAL_HEADERS_CAPACITY + 8)
+
+/*
+ * Each allocation that xqc_qpack_dec_headers() makes while it decodes a
+ * field section into an empty header array fails in turn, those of the
+ * array and of its growth included: the decoding fails, no header is
+ * written beyond the array, and freeing the headers and the decoding
+ * context leaves nothing allocated. The sweep ends with a run that decodes
+ * every line.
+ */
+void
+xqc_test_qpack_dec_headers_alloc_failures(void)
+{
+    /*
+     * RFC 9204 Section 4.3: Set Dynamic Table Capacity to 4096, then
+     * Insert with Literal Name "x-a" and an empty value. Copying an empty
+     * value from the dynamic table allocates its terminator after the name.
+     */
+    unsigned char      ins[] = {0x3f, 0xe1, 0x1f, 0x43, 'x', '-', 'a', 0x00};
+    unsigned char      section[2 + XQC_QPACK_TEST_LINES];
+    xqc_var_buf_t     *enc_ins = xqc_var_buf_create(16384);
+    xqc_var_buf_t     *dec_ins = xqc_var_buf_create(16384);
+    xqc_ins_buf_t      ins_buf = {enc_ins, dec_ins};
+    xqc_engine_t      *engine = xqc_qpack_test_h3c_engine();
+    xqc_qpack_t       *qpk;
+    xqc_rep_ctx_t     *req_ctx;
+    xqc_http_headers_t headers;
+    xqc_bool_t         blocked;
+    ssize_t            read;
+    long               n;
+
+    CU_ASSERT_FATAL(engine != NULL && enc_ins != NULL && dec_ins != NULL);
+    qpk = xqc_qpack_create(16 * 1024, 16 * 1024, engine->log, &ins_cb,
+                           &ins_buf);
+    CU_ASSERT_FATAL(qpk != NULL);
+    CU_ASSERT_FATAL(xqc_qpack_process_encoder(qpk, ins, sizeof(ins))
+                    == sizeof(ins));
+
+    /*
+     * Section 4.5.1: an encoded Required Insert Count of 2 (one entry, with
+     * at most 512 entries) and a Delta Base of 0; then Section 4.5.2
+     * Indexed Field Lines of relative index 0, the entry inserted.
+     */
+    section[0] = 0x02;
+    section[1] = 0x00;
+    memset(section + 2, 0x80, XQC_QPACK_TEST_LINES);
+
+    for (n = 1; n < 1000; n++) {
+        xqc_test_alloc_live = 0;
+        xqc_test_alloc_tracking = 1;
+        xqc_h3_headers_initial(&headers);
+        req_ctx = xqc_qpack_create_req_ctx(0);
+        CU_ASSERT_FATAL(req_ctx != NULL);
+        blocked = XQC_FALSE;
+
+        xqc_test_alloc_failed = 0;
+        xqc_test_alloc_fail_at = n;
+        xqc_test_alloc_count = 0;
+        read = xqc_qpack_dec_headers(qpk, req_ctx, section, sizeof(section),
+                                     &headers, XQC_H3_MAX_FIELD_SECTION_SIZE,
+                                     XQC_FALSE, &blocked);
+        xqc_test_alloc_count = -1;
+        CU_ASSERT(headers.count <= headers.capacity);
+        CU_ASSERT((read == sizeof(section)) == !xqc_test_alloc_failed);
+        CU_ASSERT(xqc_test_alloc_failed
+                  || headers.count == XQC_QPACK_TEST_LINES);
+        CU_ASSERT(!blocked);
+
+        xqc_h3_headers_free(&headers);
+        xqc_qpack_destroy_req_ctx(req_ctx);
+        xqc_test_alloc_tracking = 0;
+        CU_ASSERT(xqc_test_alloc_live == 0);
+
+        if (!xqc_test_alloc_failed) {
+            /* nothing failed: every line was decoded */
+            break;
+        }
+    }
+    CU_ASSERT(n > XQC_QPACK_TEST_LINES);
+
+    xqc_qpack_destroy(qpk);
+    xqc_var_buf_free(enc_ins);
+    xqc_var_buf_free(dec_ins);
+    xqc_engine_destroy(engine);
+}
+
 #else
 
 void
@@ -2151,6 +2239,12 @@ xqc_test_qpack_h3_conn_create_alloc_failures(void)
 
 void
 xqc_test_qpack_dtable_duplicate_log(void)
+{
+    /* needs the linker's --wrap (see tests/CMakeLists.txt) */
+}
+
+void
+xqc_test_qpack_dec_headers_alloc_failures(void)
 {
     /* needs the linker's --wrap (see tests/CMakeLists.txt) */
 }

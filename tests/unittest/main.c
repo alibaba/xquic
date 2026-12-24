@@ -1490,6 +1490,8 @@ main(int argc, char *argv[])
                         xqc_test_qpack_dtable_cap_above_max)
         || !CU_add_test(pSuite, "xqc_test_qpack_h3_conn_create_alloc_failures",
                         xqc_test_qpack_h3_conn_create_alloc_failures)
+        || !CU_add_test(pSuite, "xqc_test_qpack_dec_headers_alloc_failures",
+                        xqc_test_qpack_dec_headers_alloc_failures)
         || !CU_add_test(pSuite, "xqc_test_qpack_decoder_ins_log",
                         xqc_test_qpack_decoder_ins_log)
         || !CU_add_test(pSuite, "xqc_test_qpack_encoder_ins_log",

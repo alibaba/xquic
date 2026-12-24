@@ -25,5 +25,6 @@ void xqc_test_check_transport_params_cids();
 
 void xqc_test_max_receive_timestamps_per_ack_large(void);
 void xqc_test_max_receive_timestamps_per_ack_trailing_byte(void);
+void xqc_test_tp_remembered_values_above_32_bits(void);
 
 #endif

@@ -35,6 +35,7 @@ typedef enum xqc_timer_type {
     XQC_TIMER_PACING,
     XQC_TIMER_NAT_REBINDING,
     XQC_TIMER_PATH_IDLE,
+    XQC_TIMER_PATH_MTU_VALIDATION,
     XQC_TIMER_PATH_DRAINING,
 
     /* connection level (conn->conn_timer_manager->timer[XQC_TIMER_N]) */
@@ -51,6 +52,9 @@ typedef enum xqc_timer_type {
     XQC_TIMER_N,
 
 } xqc_timer_type_t;
+
+/* a path sets the timers before XQC_TIMER_CONN_IDLE, a connection the others */
+#define XQC_TIMER_PATH_N XQC_TIMER_CONN_IDLE
 
 typedef int32_t xqc_gp_timer_id_t;
 

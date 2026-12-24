@@ -392,11 +392,11 @@ ack_timestamp_exchange()
 
     if [[ $mode == multipath ]]; then
         grep -Fq 'path validated|path_id:1|' clog || return 1
-        grep -Eq "ack_ts_received[|]type:$type[|]path:1[|]report_num:[1-9]" \
+        grep -Eq "ack_ts_received[|]type:${type}[|]path:1[|]report_num:[1-9]" \
             clog slog || return 1
     fi
 
-    local report="ack_ts_received[|]type:$type[|].*report_num:[1-9]"
+    local report="ack_ts_received[|]type:${type}[|].*report_num:[1-9]"
     case "$direction" in
         both)
             grep -Eq "$report" clog && grep -Eq "$report" slog

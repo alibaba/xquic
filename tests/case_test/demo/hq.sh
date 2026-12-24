@@ -16,6 +16,10 @@ case_test_case "demo_server_stop_busy" --id native \
     --run demo_server_stop_busy --timeout 20
 case_test_case "demo_server_stop_selftest" --id native \
     --run demo_server_stop_selftest --timeout 60
+case_test_case "demo_server_ready_listening" --id native \
+    --run demo_server_ready_listening --timeout 20
+case_test_case "demo_server_ready_bind_failure" --id native \
+    --run demo_server_ready_bind_failure --timeout 20
 
 h3_request_delayed_fin()
 {
@@ -123,6 +127,26 @@ demo_server_stop_selftest()
     # -B: no bytecode cache for the imported case in the source tree
     python3 -B "${ROOT_DIR}/tests/case_test/demo/demo_server_stop_test.py" \
         "$(case_test_build_dir "${ROOT_DIR}")"
+}
+
+# demo_server sends the line that case_test_start_server waits for on
+# XQC_TEST_SERVER_READY_FD once it watches its bound port: a datagram sent
+# after the line reaches it. The server is the one of the stop cases.
+demo_server_ready_listening()
+{
+    case_test_stop_server
+    # -B: no bytecode cache for the imported case in the source tree
+    python3 -B "${ROOT_DIR}/tests/case_test/demo/demo_server_ready.py" \
+        "$(case_test_build_dir "${ROOT_DIR}")" listening
+}
+
+# With its port held on IPv4 and IPv6, both binds of demo_server fail: it
+# closes the pipe without the line and exits with a failure status.
+demo_server_ready_bind_failure()
+{
+    case_test_stop_server
+    python3 -B "${ROOT_DIR}/tests/case_test/demo/demo_server_ready.py" \
+        "$(case_test_build_dir "${ROOT_DIR}")" bind-failure
 }
 
 # 1706: demo_client downloads over IPv6. Datagrams arrive in bursts, and

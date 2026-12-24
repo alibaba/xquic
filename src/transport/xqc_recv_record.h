@@ -27,6 +27,8 @@ typedef struct xqc_recv_record_s {
     xqc_list_head_t         list_head;  /* xqc_pktno_range_node_t */
     xqc_packet_number_t     rr_del_from;
     xqc_int_t               node_count;
+    /* the largest packet number added, also once its range is deleted */
+    xqc_packet_number_t     rr_largest_pn;
 } xqc_recv_record_t;
 
 #define XQC_MAX_ACK_RANGE_CNT 64
@@ -63,6 +65,14 @@ void xqc_recv_record_move(xqc_recv_record_t *dst, xqc_recv_record_t *src);
 xqc_pkt_range_status xqc_recv_record_add(xqc_recv_record_t *recv_record, xqc_packet_number_t packet_number);
 
 xqc_packet_number_t xqc_recv_record_largest(xqc_recv_record_t *recv_record);
+
+/*
+ * The largest packet number added to the record, which
+ * xqc_recv_record_del() keeps when it deletes the ranges that acknowledged
+ * ACK frames covered: the packet numbers of later packets are decoded
+ * against it (RFC 9000 Appendix A.3).
+ */
+xqc_packet_number_t xqc_recv_record_largest_pn(xqc_recv_record_t *recv_record);
 
 void xqc_maybe_should_ack(xqc_connection_t *conn, xqc_path_ctx_t *path, xqc_pn_ctl_t *pn_ctl, xqc_pkt_num_space_t pns, int out_of_order, xqc_usec_t now);
 

@@ -3517,6 +3517,245 @@ xqc_test_h3_data_before_headers_rejected()
     xqc_h3_msgerr_teardown(h3s, h3c, conn);
 }
 
+/*
+ * RFC 9114 Section 7.1: a request stream that ends between two frames ends
+ * the request, whether the FIN comes with the last frame or in an empty
+ * read after it.
+ */
+void
+xqc_test_h3_request_fin_between_frames(void)
+{
+    unsigned char     buf[sizeof(xqc_h3_msgerr_valid_headers) + 3];
+    xqc_connection_t *conn;
+    xqc_h3_conn_t    *h3c;
+    xqc_h3_stream_t  *h3s;
+    ssize_t           ret;
+    int               empty_fin;
+
+    xqc_memcpy(buf, xqc_h3_msgerr_valid_headers,
+               sizeof(xqc_h3_msgerr_valid_headers));
+    buf[sizeof(xqc_h3_msgerr_valid_headers)] = XQC_H3_FRM_DATA;
+    buf[sizeof(xqc_h3_msgerr_valid_headers) + 1] = 0x01;
+    buf[sizeof(xqc_h3_msgerr_valid_headers) + 2] = 0x2a;
+
+    for (empty_fin = 0; empty_fin <= 1; empty_fin++) {
+        h3s = xqc_h3_msgerr_setup(&conn, &h3c);
+        CU_ASSERT_FATAL(h3s != NULL);
+
+        ret = xqc_h3_stream_process_in(h3s, buf, sizeof(buf), !empty_fin);
+        if (empty_fin) {
+            CU_ASSERT(ret == XQC_OK);
+            ret = xqc_h3_stream_process_in(h3s, buf, 0, XQC_TRUE);
+        }
+        CU_ASSERT(ret == XQC_OK);
+        CU_ASSERT(conn->conn_err == 0);
+        CU_ASSERT(h3s->h3r->fin_flag);
+
+        xqc_h3_msgerr_teardown(h3s, h3c, conn);
+    }
+}
+
+/*
+ * RFC 9114 Section 7.1: "When a stream terminates cleanly, if the last
+ * frame on the stream was truncated, this MUST be treated as a connection
+ * error of type H3_FRAME_ERROR." The stream ends inside the type, the
+ * length or the payload of a frame, after a complete HEADERS frame or
+ * inside the first one, with the FIN in the last read or in an empty read
+ * after it. The request does not end.
+ */
+void
+xqc_test_h3_request_fin_inside_frame(void)
+{
+    static const struct {
+        unsigned char tail[4];
+        size_t        len;
+        xqc_bool_t    headers;
+        xqc_bool_t    server;
+    } cases[] = {
+        /* inside a frame type of two bytes */
+        {{0x40}, 1, XQC_TRUE, XQC_FALSE},
+        /* inside a frame length of two bytes */
+        {{XQC_H3_FRM_DATA, 0x40}, 2, XQC_TRUE, XQC_FALSE},
+        /* inside the payload of DATA, of a reserved type, of HEADERS */
+        {{XQC_H3_FRM_DATA, 0x05, 'a', 'b'}, 4, XQC_TRUE, XQC_FALSE},
+        {{0x21, 0x05, 0x00}, 3, XQC_TRUE, XQC_FALSE},
+        {{XQC_H3_FRM_HEADERS, 0x05, 0x00, 0x00}, 4, XQC_FALSE, XQC_FALSE},
+        {{XQC_H3_FRM_HEADERS, 0x05, 0x00, 0x00}, 4, XQC_FALSE, XQC_TRUE},
+    };
+    unsigned char     buf[sizeof(xqc_h3_msgerr_valid_headers) + 4];
+    xqc_connection_t *conn;
+    xqc_h3_conn_t    *h3c;
+    xqc_h3_stream_t  *h3s;
+    ssize_t           ret;
+    size_t            i, len;
+    int               empty_fin;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (empty_fin = 0; empty_fin <= 1; empty_fin++) {
+            h3s = xqc_h3_msgerr_setup(&conn, &h3c);
+            CU_ASSERT_FATAL(h3s != NULL);
+            if (cases[i].server) {
+                conn->conn_type = XQC_CONN_TYPE_SERVER;
+            }
+
+            len = 0;
+            if (cases[i].headers) {
+                xqc_memcpy(buf, xqc_h3_msgerr_valid_headers,
+                           sizeof(xqc_h3_msgerr_valid_headers));
+                len = sizeof(xqc_h3_msgerr_valid_headers);
+            }
+            xqc_memcpy(buf + len, cases[i].tail, cases[i].len);
+            len += cases[i].len;
+
+            ret = xqc_h3_stream_process_in(h3s, buf, len, !empty_fin);
+            if (empty_fin) {
+                CU_ASSERT(ret == XQC_OK);
+                CU_ASSERT(conn->conn_err == 0);
+                ret = xqc_h3_stream_process_in(h3s, buf, 0, XQC_TRUE);
+            }
+            CU_ASSERT(ret < 0);
+            CU_ASSERT(XQC_CONN_ERR_CODE(conn->conn_err) == H3_FRAME_ERROR);
+            CU_ASSERT(XQC_CONN_ERR_IS_APPLICATION(conn->conn_err));
+            CU_ASSERT((conn->conn_flag & XQC_CONN_FLAG_ERROR) != 0);
+            CU_ASSERT(!h3s->h3r->fin_flag);
+
+            xqc_h3_msgerr_teardown(h3s, h3c, conn);
+        }
+    }
+}
+
+/*
+ * The read of the FIN while a request stream is blocked, as
+ * xqc_h3_stream_process_blocked_data() keeps it: on the last blocked buffer,
+ * or on a new one when no byte waits.
+ */
+static void
+xqc_test_h3_blocked_read_fin(xqc_h3_stream_t *h3s)
+{
+    xqc_list_buf_t *last;
+    xqc_var_buf_t  *buf;
+
+    if (xqc_list_empty(&h3s->blocked_buf)) {
+        buf = xqc_var_buf_create(XQC_DATA_BUF_SIZE_4K);
+        CU_ASSERT_FATAL(buf != NULL);
+        CU_ASSERT_FATAL(xqc_list_buf_to_tail(&h3s->blocked_buf, buf) == XQC_OK);
+
+    } else {
+        last = xqc_list_entry(h3s->blocked_buf.prev, xqc_list_buf_t, list_head);
+        buf = last->buf;
+    }
+
+    buf->fin_flag = 1;
+    h3s->flags |= XQC_HTTP3_STREAM_FLAG_READ_EOF;
+}
+
+/*
+ * RFC 9114 Section 7.1 on a request stream blocked on the QPACK dynamic
+ * table: the bytes after the field section prefix wait with the FIN, and
+ * once an insertion unblocks the stream, a stream that ends inside the
+ * HEADERS frame or inside the DATA frame after it closes the connection
+ * with H3_FRAME_ERROR, and one that ends after the HEADERS frame ends the
+ * request. A HEADERS frame whose last byte is the end of the prefix is not
+ * truncated either.
+ */
+void
+xqc_test_h3_request_fin_after_blocked_headers(void)
+{
+    enum { XQC_TEST_WHOLE, XQC_TEST_CUT, XQC_TEST_PREFIX_ONLY };
+    static const struct {
+        unsigned char data[9];
+        size_t        len;
+        int           expect;
+    } cases[] = {
+        /* HEADERS: Required Insert Count 1, Base 1, dynamic index 0 */
+        {{0x01, 0x03, 0x02, 0x00, 0x80}, 5, XQC_TEST_WHOLE},
+        /* inside the HEADERS frame, after its field line or its prefix */
+        {{0x01, 0x04, 0x02, 0x00, 0x80}, 5, XQC_TEST_CUT},
+        {{0x01, 0x03, 0x02, 0x00}, 4, XQC_TEST_CUT},
+        /* inside the DATA frame after the HEADERS frame */
+        {{0x01, 0x03, 0x02, 0x00, 0x80, 0x00, 0x05, 'a', 'b'}, 9, XQC_TEST_CUT},
+        /* the HEADERS frame is the prefix */
+        {{0x01, 0x02, 0x02, 0x00}, 4, XQC_TEST_PREFIX_ONLY},
+    };
+    unsigned char     value[] = {'a'};
+    unsigned char     buf[sizeof(cases[0].data)];
+    xqc_connection_t *conn;
+    xqc_h3_conn_t    *h3c;
+    xqc_h3_stream_t  *h3s;
+    xqc_stream_t     *qdec_stream;
+    xqc_stream_t     *qenc_stream;
+    xqc_h3_stream_t  *qdec_h3s;
+    xqc_h3_stream_t  *qenc_h3s;
+    xqc_var_buf_t    *enc_ins;
+    xqc_int_t         ret;
+    size_t            i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        h3s = xqc_h3_msgerr_setup(&conn, &h3c);
+        CU_ASSERT_FATAL(h3s != NULL);
+        conn->conn_flow_ctl.fc_max_streams_uni_can_send = 16;
+
+        /* the decoder sends its instructions on its own stream */
+        qdec_stream = xqc_create_stream_with_conn(conn, XQC_UNDEFINE_STREAM_ID,
+                                                  XQC_CLI_UNI, NULL, NULL);
+        CU_ASSERT_FATAL(qdec_stream != NULL);
+        qdec_h3s = xqc_h3_stream_create(h3c, qdec_stream,
+                                        XQC_H3_STREAM_TYPE_QPACK_DECODER, NULL);
+        CU_ASSERT_FATAL(qdec_h3s != NULL);
+        h3c->qdec_stream = qdec_h3s;
+
+        qenc_stream = xqc_create_stream_with_conn(conn, XQC_UNDEFINE_STREAM_ID,
+                                                  XQC_CLI_UNI, NULL, NULL);
+        CU_ASSERT_FATAL(qenc_stream != NULL);
+        qenc_h3s = xqc_h3_stream_create(h3c, qenc_stream,
+                                        XQC_H3_STREAM_TYPE_QPACK_ENCODER, NULL);
+        CU_ASSERT_FATAL(qenc_h3s != NULL);
+        qenc_h3s->flags |= XQC_HTTP3_STREAM_FLAG_TYPE_IDENTIFIED;
+
+        xqc_memcpy(buf, cases[i].data, cases[i].len);
+        ret = xqc_h3_stream_process_in(h3s, buf, cases[i].len, XQC_FALSE);
+        CU_ASSERT(ret == XQC_OK);
+        CU_ASSERT(h3s->flags & XQC_HTTP3_STREAM_FLAG_QPACK_DECODE_BLOCKED);
+        xqc_test_h3_blocked_read_fin(h3s);
+
+        /* the peer's encoder inserts (":authority", "a"), which unblocks */
+        enc_ins = xqc_var_buf_create(64);
+        CU_ASSERT_FATAL(enc_ins != NULL);
+        CU_ASSERT(xqc_ins_write_set_dtable_cap(enc_ins, 256) == XQC_OK);
+        ret = xqc_ins_write_insert_name_ref(enc_ins, 1, 0, value,
+                                            sizeof(value));
+        CU_ASSERT(ret == XQC_OK);
+        ret = xqc_h3_stream_process_in(qenc_h3s, enc_ins->data,
+                                       enc_ins->data_len, XQC_FALSE);
+        CU_ASSERT(ret == XQC_OK);
+        CU_ASSERT(xqc_qpack_get_dec_insert_count(h3c->qpack) == 1);
+        xqc_var_buf_free(enc_ins);
+
+        ret = xqc_h3_conn_process_blocked_stream(h3c);
+        if (cases[i].expect == XQC_TEST_WHOLE) {
+            CU_ASSERT(ret == XQC_OK);
+            CU_ASSERT(conn->conn_err == 0);
+            CU_ASSERT(h3s->h3r->fin_flag);
+
+        } else if (cases[i].expect == XQC_TEST_CUT) {
+            CU_ASSERT(ret < 0);
+            CU_ASSERT(XQC_CONN_ERR_CODE(conn->conn_err) == H3_FRAME_ERROR);
+            CU_ASSERT(XQC_CONN_ERR_IS_APPLICATION(conn->conn_err));
+            CU_ASSERT(!h3s->h3r->fin_flag);
+
+        } else {
+            CU_ASSERT(XQC_CONN_ERR_CODE(conn->conn_err) != H3_FRAME_ERROR);
+        }
+
+        qenc_stream->stream_flag |= XQC_STREAM_FLAG_DISCARDED;
+        xqc_h3_stream_destroy(qenc_h3s);
+        xqc_destroy_stream(qenc_stream);
+        qdec_stream->stream_flag |= XQC_STREAM_FLAG_DISCARDED;
+        xqc_h3_stream_destroy(qdec_h3s);
+        xqc_destroy_stream(qdec_stream);
+        xqc_h3_msgerr_teardown(h3s, h3c, conn);
+    }
+}
 
 void
 xqc_test_h3_server_reserved_request_frame_accepted()
@@ -4105,7 +4344,10 @@ xqc_test_h3_empty_data_fin()
 
     xqc_h3_msgerr_teardown(h3s, h3c, conn);
 
-    /* A DATA header without its payload is not a final empty DATA frame. */
+    /*
+     * A DATA header without its payload is not a final empty DATA frame: the
+     * stream ends inside the frame, an H3_FRAME_ERROR (RFC 9114 Section 7.1).
+     */
     conn = NULL;
     h3c = NULL;
     h3s = xqc_h3_msgerr_setup(&conn, &h3c);
@@ -4120,8 +4362,10 @@ xqc_test_h3_empty_data_fin()
 
     unsigned char incomplete_data_frame[] = {0x00, 0x01};
     CU_ASSERT_EQUAL(xqc_h3_stream_process_request(h3s, incomplete_data_frame,
-                    sizeof(incomplete_data_frame), XQC_TRUE),
-                    sizeof(incomplete_data_frame));
+                                                  sizeof(incomplete_data_frame),
+                                                  XQC_TRUE),
+                    -XQC_H3_DECODE_ERROR);
+    CU_ASSERT_EQUAL(XQC_CONN_ERR_CODE(conn->conn_err), H3_FRAME_ERROR);
     CU_ASSERT_EQUAL(h3s->h3r->body_buf_count, 0);
     CU_ASSERT_EQUAL(h3s->h3r->fin_flag, XQC_FALSE);
 

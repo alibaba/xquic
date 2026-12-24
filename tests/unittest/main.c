@@ -1396,6 +1396,10 @@ main(int argc, char *argv[])
                         xqc_test_h3_blocked_stream_reject_after_close)
         || !CU_add_test(pSuite, "xqc_test_h3_blocked_stream_limit_leak",
                         xqc_test_h3_blocked_stream_limit_leak)
+        || !CU_add_test(pSuite, "xqc_test_h3_prefix_only_section_rejected",
+                        xqc_test_h3_prefix_only_section_rejected)
+        || !CU_add_test(pSuite, "xqc_test_h3_blocked_section_decoded",
+                        xqc_test_h3_blocked_section_decoded)
         || !CU_add_test(pSuite,
                         "xqc_test_h3_qpack_duplicate_uses_excessive_load",
                         xqc_test_h3_qpack_duplicate_uses_excessive_load)

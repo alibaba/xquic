@@ -1490,6 +1490,195 @@ xqc_test_h3_blocked_stream_limit_leak()
     xqc_engine_destroy(conn->engine);
 }
 
+/* the QPACK encoder and decoder streams of the peer of a test connection */
+typedef struct {
+    xqc_stream_t    *qdec_stream;
+    xqc_stream_t    *qenc_stream;
+    xqc_h3_stream_t *qdec_h3s;
+    xqc_h3_stream_t *qenc_h3s;
+} xqc_h3_test_qpack_streams_t;
+
+static void
+xqc_h3_test_qpack_streams_open(xqc_connection_t *conn, xqc_h3_conn_t *h3c,
+                               xqc_h3_test_qpack_streams_t *qs)
+{
+    conn->conn_flow_ctl.fc_max_streams_uni_can_send = 16;
+
+    /* the decoder's Insert Count Increment needs its outbound stream */
+    qs->qdec_stream = xqc_create_stream_with_conn(conn, XQC_UNDEFINE_STREAM_ID,
+                                                  XQC_CLI_UNI, NULL, NULL);
+    CU_ASSERT_FATAL(qs->qdec_stream != NULL);
+    qs->qdec_h3s = xqc_h3_stream_create(h3c, qs->qdec_stream,
+                                        XQC_H3_STREAM_TYPE_QPACK_DECODER, NULL);
+    CU_ASSERT_FATAL(qs->qdec_h3s != NULL);
+    h3c->qdec_stream = qs->qdec_h3s;
+
+    qs->qenc_stream = xqc_create_stream_with_conn(conn, XQC_UNDEFINE_STREAM_ID,
+                                                  XQC_CLI_UNI, NULL, NULL);
+    CU_ASSERT_FATAL(qs->qenc_stream != NULL);
+    qs->qenc_h3s = xqc_h3_stream_create(h3c, qs->qenc_stream,
+                                        XQC_H3_STREAM_TYPE_QPACK_ENCODER, NULL);
+    CU_ASSERT_FATAL(qs->qenc_h3s != NULL);
+    qs->qenc_h3s->flags |= XQC_HTTP3_STREAM_FLAG_TYPE_IDENTIFIED;
+}
+
+/* the peer's encoder inserts (":authority", "a"): Insert Count 1 */
+static void
+xqc_h3_test_qpack_insert_authority(xqc_h3_conn_t               *h3c,
+                                   xqc_h3_test_qpack_streams_t *qs)
+{
+    unsigned char  value[] = {'a'};
+    xqc_var_buf_t *ins = xqc_var_buf_create(64);
+
+    CU_ASSERT_FATAL(ins != NULL);
+    CU_ASSERT(xqc_ins_write_set_dtable_cap(ins, 256) == XQC_OK);
+    CU_ASSERT(xqc_ins_write_insert_name_ref(ins, 1, 0, value, sizeof(value))
+              == XQC_OK);
+    CU_ASSERT(xqc_h3_stream_process_in(qs->qenc_h3s, ins->data, ins->data_len,
+                                       XQC_FALSE)
+              == XQC_OK);
+    CU_ASSERT(xqc_qpack_get_dec_insert_count(h3c->qpack) == 1);
+    xqc_var_buf_free(ins);
+}
+
+static void
+xqc_h3_test_qpack_streams_close(xqc_h3_test_qpack_streams_t *qs)
+{
+    qs->qenc_stream->stream_flag |= XQC_STREAM_FLAG_DISCARDED;
+    xqc_h3_stream_destroy(qs->qenc_h3s);
+    xqc_destroy_stream(qs->qenc_stream);
+    qs->qdec_stream->stream_flag |= XQC_STREAM_FLAG_DISCARDED;
+    xqc_h3_stream_destroy(qs->qdec_h3s);
+    xqc_destroy_stream(qs->qdec_stream);
+}
+
+static int xqc_h3_test_section_reads;
+
+static int
+xqc_h3_test_section_read_notify(xqc_h3_request_t         *h3_request,
+                                xqc_request_notify_flag_t flag, void *user_data)
+{
+    xqc_h3_test_section_reads++;
+    return 0;
+}
+
+/*
+ * RFC 9204 Section 2.1.2: "For a field section encoded with no references
+ * to the dynamic table, the Required Insert Count is zero." A HEADERS frame
+ * whose payload ends with the field section prefix, or inside it, refers to
+ * no entry: a Required Insert Count above 0 closes the connection with
+ * QPACK_DECOMPRESSION_FAILED (Section 2.2.1), whether the decoder would
+ * block on the section or not, and the request is not notified.
+ */
+void
+xqc_test_h3_prefix_only_section_rejected(void)
+{
+    static const struct {
+        unsigned char frame[4];
+        xqc_bool_t    inserted;
+    } cases[] = {
+        /* Required Insert Count 1, Delta Base 0: blocks without the entry */
+        {{XQC_H3_FRM_HEADERS, 0x02, 0x02, 0x00}, XQC_FALSE},
+        /* the same once the entry is inserted: decoded at once */
+        {{XQC_H3_FRM_HEADERS, 0x02, 0x02, 0x00}, XQC_TRUE},
+        /* the payload ends inside the Delta Base */
+        {{XQC_H3_FRM_HEADERS, 0x02, 0x02, 0x7f}, XQC_FALSE},
+    };
+    xqc_h3_test_qpack_streams_t qs;
+    unsigned char               buf[sizeof(cases[0].frame)];
+    xqc_connection_t           *conn;
+    xqc_h3_conn_t              *h3c;
+    xqc_h3_stream_t            *h3s;
+    xqc_int_t                   ret;
+    size_t                      i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        h3s = xqc_h3_msgerr_setup(&conn, &h3c);
+        CU_ASSERT_FATAL(h3s != NULL);
+        h3c->h3_request_callbacks.h3_request_read_notify
+            = xqc_h3_test_section_read_notify;
+        xqc_h3_test_section_reads = 0;
+        xqc_h3_test_qpack_streams_open(conn, h3c, &qs);
+        if (cases[i].inserted) {
+            xqc_h3_test_qpack_insert_authority(h3c, &qs);
+        }
+
+        xqc_memcpy(buf, cases[i].frame, sizeof(buf));
+        ret = xqc_h3_stream_process_in(h3s, buf, sizeof(buf), XQC_TRUE);
+        CU_ASSERT(ret < 0);
+        CU_ASSERT(XQC_CONN_ERR_CODE(conn->conn_err)
+                  == QPACK_DECOMPRESSION_FAILED);
+        CU_ASSERT(XQC_CONN_ERR_IS_APPLICATION(conn->conn_err));
+        CU_ASSERT(h3s->blocked_stream == NULL);
+        CU_ASSERT(!(h3s->flags & XQC_HTTP3_STREAM_FLAG_QPACK_DECODE_BLOCKED));
+        CU_ASSERT(h3c->block_stream_count == 0);
+        CU_ASSERT(h3s->h3r->completed_header_count == 0);
+        CU_ASSERT(xqc_h3_test_section_reads == 0);
+
+        xqc_h3_test_qpack_streams_close(&qs);
+        xqc_h3_msgerr_teardown(h3s, h3c, conn);
+    }
+}
+
+/*
+ * RFC 9204 Section 2.2.1: a request stream blocked on a field section that
+ * refers to the dynamic table is decoded once the entry is inserted. A
+ * trailer section with no field line and a Required Insert Count of 0 then
+ * ends the request.
+ */
+void
+xqc_test_h3_blocked_section_decoded(void)
+{
+    /* HEADERS: Required Insert Count 1, Base 1, dynamic index 0 */
+    unsigned char headers[] = {XQC_H3_FRM_HEADERS, 0x03, 0x02, 0x00, 0x80};
+    /* HEADERS: Required Insert Count 0, Delta Base 0 */
+    unsigned char trailer[] = {XQC_H3_FRM_HEADERS, 0x02, 0x00, 0x00};
+    xqc_h3_test_qpack_streams_t qs;
+    xqc_http_headers_t         *section;
+    xqc_connection_t           *conn;
+    xqc_h3_conn_t              *h3c;
+    xqc_h3_stream_t            *h3s;
+
+    h3s = xqc_h3_msgerr_setup(&conn, &h3c);
+    CU_ASSERT_FATAL(h3s != NULL);
+    h3c->h3_request_callbacks.h3_request_read_notify
+        = xqc_h3_test_section_read_notify;
+    xqc_h3_test_section_reads = 0;
+    xqc_h3_test_qpack_streams_open(conn, h3c, &qs);
+
+    CU_ASSERT(xqc_h3_stream_process_in(h3s, headers, sizeof(headers), XQC_FALSE)
+              == XQC_OK);
+    CU_ASSERT(h3s->flags & XQC_HTTP3_STREAM_FLAG_QPACK_DECODE_BLOCKED);
+    CU_ASSERT(h3c->block_stream_count == 1);
+    CU_ASSERT(xqc_h3_test_section_reads == 0);
+
+    xqc_h3_test_qpack_insert_authority(h3c, &qs);
+    CU_ASSERT(xqc_h3_conn_process_blocked_stream(h3c) == XQC_OK);
+    CU_ASSERT(conn->conn_err == 0);
+    CU_ASSERT(!(h3s->flags & XQC_HTTP3_STREAM_FLAG_QPACK_DECODE_BLOCKED));
+    CU_ASSERT(h3c->block_stream_count == 0);
+    CU_ASSERT(h3s->h3r->completed_header_count == 1);
+    section = &h3s->h3r->h3_header[0];
+    CU_ASSERT_FATAL(section->count == 1);
+    CU_ASSERT(section->headers[0].name.iov_len == strlen(":authority"));
+    CU_ASSERT(memcmp(section->headers[0].name.iov_base, ":authority",
+                     strlen(":authority"))
+              == 0);
+    CU_ASSERT(section->headers[0].value.iov_len == 1);
+    CU_ASSERT(memcmp(section->headers[0].value.iov_base, "a", 1) == 0);
+    CU_ASSERT(xqc_h3_test_section_reads == 1);
+
+    CU_ASSERT(xqc_h3_stream_process_in(h3s, trailer, sizeof(trailer), XQC_TRUE)
+              == XQC_OK);
+    CU_ASSERT(conn->conn_err == 0);
+    CU_ASSERT(h3s->h3r->completed_header_count == 2);
+    CU_ASSERT(h3s->h3r->h3_header[1].count == 0);
+    CU_ASSERT(h3s->h3r->fin_flag);
+    CU_ASSERT(xqc_h3_test_section_reads == 2);
+
+    xqc_h3_test_qpack_streams_close(&qs);
+    xqc_h3_msgerr_teardown(h3s, h3c, conn);
+}
 
 static xqc_usec_t xqc_h3_test_duplicate_now;
 

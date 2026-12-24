@@ -57,7 +57,12 @@ xqc_send_on_normal_path(xqc_connection_t *conn, xqc_packet_out_t *packet_out, xq
     xqc_path_perf_class_t path_class;
     xqc_bool_t available_path_exists;
 
-    available_path_exists = XQC_FALSE;
+    /*
+     * A STANDBY path takes no data from an AVAILABLE path of the HIGH or
+     * the MID class, as in xqc_backup_scheduler_get_path(), which says why
+     */
+    available_path_exists = has_path[XQC_PATH_CLASS_AVAILABLE_HIGH]
+                            || has_path[XQC_PATH_CLASS_AVAILABLE_MID];
     for (path_class = XQC_PATH_CLASS_AVAILABLE_HIGH; 
          path_class < XQC_PATH_CLASS_PERF_CLASS_SIZE; 
          path_class++)
@@ -66,9 +71,10 @@ xqc_send_on_normal_path(xqc_connection_t *conn, xqc_packet_out_t *packet_out, xq
             available_path_exists = XQC_TRUE;
         }
 
-        /* 
-         * do not use a standby path if there 
-         * is an available path with higher performence level
+        /*
+         * do not use a standby path if there is an available path of the
+         * HIGH or the MID class (see above), or of a performance level at
+         * least as high
          */
         if (best_path[path_class] != NULL) {
             if (available_path_exists && (path_class & 1) && !reinject) {

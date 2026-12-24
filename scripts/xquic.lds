@@ -1,6 +1,5 @@
 XQUIC_VERS_1.0 {
     global:
-        xqc_set_engine_config;
         xqc_server_set_conn_settings;
         xqc_engine_create;
         xqc_engine_destroy;
@@ -58,7 +57,6 @@ XQUIC_VERS_1.0 {
         xqc_engine_packet_process;
         xqc_engine_finish_recv;
         xqc_engine_finish_send;
-        xqc_engine_recv_batch;
         xqc_engine_main_logic;
         xqc_engine_get_default_config;
         xqc_packet_parse_cid;
@@ -95,7 +93,12 @@ XQUIC_VERS_1.0 {
         xqc_conn_set_alp_user_data;
         xqc_h3_request_finish;
         xqc_conn_close_with_error;
-        xqc_h3_engine_set_qpack_compat_duplicate;
+        /*
+         * Built when the compiler sees XQC_COMPAT_DUPLICATE, which the
+         * compiler flags can define as well as the CMake option. lld rejects
+         * a name that matches no symbol, but not a pattern.
+         */
+        xqc_h3_engine_set_qpack_compat_duplicat[e];
         xqc_lb_cid_encryption;
         xqc_path_get_peer_addr;
         xqc_path_get_local_addr;

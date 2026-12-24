@@ -1693,7 +1693,19 @@ xqc_process_reset_stream_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_i
         conn->conn_flow_ctl.fc_data_read += (int64_t)final_size - (int64_t)stream->stream_data_in.next_read_offset;
         xqc_destroy_frame_list(&stream->stream_data_in.frames_tailq);
         xqc_release_buffered_frames_budget(conn, stream);
-        xqc_stream_ready_to_read(stream);
+        if (stream->stream_flag & XQC_STREAM_FLAG_DISCARDED) {
+            /*
+             * RFC 9000 Section 3.2: the application refused the stream
+             * and reads nothing of it, so the transport reads the reset,
+             * which closes the receive part.
+             */
+            xqc_stream_recv_state_update(stream, XQC_RECV_STREAM_ST_RESET_READ);
+            xqc_stream_shutdown_read(stream);
+            xqc_stream_maybe_need_close(stream);
+
+        } else {
+            xqc_stream_ready_to_read(stream);
+        }
     }
 
     /*
@@ -1766,7 +1778,10 @@ xqc_process_stop_sending_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_i
         }
     }
 
-    if (stream->stream_if->stream_stop_sending_notify) {
+    /* the application is told nothing of a stream that it refused */
+    if (stream->stream_if->stream_stop_sending_notify
+        && !(stream->stream_flag & XQC_STREAM_FLAG_DISCARDED))
+    {
         stream->stream_if->stream_stop_sending_notify(stream, err_code,
                                                       stream->user_data);
     }
@@ -2950,7 +2965,12 @@ xqc_process_reset_stream_at_frame(xqc_connection_t *conn,
         return ret;
     }
 
-    if (reliable_size == 0) {
+    /*
+     * A stream that the application refused delivers none of its data, so
+     * it never reaches a reliable size: it is reset at once.
+     */
+    if (reliable_size == 0 || (stream->stream_flag & XQC_STREAM_FLAG_DISCARDED))
+    {
         stream->reset_at.recv_seen = XQC_TRUE;
         stream->reset_at.recv_error = error;
         return xqc_process_reset_stream_fields(conn, stream, id, error,

@@ -9,6 +9,7 @@
 #include <xquic/xqc_http3.h>
 #include "src/common/xqc_memory_pool.h"
 #include "xqc_common_test.h"
+#include "xqc_test_clock.h"
 #include "src/common/xqc_object_manager.h"
 #include "src/common/xqc_rbtree.h"
 #include "src/common/xqc_fifo.h"
@@ -1237,7 +1238,8 @@ xqc_test_pair_addr(struct sockaddr_in *addr, uint16_t port)
 /*
  * A client and a server engine connected in memory with settings, both
  * done with the handshake, or NULL. Their engine timers never fire: a test
- * runs an engine when it wants to, and moves the datagrams itself.
+ * runs an engine when it wants to, and moves the datagrams itself. They run
+ * on the virtual clock until xqc_test_pair_destroy().
  */
 xqc_test_pair_t *
 xqc_test_pair_connect(const xqc_conn_settings_t *settings)
@@ -1251,6 +1253,7 @@ xqc_test_pair_connect(const xqc_conn_settings_t *settings)
         return NULL;
     }
 
+    xqc_test_clock_start();
     xqc_test_pair_addr(&pair->client.addr, XQC_TEST_PAIR_CLIENT_PORT);
     xqc_test_pair_addr(&pair->server.addr, XQC_TEST_PAIR_SERVER_PORT);
     pair->client.engine
@@ -1300,11 +1303,10 @@ xqc_test_pair_deliver(xqc_test_endpoint_t *from, xqc_test_endpoint_t *to)
             src.sin_port
                 = htons(ntohs(src.sin_port) + (uint16_t)from->out[i].path_id);
         }
-        xqc_engine_packet_process(to->engine, from->out[i].buf,
-                                  from->out[i].len,
-                                  (struct sockaddr *)&to->addr,
-                                  sizeof(to->addr), (struct sockaddr *)&src,
-                                  sizeof(src), xqc_monotonic_timestamp(), to);
+        xqc_engine_packet_process(
+            to->engine, from->out[i].buf, from->out[i].len,
+            (struct sockaddr *)&to->addr, sizeof(to->addr),
+            (struct sockaddr *)&src, sizeof(src), xqc_test_clock_now(), to);
     }
 
     if (cnt > 0) {
@@ -1345,4 +1347,5 @@ xqc_test_pair_destroy(xqc_test_pair_t *pair)
         xqc_engine_destroy(pair->server.engine);
     }
     xqc_free(pair);
+    xqc_test_clock_stop();
 }

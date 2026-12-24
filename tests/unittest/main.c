@@ -1550,6 +1550,10 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite, "xqc_test_moq_msg_empty_string_split",
                         xqc_test_moq_msg_empty_string_split)
 #endif
+        || !CU_add_test(pSuite, "xqc_test_h3_ext_bytestream_finish",
+                        xqc_test_h3_ext_bytestream_finish)
+        || !CU_add_test(pSuite, "xqc_test_h3_ext_bytestream_finish_blocked",
+                        xqc_test_h3_ext_bytestream_finish_blocked)
 #ifdef XQC_ENABLE_FEC
         || !CU_add_test(pSuite, "xqc_test_galois_calculation",
                         xqc_test_galois_calculation)

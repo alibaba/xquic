@@ -22,6 +22,7 @@
 #include "src/transport/xqc_fec.h"
 #include "src/transport/xqc_fec_scheme.h"
 #include "src/tls/xqc_tls.h"
+#include "src/transport/xqc_engine.h"
 #include "src/common/xqc_list.h"
 
 #define XQC_MAX_DATAGRAM_REDUNDANCY 2
@@ -634,6 +635,86 @@ uint64_t xqc_conn_get_unscheduled_bytes(xqc_connection_t *conn);
 xqc_int_t xqc_conn_enc_packet(xqc_connection_t *conn,
     xqc_path_ctx_t *path, xqc_packet_out_t *packet_out,
     char *enc_pkt, size_t enc_pkt_cap, size_t *enc_pkt_len, xqc_usec_t current_time);
+
+/*
+ * Whether xqc_conn_need_padding() may pad the packet: an Initial packet, or
+ * one that validates a path or probes its MTU. It pads no other packet.
+ */
+static inline xqc_bool_t
+xqc_may_need_padding(const xqc_packet_out_t *packet_out)
+{
+    return XQC_UNLIKELY(packet_out->po_pkt.pkt_pns == XQC_PNS_INIT)
+           || XQC_UNLIKELY(
+               packet_out->po_frame_types
+               & (XQC_FRAME_BIT_PATH_CHALLENGE | XQC_FRAME_BIT_PATH_RESPONSE))
+           || XQC_UNLIKELY(packet_out->po_flag & XQC_POF_PMTUD_PROBING);
+}
+
+/*
+ * Whether the packet gets padding when it is encrypted, by
+ * xqc_gen_padding_frame(); xqc_need_padding() is the same out of line.
+ */
+static inline xqc_bool_t
+xqc_conn_need_padding(xqc_connection_t       *conn,
+                      const xqc_packet_out_t *packet_out)
+{
+    if (packet_out->po_pkt.pkt_pns == XQC_PNS_INIT) {
+        /*
+         * client MUST expand the payload of all UDP datagrams carrying
+         * Initial packets to at least the smallest allowed maximum datagram
+         * size of 1200 bytes; server MUST expand the payload of all UDP
+         * datagrams carrying ack-eliciting Initial packets to that size
+         */
+        return conn->engine->eng_type == XQC_ENGINE_CLIENT
+               || XQC_IS_ACK_ELICITING(packet_out->po_frame_types);
+    }
+
+    /* a PATH_CHALLENGE or PATH_RESPONSE packet, or a PMTUD probe */
+    return xqc_may_need_padding(packet_out)
+           && !(packet_out->po_flag & XQC_POF_NO_PATH_PADDING);
+}
+
+/* the size that xqc_gen_padding_frame() pads a smaller packet to */
+static inline size_t
+xqc_padding_frame_total_len(xqc_connection_t       *conn,
+                            const xqc_packet_out_t *packet_out)
+{
+    size_t total_len
+        = XQC_PACKET_INITIAL_MIN_LENGTH - XQC_TLS_AEAD_OVERHEAD_MAX_LEN;
+
+    if (conn->enable_pmtud && !(packet_out->po_flag & XQC_POF_PATH_MIN_PADDING))
+    {
+        if ((packet_out->po_frame_types
+             & (XQC_FRAME_BIT_PATH_CHALLENGE | XQC_FRAME_BIT_PATH_RESPONSE))
+            || (packet_out->po_flag & XQC_POF_PMTUD_PROBING))
+        {
+            total_len = packet_out->po_buf_size + XQC_ACK_SPACE;
+        }
+    }
+
+    return total_len;
+}
+
+/*
+ * The size of a packet once it is padded, as it is sent. A packet that needs
+ * padding gets it only when it is encrypted, after the congestion window and
+ * the pacer have let it go: they check this size, which the packet adds to
+ * the bytes in flight (RFC 9002 Section 7). They check it for every packet,
+ * so the packets that are never padded cost the test of
+ * xqc_may_need_padding() only.
+ */
+static inline size_t
+xqc_conn_padded_size(xqc_connection_t *conn, xqc_packet_out_t *packet_out)
+{
+    if (XQC_LIKELY(!xqc_may_need_padding(packet_out))
+        || !xqc_conn_need_padding(conn, packet_out))
+    {
+        return packet_out->po_used_size;
+    }
+
+    return xqc_max(packet_out->po_used_size,
+                   xqc_padding_frame_total_len(conn, packet_out));
+}
 
 void xqc_conn_transmit_pto_probe_packets(xqc_connection_t *conn);
 void xqc_conn_transmit_pto_probe_packets_batch(xqc_connection_t *conn);

@@ -2118,3 +2118,97 @@ xqc_test_send_ctl_pto_rearm_past_deadline(void)
     xqc_test_send_ctl_ld_timer_case(10000000, 1);
     xqc_test_clock_stop();
 }
+
+/*
+ * The congestion controller learns whether the peer delayed the ACK that
+ * gave its RTT sample from that ACK's ACK Delay field (RFC 9000 Section
+ * 13.2.5): a delay of the timer granularity (RFC 9002 Section 6.1.2) or
+ * more marks the sample, an ACK sent at once or held for less does not.
+ * Each PING goes alone and is acknowledged alone, 10 ms plus the peer's
+ * delay after it left.
+ */
+void
+xqc_test_send_ctl_rtt_sample_ack_delay(void)
+{
+    static const struct {
+        xqc_usec_t ack_delay;
+        uint32_t   delayed;
+    } cases[] = {
+        {0, 0},
+        {XQC_DEFAULT_MAX_ACK_DELAY * 1000, 1},
+        {XQC_kGranularity * 1000 - 1, 0},
+        {XQC_kGranularity * 1000, 1},
+    };
+    xqc_conn_settings_t   settings;
+    xqc_conn_ssl_config_t ssl_config;
+    xqc_engine_t         *engine;
+    xqc_connection_t     *conn;
+    xqc_path_ctx_t       *path;
+    xqc_send_ctl_t       *ctl;
+    xqc_send_queue_t     *sq;
+    xqc_packet_out_t     *po;
+    xqc_ack_info_t        ack_info;
+    const xqc_cid_t      *cid;
+    size_t                i;
+
+    xqc_test_clock_start();
+    engine = test_create_engine();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(engine);
+    memset(&settings, 0, sizeof(settings));
+    settings.proto_version = XQC_VERSION_V1;
+    settings.cong_ctrl_callback = xqc_bbr_cb;
+    memset(&ssl_config, 0, sizeof(ssl_config));
+    cid = xqc_connect(engine, &settings, NULL, 0, "", 0, &ssl_config, NULL, 0,
+                      "transport", NULL);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(cid);
+    conn = xqc_engine_conns_hash_find(engine, cid, 's');
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    conn->conn_flag |= XQC_CONN_FLAG_HANDSHAKE_CONFIRMED;
+
+    path = conn->conn_initial_path;
+    ctl = path->path_send_ctl;
+    sq = conn->conn_send_queue;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        xqc_packet_number_t pkt_num = 10 + i;
+        xqc_usec_t          sent = xqc_test_clock_now();
+        xqc_usec_t          rtt = 10000 + cases[i].ack_delay;
+
+        po = xqc_packet_out_get(sq);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(po);
+        po->po_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+        po->po_pkt.pkt_pns = XQC_PNS_APP_DATA;
+        po->po_pkt.pkt_num = pkt_num;
+        po->po_path_id = path->path_id;
+        po->po_sent_time = sent;
+        po->po_frame_types = XQC_FRAME_BIT_PING;
+        po->po_used_size = 100;
+        xqc_send_ctl_on_packet_sent(ctl, path->path_pn_ctl, po, sent);
+        xqc_send_queue_insert_unacked(
+            po, &sq->sndq_unacked_packets[XQC_PNS_APP_DATA], sq);
+        path->path_pn_ctl->ctl_largest_sent[XQC_PNS_APP_DATA] = pkt_num;
+
+        memset(&ack_info, 0, sizeof(ack_info));
+        ack_info.pns = XQC_PNS_APP_DATA;
+        ack_info.path_id = path->path_id;
+        ack_info.n_ranges = 1;
+        ack_info.ranges[0].low = pkt_num;
+        ack_info.ranges[0].high = pkt_num;
+        ack_info.largest_acked = pkt_num;
+        ack_info.ack_delay = cases[i].ack_delay;
+
+        xqc_test_clock_set(sent + rtt);
+        CU_ASSERT_EQUAL(
+            xqc_send_ctl_on_ack_received(ctl, path->path_pn_ctl, sq, &ack_info,
+                                         xqc_test_clock_now(), XQC_TRUE),
+            XQC_OK);
+        CU_ASSERT_EQUAL(ctl->sampler.rtt, rtt);
+        CU_ASSERT_EQUAL(ctl->sampler.is_ack_delayed, cases[i].delayed);
+
+        /* the next PING after an idle time */
+        xqc_test_clock_advance(100000);
+    }
+
+    xqc_engine_destroy(engine);
+    xqc_test_clock_stop();
+}

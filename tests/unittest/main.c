@@ -1308,6 +1308,10 @@ main(int argc, char *argv[])
                         xqc_test_tls_default_ca_unknown)
         || !CU_add_test(pSuite, "xqc_test_tls_default_ca_hostname_mismatch",
                         xqc_test_tls_default_ca_hostname_mismatch)
+        || !CU_add_test(pSuite, "xqc_test_h3_push_promise_push_id_length",
+                        xqc_test_h3_push_promise_push_id_length)
+        || !CU_add_test(pSuite, "xqc_test_h3_push_promise_payload_limit",
+                        xqc_test_h3_push_promise_payload_limit)
         || !CU_add_test(pSuite, "xqc_test_tls_default_cert_with_sni",
                         xqc_test_tls_default_cert_with_sni)
         || !CU_add_test(pSuite, "xqc_test_tls_default_cert_without_sni",
@@ -1419,6 +1423,8 @@ main(int argc, char *argv[])
                         xqc_test_h3_server_reserved_request_frame_accepted)
         || !CU_add_test(pSuite, "xqc_test_h3_server_push_promise_rejected",
                         xqc_test_h3_server_push_promise_rejected)
+        || !CU_add_test(pSuite, "xqc_test_h3_push_promise_push_id_truncated",
+                        xqc_test_h3_push_promise_push_id_truncated)
         /* issue #746: RFC 9114 §4.2 forbidden connection-specific headers */
         || !CU_add_test(pSuite, "xqc_test_h3_message_error_enum",
                         xqc_test_h3_message_error_enum)

@@ -13,7 +13,8 @@ apply to repository changes.
 - `src/common/`: shared data structures, memory helpers, logging, and utilities.
   See the [multipath qlog contract](multipath-qlog.md) for event ownership and export.
 - `src/transport/`: QUIC engine, connections, streams, packets, recovery, and
-  transport extensions.
+  transport extensions. Read callbacks can close other queued streams.
+  Dispatch skips removed streams and defers newly queued work to the next pass.
 - `src/tls/`: TLS integration, with backend-specific adapters under
   `src/tls/boringssl/` and `src/tls/babassl/`.
 - `src/http3/`: HTTP/3 connection and stream behavior.

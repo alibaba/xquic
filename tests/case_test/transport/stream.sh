@@ -49,11 +49,14 @@ clear_log
 echo -e "server-inited stream ...\c"
 ${CLIENT_BIN} -l d -E -t 3 >> stdlog
 client_refuse=`grep -a "ignore server initiated bidi-streams at client" clog`
-client_discard=`grep -a "data discarded" clog`
+client_discard=$(awk -F 'credit:' '/stream\[1\] data discarded/ {
+    total += $2 + 0
+} END { print total + 0 }' clog)
 client_check=`grep -a "xqc_h3_stream_close_notify" clog | grep -a "|stream_id:1|"`
 client_std_res=`grep ">>>>>>>> pass" stdlog`
 clog_res=`grep -a "xqc_destroy_stream" clog | grep -a "close_msg:finished" | grep -a "stream_id:1"`
-if [ -n "$client_refuse" ] && [ -n "$client_discard" ] && [ -n "$client_std_res" ] && [ -n "$clog_res" ] && [ -z "$client_check" ]; then
+if [ -n "$client_refuse" ] && [ "$client_discard" = 4096 ] \
+    && [ -n "$client_std_res" ] && [ -n "$clog_res" ] && [ -z "$client_check" ]; then
     echo ">>>>>>>> pass:1"
     case_print_result "server_inited_stream" "pass"
 else
@@ -925,7 +928,7 @@ case_transport_stream_close_after_data_recvd()
 case_test_stop_server
 clear_log
 rm -f test_session xqc_token tp_localhost
-case_test_start_server ${SERVER_BIN} -l d -e -x 726 > /dev/null
+case_test_start_server ${SERVER_BIN} -l d -e -x 726 > svr_stdlog
 sleep 1
 echo -e "close_after_data_recvd ...\c"
 ${CLIENT_BIN} -s 1024 -l d -t 1 -E -T 1 -x 726 > stdlog
@@ -936,10 +939,11 @@ client_sent=`grep \
 client_closed=`grep \
     "\[stream-close-data-recvd-test\]|case:726|stream_id:2|"\
 "state_before:3|close_ret:0|state_after:3|" stdlog`
+server_credit=`grep -F '[stream-close-data-recvd-test]|close_ret:0|credit:1|' svr_stdlog`
 server_reset=`grep \
     "xqc_parse_reset_stream_frame|type:3|stream_id:2|" slog`
 client_close_code=`grep -a "xqc_parse_conn_close_frame|type:18|err_code:5|" clog`
-if [ -n "$client_sent" ] && [ -n "$client_closed" ] \
+if [ -n "$client_sent" ] && [ -n "$client_closed" ] && [ -n "$server_credit" ] \
     && [ -z "$server_reset" ] && [ -z "$client_close_code" ]; then
     echo ">>>>>>>> pass:1"
     case_print_result "close_after_data_recvd" "pass"

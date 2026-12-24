@@ -163,6 +163,9 @@ typedef struct xqc_demo_cli_net_config_s {
 #define TRANSPORT_PARAMS_FILE       "transport_params"
 #define TOKEN_FILE                  "token"
 
+/* getopt_long() value of --close-eagain, beyond the short options */
+#define XQC_DEMO_CLI_OPT_CLOSE_EAGAIN 256
+
 typedef struct xqc_demo_cli_quic_config_s {
 #ifdef XQC_ENABLE_WEBTRANSPORT
     int webtransport;
@@ -236,6 +239,9 @@ typedef struct xqc_demo_cli_quic_config_s {
     xqc_msec_t path0_rebind_time;
     xqc_msec_t path1_rebind_time;
     uint8_t read_old_sockets;
+
+    /* fail the first socket write after each close with EAGAIN */
+    uint8_t close_eagain;
 
 } xqc_demo_cli_quic_config_t;
 
@@ -354,6 +360,11 @@ typedef struct xqc_demo_cli_task_schedule_info_s {
     int                         req_sent_cnt;
     int                         req_fin_cnt;    /* the req cnt which have received FIN */
     uint8_t                     fin_flag;       /* all reqs finished, need close */
+
+    /* --close-eagain refused the first write after the close */
+    uint8_t                     close_refused;
+    /* the socket took the first datagram after the close, CONNECTION_CLOSE */
+    uint8_t                     close_sent;
 } xqc_demo_cli_task_schedule_info_t;
 
 
@@ -855,6 +866,7 @@ xqc_demo_cli_write_socket_ex(uint64_t path_id, const unsigned char *buf, size_t 
     xqc_demo_cli_user_conn_t *user_conn = (xqc_demo_cli_user_conn_t *)conn_user_data;
     ssize_t res = 0;
     xqc_demo_cli_user_path_t *user_path = NULL;
+    xqc_demo_cli_task_schedule_info_t *info;
     int i;
 
     for (i = 0; i < user_conn->total_path_cnt; i++) {
@@ -870,11 +882,25 @@ xqc_demo_cli_write_socket_ex(uint64_t path_id, const unsigned char *buf, size_t 
         return XQC_SOCKET_ERROR;
     }
 
+    info = user_conn->ctx->task_ctx.schedule.schedule_info
+           + user_conn->task->task_idx;
+
     // printf("path %"PRIu64" with fd:%d\n", path_id, user_path->fd);
 
     do {
         set_sys_errno(0);
-        res = sendto(user_path->fd, buf, size, 0, peer_addr, peer_addrlen);
+        if (info->fin_flag && !info->close_refused
+            && user_conn->ctx->args->quic_cfg.close_eagain)
+        {
+            /* --close-eagain: refuse the first write after the close */
+            info->close_refused = 1;
+            printf("--close-eagain: EAGAIN for the first write\n");
+            res = -1;
+            set_sys_errno(EAGAIN);
+
+        } else {
+            res = sendto(user_path->fd, buf, size, 0, peer_addr, peer_addrlen);
+        }
         if (res < 0) {
             printf("xqc_demo_cli_write_socket err %zd %s, fd: %d, buf: %p, size: %zu, "
                 "server_addr: %s\n", res, strerror(get_sys_errno()), user_path->fd, buf, size,
@@ -885,6 +911,15 @@ xqc_demo_cli_write_socket_ex(uint64_t path_id, const unsigned char *buf, size_t 
         }
         user_path->last_sock_op_time = xqc_now();
     } while ((res < 0) && (get_sys_errno() == EINTR));
+
+    /*
+     * xqc_conn_close() drops the packets queued on the connection and queues
+     * its CONNECTION_CLOSE with high priority: the first datagram written
+     * after the close carries the frame
+     */
+    if (info->fin_flag && res == (ssize_t)size) {
+        info->close_sent = 1;
+    }
 
     return res;
 }
@@ -2026,6 +2061,7 @@ xqc_demo_cli_usage(int argc, char *argv[])
         "\n"
         "Options:\n"
         "   --help          Show this help.\n"
+        "   --close-eagain  EAGAIN for the first write after a close (test).\n"
 #ifdef XQC_ENABLE_WEBTRANSPORT
         "   -W              Enable WebTransport draft-16/07 echo at /wt.\n"
         "   -h key value    Add one WT CONNECT header; repeatable with -W.\n"
@@ -2089,8 +2125,9 @@ xqc_demo_cli_parse_args(int argc, char *argv[],
     xqc_demo_cli_client_args_t *args)
 {
     static const struct option long_options[] = {
-        { "help", no_argument, NULL, 0 },
-        { NULL, 0, NULL, 0 }
+        {"help", no_argument, NULL, 0},
+        {"close-eagain", no_argument, NULL, XQC_DEMO_CLI_OPT_CLOSE_EAGAIN},
+        {NULL, 0, NULL, 0},
     };
     int ch = 0;
     while ((ch = getopt_long(argc, argv,
@@ -2450,6 +2487,10 @@ xqc_demo_cli_parse_args(int argc, char *argv[],
         case '5':
             printf("use x25519\n");
             args->quic_cfg.use_x25519 = 1;
+            break;
+
+        case XQC_DEMO_CLI_OPT_CLOSE_EAGAIN:
+            args->quic_cfg.close_eagain = 1;
             break;
 
         case 0:
@@ -3419,9 +3460,21 @@ xqc_demo_cli_task_schedule_callback(int fd, short what, void *arg)
     int idle_waiting_task_id = -1;
 
     for (size_t i = 0; i < ctx->task_ctx.task_cnt; i++) {
+        xqc_demo_cli_task_schedule_info_t *info;
 
-        /* check if all tasks are finished */
-        if (ctx->task_ctx.schedule.schedule_info[i].status <= TASK_STATUS_RUNNING) {
+        info = &ctx->task_ctx.schedule.schedule_info[i];
+
+        /*
+         * check if all tasks are finished. A task whose requests are all
+         * finished has closed its connection. Once the socket has taken its
+         * CONNECTION_CLOSE, the client exits without waiting for the end of
+         * the closing state, which RFC 9000 Section 10.2 lets an endpoint
+         * that closes its socket end early. Until then, after an EAGAIN for
+         * instance, the connection stays in its closing state, where the
+         * engine sends the frame again when it answers the next packet from
+         * the peer (RFC 9000 Section 10.2.1).
+         */
+        if (info->status <= TASK_STATUS_RUNNING && !info->close_sent) {
             all_task_fin_flag = 0;
         }
 

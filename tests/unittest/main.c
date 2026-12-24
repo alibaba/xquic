@@ -124,6 +124,8 @@ main(int argc, char *argv[])
                         xqc_test_conn_destroy_frees_crypto_data)
         || !CU_add_test(pSuite, "xqc_test_client_connect_active_queue_full",
                         xqc_test_client_connect_active_queue_full)
+        || !CU_add_test(pSuite, "xqc_test_stream_create_alloc_failures",
+                        xqc_test_stream_create_alloc_failures)
         || !CU_add_test(pSuite, "xqc_test_reset_stream_frame_notify_last",
                         xqc_test_reset_stream_frame_notify_last)
         || !CU_add_test(pSuite, "xqc_test_reset_stream_frame_final_size_checks",

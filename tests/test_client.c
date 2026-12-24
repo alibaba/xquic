@@ -115,6 +115,8 @@ printf_null(const char *format, ...)
 #define XQC_TEST_CASE_KEY_UPDATE_STALE_DEADLINE 905
 #define XQC_TEST_CASE_DATAGRAM_1RTT_ALLOWED 1201
 #define XQC_TEST_CASE_DATAGRAM_INITIAL_REJECTED 1202
+#define XQC_TEST_CASE_MAX_STREAM_DATA_INITIAL_REJECTED 767
+#define XQC_TEST_CASE_MAX_STREAM_DATA_1RTT_ALLOWED 768
 #define XQC_TEST_CASE_RETRY_INVALID_TOKEN_CLOSE 715
 #define XQC_TEST_CASE_RETRY_IGNORE_OLD_INITIAL_DCID 716
 #define XQC_TEST_CASE_RESET_FINAL_SIZE_VALID 722
@@ -176,6 +178,8 @@ static void xqc_client_send_test_single_vint_frame(
     xqc_h3_conn_t *h3_conn, xqc_bool_t overlong);
 static xqc_int_t xqc_client_write_test_datagram_frame(
     xqc_connection_t *conn, xqc_pkt_type_t pkt_type);
+static xqc_int_t xqc_client_write_test_max_stream_data_frames(
+    xqc_connection_t *conn, xqc_pkt_type_t pkt_type, int count);
 static void xqc_client_send_reset_final_size_frames(xqc_connection_t *conn);
 static void xqc_client_test_reliable_reset(xqc_connection_t *conn);
 static void xqc_client_close_send_only_stream(xqc_connection_t *conn);
@@ -2295,6 +2299,13 @@ xqc_client_conn_handshake_finished(xqc_connection_t *conn, void *user_data, void
         return;
     }
 
+    if (g_test_case == XQC_TEST_CASE_MAX_STREAM_DATA_1RTT_ALLOWED) {
+        xqc_int_t ret = xqc_client_write_test_max_stream_data_frames(
+            conn, XQC_PTYPE_SHORT_HEADER, 1);
+        printf("[frame-type-test]|1rtt_write_ret:%d|\n", ret);
+        xqc_conn_continue_send(ctx.engine, &user_conn->cid);
+    }
+
     if (!g_test_qch_mode) {
         if (!g_mp_ping_on) {
             xqc_conn_send_ping(ctx.engine, &user_conn->cid, NULL);
@@ -3200,6 +3211,45 @@ xqc_client_send_max_stream_data_test_frame(xqc_connection_t *conn)
     printf("[max-stream-data-test]|case:%d|stream_id:%"PRIu64
            "|limit:%"PRIu64"|\n", g_test_case, stream_id,
            XQC_MAX_FLOW_CONTROL_WINDOW);
+}
+
+/*
+ * Issue #1358: MAX_STREAM_DATA is a __01 frame in RFC 9000 Section 12.4
+ * Table 3. Write count frames for distinct client-initiated streams into
+ * a packet of the requested encryption level.
+ */
+static xqc_int_t
+xqc_client_write_test_max_stream_data_frames(xqc_connection_t *conn,
+                                             xqc_pkt_type_t pkt_type, int count)
+{
+    xqc_packet_out_t *packet_out;
+    ssize_t           ret = 0;
+    int               i;
+
+    packet_out = xqc_write_new_packet(conn, pkt_type);
+    if (packet_out == NULL) {
+        return -XQC_ENOBUF;
+    }
+
+    /* stream 0, 4, 8, ... are client-initiated bidirectional streams */
+    for (i = 0; i < count && ret >= 0; i++) {
+        /* a MAX_STREAM_DATA frame is at most 1 + 8 + 8 bytes */
+        if (packet_out->po_used_size + 17 > XQC_PACKET_OUT_BUF_CAP) {
+            break;
+        }
+        ret = xqc_gen_max_stream_data_frame(packet_out, (xqc_stream_id_t)i * 4,
+                                            XQC_MAX_FLOW_CONTROL_WINDOW);
+        if (ret > 0) {
+            packet_out->po_used_size += ret;
+        }
+    }
+
+    if (ret < 0) {
+        xqc_maybe_recycle_packet_out(packet_out, conn);
+        return (xqc_int_t)ret;
+    }
+
+    return XQC_OK;
 }
 
 static xqc_int_t
@@ -7312,6 +7362,14 @@ int main(int argc, char *argv[]) {
         xqc_int_t ret = xqc_client_write_test_datagram_frame(
             user_conn->quic_conn, XQC_PTYPE_INIT);
         printf("[dgram-encryption-level-test]|initial_write_ret:%d|\n", ret);
+    }
+
+    if (g_test_case == XQC_TEST_CASE_MAX_STREAM_DATA_INITIAL_REJECTED
+        && user_conn->quic_conn != NULL)
+    {
+        xqc_int_t ret = xqc_client_write_test_max_stream_data_frames(
+            user_conn->quic_conn, XQC_PTYPE_INIT, 100);
+        printf("[frame-type-test]|initial_write_ret:%d|\n", ret);
     }
 
     user_conn->dgram_blk = calloc(1, sizeof(user_dgram_blk_t));

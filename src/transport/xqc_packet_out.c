@@ -1137,7 +1137,14 @@ xqc_write_streams_blocked_to_packet(xqc_connection_t *conn, uint64_t stream_limi
     ssize_t ret;
     xqc_packet_out_t *packet_out;
 
-    packet_out = xqc_write_new_packet(conn, XQC_PTYPE_NUM);
+    if (!xqc_conn_can_write_flow_ctrl(conn)) {
+        conn->conn_flag |= bidirectional
+                               ? XQC_CONN_FLAG_PENDING_STREAMS_BLOCKED_BIDI
+                               : XQC_CONN_FLAG_PENDING_STREAMS_BLOCKED_UNI;
+        return XQC_OK;
+    }
+
+    packet_out = xqc_write_new_packet(conn, XQC_PTYPE_SHORT_HEADER);
     if (packet_out == NULL) {
         xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_write_new_packet error|");
         return -XQC_EWRITE_PKT;
@@ -1195,6 +1202,24 @@ xqc_write_max_stream_data_to_packet(xqc_connection_t *conn, xqc_stream_id_t stre
     ssize_t ret = XQC_OK;
     xqc_packet_out_t *packet_out;
 
+    /* MAX_STREAM_DATA is forbidden in Initial and Handshake packets */
+    if (pkt_type == XQC_PTYPE_NUM || pkt_type == XQC_PTYPE_INIT
+        || pkt_type == XQC_PTYPE_HSK)
+    {
+        pkt_type = XQC_PTYPE_SHORT_HEADER;
+    }
+
+    if (!xqc_conn_can_write_flow_ctrl(conn)) {
+        xqc_stream_t *stream
+            = xqc_find_stream_by_id(stream_id, conn->streams_hash);
+        if (stream == NULL) {
+            return XQC_OK;
+        }
+        stream->stream_flag |= XQC_STREAM_FLAG_MAX_STREAM_DATA_PENDING;
+        conn->conn_flag |= XQC_CONN_FLAG_PENDING_MAX_STREAM_DATA;
+        return XQC_OK;
+    }
+
     packet_out = xqc_write_new_packet(conn, pkt_type);
     if (packet_out == NULL) {
         xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_write_new_packet error|");
@@ -1229,7 +1254,14 @@ xqc_write_max_streams_to_packet(xqc_connection_t *conn, uint64_t max_stream, int
         return -XQC_EPARAM;
     }
 
-    packet_out = xqc_write_new_packet(conn, XQC_PTYPE_NUM);
+    if (!xqc_conn_can_write_flow_ctrl(conn)) {
+        conn->conn_flag |= bidirectional
+                               ? XQC_CONN_FLAG_PENDING_MAX_STREAMS_BIDI
+                               : XQC_CONN_FLAG_PENDING_MAX_STREAMS_UNI;
+        return XQC_OK;
+    }
+
+    packet_out = xqc_write_new_packet(conn, XQC_PTYPE_SHORT_HEADER);
     if (packet_out == NULL) {
         xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_write_new_packet error|");
         return -XQC_EWRITE_PKT;

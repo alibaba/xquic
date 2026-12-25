@@ -49,6 +49,9 @@ tasks:
   git:
     when: Stage, commit, or publish scoped changes
     skills: [xquic-safe-push]
+  release-notes:
+    when: Draft bilingual release notes from a verified Git range
+    skills: [xquic-release-notes]
   pr:
     when: Prepare or update a pull request body or draft
     read: [harness/development/delivery.md, harness/development/validation.md]

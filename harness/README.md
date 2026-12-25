@@ -53,6 +53,7 @@ route design. Keep deterministic regressions focused on reusable behavior.
 
 Select `validate` for scripted static checks, `test` for runtime evidence and
 `pr-review` for the final review of a published code PR.
+Select `release-notes` to draft bilingual release notes from a verified Git range.
 Use the [Harness check commands](development/validation.md#harness-checks),
 the [product validation entry point](development/validation.md#entry-point),
 and the [local run-state contract](config/run-state.md) for evidence.

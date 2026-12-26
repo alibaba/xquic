@@ -2998,8 +2998,8 @@ xqc_parse_ack_mp_frame(xqc_packet_in_t *packet_in, xqc_connection_t *conn,
 
         if (previous_low < 2 || gap > previous_low - 2) {
             xqc_log(conn->log, XQC_LOG_ERROR,
-                    "|invalid ACK gap|previous_low:%ui|gap:%ui|",
-                    previous_low, gap);
+                    "|invalid ACK gap|previous_low:%ui|gap:%ui|", previous_low,
+                    gap);
             XQC_CONN_ERR(conn, TRA_FRAME_ENCODING_ERROR);
             return -XQC_EILLEGAL_FRAME;
         }
@@ -3007,8 +3007,8 @@ xqc_parse_ack_mp_frame(xqc_packet_in_t *packet_in, xqc_connection_t *conn,
         range_high = previous_low - gap - 2;
         if (range > range_high) {
             xqc_log(conn->log, XQC_LOG_ERROR,
-                    "|invalid ACK range|range_high:%ui|range:%ui|",
-                    range_high, range);
+                    "|invalid ACK range|range_high:%ui|range:%ui|", range_high,
+                    range);
             XQC_CONN_ERR(conn, TRA_FRAME_ENCODING_ERROR);
             return -XQC_EILLEGAL_FRAME;
         }

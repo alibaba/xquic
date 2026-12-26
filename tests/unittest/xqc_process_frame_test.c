@@ -1575,7 +1575,7 @@ xqc_test_ack_range_negative_rejected()
  * reaches packet number 0.
  */
 void
-xqc_test_ack_mp_range_zero_boundary()
+xqc_test_ack_mp_range_zero_boundary(void)
 {
     unsigned char frame[] = {
         0x95, 0x22, 0x8c, 0x00, /* ACK_MP type */
@@ -1588,10 +1588,10 @@ xqc_test_ack_mp_range_zero_boundary()
         0x01, 0x00              /* gap = 1, ACK range: 0..0 */
     };
     xqc_connection_t *conn;
-    xqc_packet_in_t packet_in;
-    xqc_ack_info_t ack_info;
-    uint64_t path_id = 0;
-    xqc_int_t ret;
+    xqc_packet_in_t   packet_in;
+    xqc_ack_info_t    ack_info;
+    uint64_t          path_id = 0;
+    xqc_int_t         ret;
 
     conn = test_engine_connect();
     CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
@@ -1621,15 +1621,14 @@ xqc_test_ack_mp_range_zero_boundary()
     xqc_engine_destroy(conn->engine);
 }
 
-
 static void
 xqc_test_ack_mp_range_rejected(unsigned char *frame, size_t frame_len)
 {
     xqc_connection_t *conn;
-    xqc_packet_in_t packet_in;
-    xqc_ack_info_t ack_info;
-    uint64_t path_id = 0;
-    xqc_int_t ret;
+    xqc_packet_in_t   packet_in;
+    xqc_ack_info_t    ack_info;
+    uint64_t          path_id = 0;
+    xqc_int_t         ret;
 
     conn = test_engine_connect();
     CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
@@ -1651,32 +1650,27 @@ xqc_test_ack_mp_range_rejected(unsigned char *frame, size_t frame_len)
     xqc_engine_destroy(conn->engine);
 }
 
-
 /*
  * An ACK_MP range must be rejected the way the equivalent ACK range is:
  * FRAME_ENCODING_ERROR, -XQC_EILLEGAL_FRAME, and no ACK_MP flag.
  */
 void
-xqc_test_ack_mp_range_negative_rejected()
+xqc_test_ack_mp_range_negative_rejected(void)
 {
     /* first ACK range 9 exceeds the largest acknowledged 5 */
-    unsigned char first_range[] = {
-        0x95, 0x22, 0x8c, 0x00, 0x01, 0x05, 0x00, 0x00, 0x09
-    };
+    unsigned char first_range[]
+        = {0x95, 0x22, 0x8c, 0x00, 0x01, 0x05, 0x00, 0x00, 0x09};
     /* first range 1..1 then gap 0: previous low 0 cannot span the gap */
-    unsigned char gap[] = {
-        0x95, 0x22, 0x8c, 0x00, 0x01, 0x01, 0x00, 0x01, 0x01, 0x00, 0x00
-    };
+    unsigned char gap[]
+        = {0x95, 0x22, 0x8c, 0x00, 0x01, 0x01, 0x00, 0x01, 0x01, 0x00, 0x00};
     /* first range 3..3 then gap 0 / length 2: low would be negative */
-    unsigned char range[] = {
-        0x95, 0x22, 0x8c, 0x00, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x02
-    };
+    unsigned char range[]
+        = {0x95, 0x22, 0x8c, 0x00, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x02};
 
     xqc_test_ack_mp_range_rejected(first_range, sizeof(first_range));
     xqc_test_ack_mp_range_rejected(gap, sizeof(gap));
     xqc_test_ack_mp_range_rejected(range, sizeof(range));
 }
-
 
 /*
  * The fields of ACK frames are 62-bit integers: the ACK, ACK_MP and

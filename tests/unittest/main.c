@@ -1193,6 +1193,10 @@ main(int argc, char *argv[])
                         xqc_test_ack_range_zero_boundary)
         || !CU_add_test(pSuite, "xqc_test_ack_range_negative_rejected",
                         xqc_test_ack_range_negative_rejected)
+        || !CU_add_test(pSuite, "xqc_test_ack_mp_range_zero_boundary",
+                        xqc_test_ack_mp_range_zero_boundary)
+        || !CU_add_test(pSuite, "xqc_test_ack_mp_range_negative_rejected",
+                        xqc_test_ack_mp_range_negative_rejected)
         || !CU_add_test(pSuite, "xqc_test_ack_frame_64_bit_ranges",
                         xqc_test_ack_frame_64_bit_ranges)
         || !CU_add_test(pSuite, "xqc_test_ack_delay_saturates",

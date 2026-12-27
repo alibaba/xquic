@@ -12,6 +12,13 @@ xqc_moqt_stream_t *
 xqc_moqt_transport_open(xqc_moqt_session_t *s,
     xqc_stream_direction_t direction)
 {
+    return xqc_moqt_transport_open_ex(s, direction, NULL);
+}
+
+xqc_moqt_stream_t *
+xqc_moqt_transport_open_ex(xqc_moqt_session_t    *s,
+                           xqc_stream_direction_t direction, xqc_int_t *err)
+{
 #ifdef XQC_ENABLE_WEBTRANSPORT
     if (s->webtransport) {
         int error;
@@ -23,8 +30,8 @@ xqc_moqt_transport_open(xqc_moqt_session_t *s,
         return wt ? wt->user_data : NULL;
     }
 #endif
-    xqc_stream_t *raw = xqc_stream_create_with_direction(s->conn, direction,
-                                                          NULL);
+    xqc_stream_t *raw
+        = xqc_stream_create_with_direction_err(s->conn, direction, NULL, err);
     return raw ? raw->user_data : NULL;
 }
 
@@ -46,7 +53,32 @@ xqc_moqt_transport_send(xqc_moqt_stream_t *st, const void *data,
                                       fin && amount == len);
     }
 #endif
-    return xqc_stream_send(st->transport_stream, (void *)data, len, fin);
+    xqc_stream_t     *raw = st->transport_stream;
+    xqc_connection_t *conn = st->session->conn;
+    if (!(conn->conn_flag & XQC_CONN_FLAG_CAN_SEND_1RTT)) {
+        /* RFC 9000 7.4.1: enforce remembered connection/stream windows. */
+        uint64_t conn_avail = conn->conn_flow_ctl.fc_max_data_can_send
+                                      > conn->conn_flow_ctl.fc_data_sent
+                                  ? conn->conn_flow_ctl.fc_max_data_can_send
+                                        - conn->conn_flow_ctl.fc_data_sent
+                                  : 0;
+        uint64_t stream_avail
+            = raw->stream_flow_ctl.fc_max_stream_data_can_send
+                      > raw->stream_send_offset
+                  ? raw->stream_flow_ctl.fc_max_stream_data_can_send
+                        - raw->stream_send_offset
+                  : 0;
+        uint64_t avail = xqc_min(conn_avail, stream_avail);
+        if (len > 0 && avail == 0) {
+            xqc_stream_ready_to_write(raw);
+            return -XQC_EAGAIN;
+        }
+        if (len > avail) {
+            len = avail;
+            fin = 0;
+        }
+    }
+    return xqc_stream_send(raw, (void *)data, len, fin);
 }
 
 uint64_t
@@ -74,6 +106,11 @@ xqc_moqt_transport_reset(xqc_moqt_stream_t *st, uint64_t error)
     }
 #endif
     xqc_stream_t *raw = st->transport_stream;
+    if (st->session->closed || raw == NULL
+        || raw->stream_conn->conn_state >= XQC_CONN_STATE_CLOSING)
+    {
+        return;
+    }
     size_t prefix = st->kind == XQC_MOQT_STREAM_SUBGROUP
         || st->kind == XQC_MOQT_STREAM_FETCH
             ? st->state.data.prefix_length : 0;
@@ -141,5 +178,5 @@ xqc_moqt_transport_datagram(xqc_moqt_session_t *s, const void *data, size_t len)
     }
 #endif
     return xqc_datagram_send(s->conn, (void *)data, len, NULL,
-                               XQC_DATA_QOS_NORMAL);
+                             XQC_DATA_QOS_NORMAL);
 }

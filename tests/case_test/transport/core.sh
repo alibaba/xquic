@@ -357,7 +357,8 @@ cli_init=`case_transport_core_sent_around_discard clog 0 INIT`
 errlog=`grep_err_log`
 # the client holds the server's Handshake packets until the server sends
 # its Initial again, completes the handshake on it and discards the space
-# without acknowledging it in an Initial packet
+# with its first Handshake packet, the Finished, without acknowledging the
+# Initial in an Initial packet
 if [ -z "$errlog" ] && [ "$result" == ">>>>>>>> pass:1" ] \
     && [ -n "$buffered" ] && [[ "$cli_init" == *"|after:0|" ]]; then
     echo ">>>>>>>> pass:1"

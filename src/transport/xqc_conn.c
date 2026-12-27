@@ -2104,11 +2104,43 @@ xqc_send_burst(xqc_connection_t *conn, xqc_path_ctx_t *path, struct iovec *iov, 
     return sent_cnt;
 }
 
+/*
+ * RFC 9001 Section 4.9.1: "a client MUST discard Initial keys when it first
+ * sends a Handshake packet", and sends no Initial packet after that. The
+ * first Handshake packet takes its packet number as the send loop writes
+ * it; the Initial packets that the loop meets after it are left unsent,
+ * and xqc_conn_client_discard_initial() drops them once the loop is done.
+ */
+static xqc_bool_t
+xqc_conn_client_sent_handshake(xqc_connection_t *conn)
+{
+    return conn->conn_type == XQC_CONN_TYPE_CLIENT
+           && xqc_get_pn_ctl(conn, conn->conn_initial_path)
+                      ->ctl_packet_number[XQC_PNS_HSK]
+                  > 0;
+}
+
+static void
+xqc_conn_client_discard_initial(xqc_connection_t *conn)
+{
+    if (!(conn->discarded_pns & (1 << XQC_PNS_INIT))
+        && xqc_conn_client_sent_handshake(conn))
+    {
+        xqc_send_queue_drop_initial_packets(conn);
+    }
+}
+
 xqc_int_t
 xqc_check_acked_or_dropped_pkt(xqc_connection_t *conn,
     xqc_packet_out_t *packet_out, xqc_send_type_t send_type)
 {
     if (xqc_send_ctl_indirectly_ack_or_drop_po(conn, packet_out)) {
+        return XQC_TRUE;
+    }
+
+    if (packet_out->po_pkt.pkt_type == XQC_PTYPE_INIT
+        && xqc_conn_client_sent_handshake(conn))
+    {
         return XQC_TRUE;
     }
 
@@ -2483,7 +2515,7 @@ xqc_conn_send_packets_batch(xqc_connection_t *conn)
         xqc_path_send_packets_batch(conn, path, head, congest, XQC_SEND_TYPE_NORMAL);
     }
 
-    return;
+    xqc_conn_client_discard_initial(conn);
 }
 
 
@@ -2585,6 +2617,7 @@ xqc_conn_send_packets(xqc_connection_t *conn)
         xqc_path_send_packets(conn, path, head, congest, XQC_SEND_TYPE_NORMAL);
     }
 
+    xqc_conn_client_discard_initial(conn);
 }
 
 xqc_int_t
@@ -4816,12 +4849,6 @@ xqc_conn_handshake_complete(xqc_connection_t *conn)
             XQC_CONN_ERR(conn, TRA_NO_APPLICATION_PROTOCOL);
             return -XQC_EPROTO;
         }
-
-        /*
-         * client MUST discard Initial keys when it first sends a Handshake packet,
-         * equivalent to handshake complete and can send 1RTT
-         */
-        xqc_send_queue_drop_initial_packets(conn);
     }
 
     /* 0RTT rejected, send in 1RTT again */

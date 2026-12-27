@@ -39,4 +39,13 @@ void xqc_test_ack_initial_dropped_after_discard(void);
 void xqc_test_ack_handshake_dropped_after_discard(void);
 void xqc_test_ack_coalesced_after_discarded(void);
 
+/*
+ * RFC 9001 Section 4.9.1: a client discards its Initial keys when it first
+ * sends a Handshake packet, and sends no Initial packet after it.
+ */
+void xqc_test_ack_initial_kept_until_first_handshake(void);
+void xqc_test_ack_no_initial_after_first_handshake(void);
+void xqc_test_ack_initial_discarded_on_handshake_probe(void);
+void xqc_test_ack_initial_acked_with_first_handshake(void);
+
 #endif /* _XQC_RECV_RECORD_TEST_H_INCLUDED_ */

@@ -967,6 +967,17 @@ main(int argc, char *argv[])
                         xqc_test_ack_handshake_dropped_after_discard)
         || !CU_add_test(pSuite, "xqc_test_ack_coalesced_after_discarded",
                         xqc_test_ack_coalesced_after_discarded)
+        || !CU_add_test(pSuite,
+                        "xqc_test_ack_initial_kept_until_first_handshake",
+                        xqc_test_ack_initial_kept_until_first_handshake)
+        || !CU_add_test(pSuite, "xqc_test_ack_no_initial_after_first_handshake",
+                        xqc_test_ack_no_initial_after_first_handshake)
+        || !CU_add_test(pSuite,
+                        "xqc_test_ack_initial_discarded_on_handshake_probe",
+                        xqc_test_ack_initial_discarded_on_handshake_probe)
+        || !CU_add_test(pSuite,
+                        "xqc_test_ack_initial_acked_with_first_handshake",
+                        xqc_test_ack_initial_acked_with_first_handshake)
         || !CU_add_test(pSuite, "xqc_test_reno", xqc_test_reno)
         || !CU_add_test(pSuite, "xqc_test_reno_loss_ssthresh",
                         xqc_test_reno_loss_ssthresh)

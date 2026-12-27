@@ -153,4 +153,11 @@ void xqc_test_send_ctl_cwnd_limited_window_above_4g(void);
 void xqc_test_send_ctl_slow_start_cwnd_limited_near_4g(void);
 void xqc_test_send_ctl_schedule_bytes_above_4g(void);
 
+/*
+ * RFC 9002 Appendix A.9: a PTO re-arms the loss detection timer, also when
+ * the deadline it computes has already passed.
+ */
+void xqc_test_send_ctl_pto_rearm(void);
+void xqc_test_send_ctl_pto_rearm_past_deadline(void);
+
 #endif

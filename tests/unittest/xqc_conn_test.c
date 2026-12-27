@@ -17,6 +17,7 @@
 #include "src/common/xqc_str.h"
 #include "src/common/xqc_list.h"
 #include "src/common/xqc_time.h"
+#include "src/http3/xqc_h3_stream.h"
 #include "src/congestion_control/xqc_new_reno.h"
 #include "xqc_common_test.h"
 #include "xqc_test_clock.h"
@@ -154,6 +155,220 @@ xqc_test_conn_create()
     const xqc_cid_t *cid = test_cid_connect(engine);
     CU_ASSERT_NOT_EQUAL(cid, NULL);
 
+    xqc_engine_destroy(engine);
+}
+
+typedef struct {
+    xqc_connection_t *sibling;
+    unsigned          stream_closes;
+    unsigned          conn_closes;
+    unsigned          timers;
+} xqc_test_destroy_ctx_t;
+
+static void          xqc_test_destroy_timer(xqc_usec_t delay, void *data);
+static void          xqc_test_destroy_reenter(xqc_connection_t *conn);
+static xqc_int_t     xqc_test_destroy_stream_close(xqc_stream_t *stream,
+                                                   void         *data);
+static xqc_int_t     xqc_test_destroy_close(xqc_connection_t *conn,
+                                            const xqc_cid_t *cid, void *data,
+                                            void *proto_data);
+static xqc_stream_t *xqc_test_destroy_stream(xqc_connection_t       *conn,
+                                             xqc_test_destroy_ctx_t *ctx);
+
+static void
+xqc_test_destroy_timer(xqc_usec_t delay, void *data)
+{
+    xqc_test_destroy_ctx_t *ctx = data;
+    ctx->timers++;
+}
+
+static void
+xqc_test_destroy_reenter(xqc_connection_t *conn)
+{
+    xqc_engine_t *engine = conn->engine;
+
+    CU_ASSERT_EQUAL(conn->conn_state, XQC_CONN_STATE_CLOSED);
+    CU_ASSERT((conn->conn_flag & XQC_CONN_FLAG_DESTROYING) != 0);
+    CU_ASSERT_EQUAL(xqc_conn_close(engine, &conn->scid_set.user_scid), XQC_OK);
+    xqc_engine_add_active_queue(engine, conn);
+    xqc_engine_add_wakeup_queue(engine, conn);
+    xqc_conn_continue_send_by_conn(conn);
+    xqc_engine_conn_logic(engine, conn);
+    CU_ASSERT_FALSE(conn->conn_flag & XQC_CONN_FLAG_TICKING);
+    CU_ASSERT_FALSE(conn->conn_flag & XQC_CONN_FLAG_WAIT_WAKEUP);
+    xqc_conn_destroy(conn);
+}
+
+static xqc_int_t
+xqc_test_destroy_stream_close(xqc_stream_t *stream, void *data)
+{
+    xqc_test_destroy_ctx_t *ctx = data;
+    ctx->stream_closes++;
+    xqc_test_destroy_reenter(stream->stream_conn);
+    return XQC_OK;
+}
+
+static xqc_int_t
+xqc_test_destroy_close(xqc_connection_t *conn, const xqc_cid_t *cid, void *data,
+                       void *proto_data)
+{
+    xqc_test_destroy_ctx_t *ctx = proto_data;
+    xqc_conn_stats_t        stats = xqc_conn_get_stats(conn->engine, cid);
+
+    ctx->conn_closes++;
+    CU_ASSERT_EQUAL(ctx->stream_closes, ctx->conn_closes);
+    CU_ASSERT_STRING_EQUAL(stats.alpn, "-1");
+    xqc_test_destroy_reenter(conn);
+    if (conn->engine->eng_flag & XQC_ENG_FLAG_DESTROYING) {
+        xqc_engine_finish_send(conn->engine);
+        CU_ASSERT_PTR_NULL(test_cid_connect(conn->engine));
+    }
+
+    if (ctx->sibling != NULL) {
+        xqc_connection_t *sibling = ctx->sibling;
+        ctx->sibling = NULL;
+        CU_ASSERT_PTR_NOT_EQUAL(conn, sibling);
+        CU_ASSERT(sibling->conn_flag & XQC_CONN_FLAG_WAIT_WAKEUP);
+        xqc_conn_close(conn->engine, &sibling->scid_set.user_scid);
+        CU_ASSERT(sibling->conn_flag & XQC_CONN_FLAG_TICKING);
+    }
+    return XQC_OK;
+}
+
+static xqc_stream_t *
+xqc_test_destroy_stream(xqc_connection_t *conn, xqc_test_destroy_ctx_t *ctx)
+{
+    conn->app_proto_cbs.conn_cbs.conn_close_notify = xqc_test_destroy_close;
+    conn->app_proto_cbs.stream_cbs.stream_close_notify
+        = xqc_test_destroy_stream_close;
+    conn->proto_data = ctx;
+    conn->conn_flag |= XQC_CONN_FLAG_UPPER_CONN_EXIST;
+    return xqc_create_stream_with_conn(conn, XQC_UNDEFINE_STREAM_ID,
+                                       XQC_CLI_BID, NULL, ctx);
+}
+
+void
+xqc_test_conn_destroy_stats_null_safety(void)
+{
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    xqc_path_ctx_t *path = conn->conn_initial_path;
+    CU_ASSERT_PTR_NOT_NULL_FATAL(path);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(path->path_send_ctl);
+    xqc_test_destroy_ctx_t ctx = {0};
+    xqc_stream_t          *stream = xqc_test_destroy_stream(conn, &ctx);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+
+    xqc_path_info_t     info;
+    xqc_h3_stream_t     h3 = {0};
+    xqc_request_stats_t request = {0};
+    xqc_conn_stats_t    stats = {0};
+    char                metrics[512] = {0};
+    const char         *alpn = "stale";
+    size_t              len = SIZE_MAX;
+
+    conn->enable_multipath = 1;
+    path->path_send_ctl->ctl_bytes_send = 1234;
+    path->path_send_ctl->ctl_bytes_recv = 5678;
+    path->path_send_ctl->ctl_srtt = 90;
+    xqc_path_record_info(path, &info);
+    CU_ASSERT_EQUAL(info.path_bytes_send, 1234);
+    CU_ASSERT_EQUAL(info.path_bytes_recv, 5678);
+    xqc_request_path_metrics_print(conn, &h3, &request);
+    CU_ASSERT_EQUAL(h3.paths_info[0].path_srtt, 90);
+    xqc_stream_path_metrics_print(conn, stream, metrics, sizeof(metrics));
+    CU_ASSERT_EQUAL(metrics[0], '#');
+
+    xqc_tls_get_selected_alpn(conn->tls, &alpn, &len);
+    CU_ASSERT_EQUAL(len, 0);
+    alpn = "stale";
+    len = SIZE_MAX;
+    xqc_tls_get_selected_alpn(NULL, &alpn, &len);
+    CU_ASSERT_PTR_NULL(alpn);
+    CU_ASSERT_EQUAL(len, 0);
+    len = SIZE_MAX;
+    xqc_tls_get_selected_alpn(conn->tls, NULL, &len);
+    CU_ASSERT_EQUAL(len, 0);
+
+    xqc_send_ctl_destroy(path->path_send_ctl);
+    path->path_send_ctl = NULL;
+    xqc_tls_destroy(conn->tls);
+    conn->tls = NULL;
+    xqc_path_record_info(path, &info);
+    CU_ASSERT_EQUAL(info.path_id, path->path_id);
+    CU_ASSERT_EQUAL(info.path_bytes_send, 0);
+    CU_ASSERT_EQUAL(info.path_bytes_recv, 0);
+    xqc_request_path_metrics_print(conn, &h3, &request);
+    CU_ASSERT_EQUAL(h3.paths_info[0].path_srtt, 0);
+    metrics[0] = '\0';
+    xqc_stream_path_metrics_print(conn, stream, metrics, sizeof(metrics));
+    CU_ASSERT_EQUAL(metrics[0], '\0');
+    xqc_conn_get_stats_internal(conn, &stats);
+    CU_ASSERT_STRING_EQUAL(stats.alpn, "-1");
+    CU_ASSERT(stats.conn_info[0] != '\0');
+
+    xqc_engine_destroy(conn->engine);
+    CU_ASSERT_EQUAL(ctx.stream_closes, 1);
+    CU_ASSERT_EQUAL(ctx.conn_closes, 1);
+}
+
+void
+xqc_test_engine_destroy_live_conn_requeue_guard(void)
+{
+    xqc_engine_t *engine = test_create_engine();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(engine);
+    xqc_test_destroy_ctx_t ctx = {0};
+
+    /*
+     * The first wakeup callback moves the second connection to the active
+     * queue after the engine has already drained it.
+     */
+    for (unsigned i = 0; i < 2; i++) {
+        const xqc_cid_t *cid = test_cid_connect(engine);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(cid);
+        xqc_connection_t *conn = xqc_engine_get_conn_by_scid(engine, cid);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+        conn->conn_state = XQC_CONN_STATE_ESTABED;
+        CU_ASSERT_PTR_NOT_NULL_FATAL(xqc_test_destroy_stream(conn, &ctx));
+        xqc_engine_remove_wakeup_queue(engine, conn);
+        xqc_engine_remove_active_queue(engine, conn);
+        conn->next_tick_time = i + 1;
+        CU_ASSERT_EQUAL(xqc_engine_add_wakeup_queue(engine, conn), XQC_OK);
+        if (i == 1) {
+            ctx.sibling = conn;
+        }
+    }
+
+    engine->eng_callback.set_event_timer = xqc_test_destroy_timer;
+    engine->user_data = &ctx;
+    xqc_engine_destroy(engine);
+    CU_ASSERT_EQUAL(ctx.stream_closes, 2);
+    CU_ASSERT_EQUAL(ctx.conn_closes, 2);
+    CU_ASSERT_EQUAL(ctx.timers, 0);
+}
+
+void
+xqc_test_conn_destroy_null_log_cleanup(void)
+{
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    xqc_engine_t          *engine = conn->engine;
+    xqc_test_destroy_ctx_t ctx = {0};
+    CU_ASSERT_PTR_NOT_NULL_FATAL(xqc_test_destroy_stream(conn, &ctx));
+
+    xqc_log_t *log = conn->log;
+    conn->log = NULL;
+    /* The writable stream keeps the connection active until the next tick. */
+    CU_ASSERT_FATAL(conn->conn_flag & XQC_CONN_FLAG_TICKING);
+    xqc_conn_destroy(conn);
+    CU_ASSERT_EQUAL(ctx.conn_closes, 0);
+    CU_ASSERT_EQUAL(conn->conn_state, XQC_CONN_STATE_CLOSED);
+    CU_ASSERT((conn->conn_flag & XQC_CONN_FLAG_DESTROYING) == 0);
+    xqc_engine_main_logic(engine);
+    xqc_log_release(log);
+    CU_ASSERT_EQUAL(ctx.stream_closes, 1);
+    CU_ASSERT_EQUAL(ctx.conn_closes, 1);
+    CU_ASSERT_PTR_NOT_NULL(test_cid_connect(engine));
     xqc_engine_destroy(engine);
 }
 
@@ -1147,6 +1362,110 @@ xqc_test_conn_crypto_error_base_value()
 void xqc_on_packets_send_burst(xqc_connection_t *conn, xqc_path_ctx_t *path,
                                ssize_t sent, xqc_usec_t now,
                                xqc_send_type_t send_type);
+
+#ifdef XQC_ENABLE_EVENT_LOG
+static void
+xqc_test_burst_qlog_write(qlog_event_importance_t importance, const void *buf,
+                          size_t size, void *user_data)
+{
+    unsigned int *sent = user_data;
+    const char    prefix[] = "[packet_sent]";
+    if (size >= sizeof(prefix) - 1
+        && memcmp(buf, prefix, sizeof(prefix) - 1) == 0)
+    {
+        ++*sent;
+    }
+}
+
+/* Only the last CRYPTO fragment in the accepted part of a batch counts. */
+void
+xqc_test_burst_qlog_parameters(void)
+{
+    unsigned int        sent = 0;
+    xqc_log_callbacks_t callbacks
+        = {.xqc_qlog_event_write = xqc_test_burst_qlog_write};
+    xqc_connection_t      *conn = test_engine_connect();
+    xqc_transport_params_t remembered = {0};
+    uint8_t                data[XQC_MAX_TRANSPORT_PARAM_BUF_LEN];
+    size_t                 length;
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    xqc_path_ctx_t  *path = conn->conn_initial_path;
+    xqc_list_head_t *buf
+        = &path->path_schedule_buf[XQC_SEND_TYPE_NORMAL_HIGH_PRI];
+    CU_ASSERT_FATAL(xqc_list_empty(buf));
+
+    CU_ASSERT(conn->log->encoded_max_path_id == XQC_UNKNOWN_PATH_ID);
+    CU_ASSERT(!conn->log->tp_sent);
+    conn->log->log_callbacks = &callbacks;
+    conn->log->user_data = &sent;
+    conn->log->log_level_name = 1;
+    conn->log->log_timestamp = 0;
+    remembered.enable_multipath = 1;
+    remembered.multipath_version = XQC_MULTIPATH_10;
+    remembered.init_max_path_id = 8;
+    CU_ASSERT(xqc_conn_set_early_remote_transport_params(conn, &remembered)
+              == XQC_OK);
+    CU_ASSERT(!conn->log->tp_received && !conn->log->mp_ready);
+
+    conn->local_settings.enable_multipath = 1;
+    conn->local_settings.multipath_version = XQC_MULTIPATH_10;
+    for (uint64_t limit = 2; limit <= 3; ++limit) {
+        conn->local_settings.init_max_path_id = limit;
+        CU_ASSERT_FATAL(
+            xqc_conn_encode_local_tp(conn, data, sizeof(data), &length)
+            == XQC_OK);
+        CU_ASSERT(conn->log->encoded_max_path_id == limit);
+    }
+    conn->local_settings.init_max_path_id = 7;
+    for (int i = 0; i < 2; ++i) {
+        xqc_packet_out_t *po = xqc_packet_out_get_and_insert_send(
+            conn->conn_send_queue, XQC_PTYPE_INIT);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(po);
+        po->po_pkt.pkt_pns = XQC_PNS_INIT;
+        po->po_frame_types = XQC_FRAME_BIT_CRYPTO;
+        po->po_used_size = XQC_TEST_BURST_PACING_PKT_SIZE;
+        if (i == 1) {
+            po->po_flag |= XQC_POF_QLOG_PARAMS_ON_SEND;
+        }
+        xqc_path_send_buffer_append(path, po, buf);
+    }
+
+    xqc_on_packets_send_burst(conn, path, 0, xqc_test_clock_now(),
+                              XQC_SEND_TYPE_NORMAL_HIGH_PRI);
+    CU_ASSERT(!conn->log->tp_sent);
+    xqc_on_packets_send_burst(conn, path, 1, xqc_test_clock_now(),
+                              XQC_SEND_TYPE_NORMAL_HIGH_PRI);
+    CU_ASSERT(!conn->log->tp_sent && !xqc_list_empty(buf));
+    xqc_on_packets_send_burst(conn, path, 1, xqc_test_clock_now(),
+                              XQC_SEND_TYPE_NORMAL_HIGH_PRI);
+    CU_ASSERT(conn->log->tp_sent && xqc_list_empty(buf));
+    CU_ASSERT(conn->log->encoded_max_path_id == 3 && !conn->log->mp_ready);
+    CU_ASSERT(sent == 0);
+
+    /* After negotiation, log only the accepted prefix of a burst. */
+    conn->log->mp_ready = 1;
+    for (int i = 0; i < 2; ++i) {
+        xqc_packet_out_t *po = xqc_packet_out_get_and_insert_send(
+            conn->conn_send_queue, XQC_PTYPE_SHORT_HEADER);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(po);
+        po->po_pkt.pkt_pns = XQC_PNS_APP_DATA;
+        po->po_pkt.pkt_num = i;
+        po->po_frame_types = XQC_FRAME_BIT_PING;
+        po->po_used_size = XQC_TEST_BURST_PACING_PKT_SIZE;
+        xqc_path_send_buffer_append(path, po, buf);
+    }
+    xqc_on_packets_send_burst(conn, path, 0, xqc_test_clock_now(),
+                              XQC_SEND_TYPE_NORMAL_HIGH_PRI);
+    CU_ASSERT(sent == 0);
+    xqc_on_packets_send_burst(conn, path, 1, xqc_test_clock_now(),
+                              XQC_SEND_TYPE_NORMAL_HIGH_PRI);
+    CU_ASSERT(sent == 1 && !xqc_list_empty(buf));
+    xqc_on_packets_send_burst(conn, path, 1, xqc_test_clock_now(),
+                              XQC_SEND_TYPE_NORMAL_HIGH_PRI);
+    CU_ASSERT(sent == 2 && xqc_list_empty(buf));
+    xqc_engine_destroy(conn->engine);
+}
+#endif
 
 /*
  * the sendmmsg sender has sent a packet with these frames, the first of the

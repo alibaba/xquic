@@ -587,17 +587,38 @@ xqc_moqt_request_queue(xqc_moqt_request_t *r, const xqc_moqt_message_t *m,
     return ret;
 }
 
+static xqc_int_t
+xqc_moqt_request_early_tokens_ok(const xqc_moqt_message_t *m)
+{
+    for (size_t i = 0; i < m->parameter_count; i++) {
+        const xqc_moq_message_parameter_t *p = &m->parameters[i];
+        if (p->type != XQC_MOQT_PARAM_AUTHORIZATION_TOKEN) {
+            continue;
+        }
+        uint64_t  len;
+        xqc_int_t n = xqc_moqt_vi64_read(p->value, p->value + p->length, &len);
+        if (n < 0 || len > p->length - (size_t)n) {
+            return XQC_ERROR;
+        }
+        struct iovec     value = {p->value + n, len};
+        xqc_moqt_token_t token;
+        if (xqc_moqt_token_decode(&value, 0, 0, &token) != XQC_MOQT_NO_ERROR) {
+            return XQC_ERROR;
+        }
+    }
+    return XQC_OK;
+}
+
 static xqc_moqt_request_t *
 xqc_moqt_request_open_internal(xqc_moqt_session_t *s,
     const xqc_moqt_message_t *message, const xqc_moqt_message_t *inherited)
 {
     if (s == NULL
-        || !s->ready
         || s->closed
         || s->goaway_sent
         || s->goaway_received
         || s->request_ids_exhausted
-        || s->stream_count >= s->config.max_streams
+        || s->stream_count >= s->config.max_streams - (s->control_rx == NULL)
         || message == NULL
         || !xqc_moqt_is_initial_request(message->type)
         || xqc_moqt_message_encode(message, message->type, NULL, 0) < 0
@@ -605,6 +626,15 @@ xqc_moqt_request_open_internal(xqc_moqt_session_t *s,
                                       s->peer_limits.max_filter_ranges) != XQC_OK)
     {
         return NULL;
+    }
+    if (!s->ready) {
+        if (!xqc_moqt_session_can_pipeline(s)
+            || (message->type != XQC_MOQT_MSG_SUBSCRIBE
+                && message->type != XQC_MOQT_MSG_PUBLISH)
+            || xqc_moqt_request_early_tokens_ok(message) != XQC_OK)
+        {
+            return NULL;
+        }
     }
     xqc_moqt_message_t m = *message;
     xqc_moqt_assign_id(s, &m);
@@ -854,13 +884,11 @@ xqc_moqt_request_send_message(xqc_moqt_request_t *r,
             return -XQC_EPARAM;
         }
     } else if (update) {
-        if (r->failed
-            || !xqc_moqt_is_update_allowed(r, 1)
-            || s->request_ids_exhausted
-            || r->goaway_received
+        if (r->failed || !s->setup_received || !xqc_moqt_is_update_allowed(r, 1)
+            || s->request_ids_exhausted || r->goaway_received
             || (s->peer_limits.max_request_updates
                 && r->pending_sent_updates
-                   >= s->peer_limits.max_request_updates))
+                       >= s->peer_limits.max_request_updates))
         {
             return -XQC_EAGAIN;
         }
@@ -1036,6 +1064,7 @@ xqc_moqt_request_send_message(xqc_moqt_request_t *r,
                                            xqc_list_buf_t, list_head));
         return -XQC_EMALLOC;
     }
+    xqc_int_t resume_subgroups = 0;
     if ((initial_response
             && response
             && m.type != XQC_MOQT_MSG_REQUEST_ERROR)
@@ -1057,6 +1086,12 @@ xqc_moqt_request_send_message(xqc_moqt_request_t *r,
                 xqc_moqt_session_close(s, error);
             }
             return -XQC_EPARAM;
+        }
+        if (initial_response && r->subscription != NULL
+            && r->subscription->established
+            && !r->subscription->track->local_publisher)
+        {
+            resume_subgroups = 1;
         }
     }
     if (r->subscription != NULL && m.type == XQC_MOQT_MSG_REQUEST_ERROR) {
@@ -1106,7 +1141,13 @@ xqc_moqt_request_send_message(xqc_moqt_request_t *r,
     {
         xqc_moqt_request_finish(r);
     }
-    return xqc_moqt_stream_flush(st);
+    ret = xqc_moqt_stream_flush(st);
+    if (resume_subgroups && !s->closed && !st->discarded
+        && r->subscription != NULL && !r->subscription->closed)
+    {
+        xqc_moqt_deferred_subgroups_resume(s, r->subscription->track_alias);
+    }
+    return ret;
 }
 
 xqc_int_t
@@ -1414,6 +1455,7 @@ xqc_moqt_request_input(xqc_moqt_stream_t *st, const uint8_t *data, size_t len)
         return XQC_MOQT_PROTOCOL_VIOLATION;
     }
     xqc_int_t update = m.type == XQC_MOQT_MSG_REQUEST_UPDATE;
+    xqc_int_t resume_subgroups = 0;
     if (initial || update) {
         if ((initial
                 && !xqc_moqt_is_initial_request(m.type))
@@ -1572,6 +1614,11 @@ xqc_moqt_request_input(xqc_moqt_stream_t *st, const uint8_t *data, size_t len)
                 return error;
             }
             r->established = 1;
+            if (r->subscription != NULL && r->subscription->established
+                && !r->subscription->track->local_publisher)
+            {
+                resume_subgroups = 1;
+            }
         }
         r->responded = 1;
         if (!r->pending_sent_updates) {
@@ -1656,6 +1703,11 @@ xqc_moqt_request_input(xqc_moqt_stream_t *st, const uint8_t *data, size_t len)
             || m.type == XQC_MOQT_MSG_REQUEST_OK)
         {
             xqc_moqt_fetch_ready(r, m.request_id);
+        }
+        if (resume_subgroups && !s->closed && !st->discarded
+            && r->subscription != NULL && !r->subscription->closed)
+        {
+            xqc_moqt_deferred_subgroups_resume(s, r->subscription->track_alias);
         }
     }
     if (m.type == XQC_MOQT_MSG_REQUEST_ERROR && !s->closed && !st->discarded) {

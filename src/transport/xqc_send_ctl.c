@@ -1484,7 +1484,9 @@ xqc_send_ctl_detect_lost(xqc_send_ctl_t *send_ctl, xqc_send_queue_t *send_queue,
          * has passed the end of the previous recovery epoch.
          * enter loss recovery here
          */
-        xqc_log(conn->log, XQC_LOG_DEBUG, "|OnLostDetection|largest_lost sent time: %lu|", largest_lost->po_sent_time);
+        xqc_log(conn->log, XQC_LOG_DEBUG,
+                "|OnLostDetection|largest_lost sent time: %ui|",
+                largest_lost->po_sent_time);
         xqc_send_ctl_congestion_event(send_ctl, largest_lost->po_sent_time);
 
         if (send_ctl->ctl_first_rtt_sample_time == 0) {

@@ -143,6 +143,11 @@ typedef struct xqc_send_ctl_s {
 
     uint64_t                    ctl_bytes_send;
     uint64_t                    ctl_bytes_recv;
+    /*
+     * the anti-amplification limit held a datagram back since the last
+     * datagram received
+     */
+    xqc_bool_t                  ctl_aal_blocked;
 
     /* only accounts for stream and datagram packets */
     uint64_t                    ctl_app_bytes_send;
@@ -293,6 +298,32 @@ float xqc_send_ctl_get_spurious_loss_rate(xqc_send_ctl_t *send_ctl);
  * @return XQC_FALSE: not at amplification limit, XQC_TRUE: at amplification limit
  */
 xqc_bool_t xqc_send_ctl_check_anti_amplification(xqc_send_ctl_t *send_ctl, size_t send_bytes);
+
+/*
+ * RFC 9000 Section 8: the bytes that may still be sent to an address before
+ * it is validated, limit times the bytes received from it less the bytes
+ * sent to it
+ */
+static inline uint64_t
+xqc_anti_amplification_budget(uint64_t recv_bytes, uint64_t sent_bytes,
+                              uint64_t limit)
+{
+    uint64_t allowed = limit != 0 && recv_bytes > XQC_MAX_UINT64_VALUE / limit
+                           ? XQC_MAX_UINT64_VALUE
+                           : recv_bytes * limit;
+
+    return sent_bytes < allowed ? allowed - sent_bytes : 0;
+}
+
+/**
+ * whether the anti-amplification limit lets the server send packet_out on
+ * its path now, after the datagrams of pending bytes prepared before it in
+ * the same burst. When it does not on the initial path, the server sends no
+ * PTO probe either until it receives another datagram.
+ */
+xqc_bool_t xqc_send_ctl_amplification_allows(xqc_send_ctl_t   *send_ctl,
+                                             xqc_packet_out_t *packet_out,
+                                             size_t            pending);
 
 void xqc_send_ctl_rearm_ld_timer(xqc_send_ctl_t *send_ctl);
 

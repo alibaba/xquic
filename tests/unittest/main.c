@@ -1709,6 +1709,13 @@ main(int argc, char *argv[])
                         xqc_test_send_ctl_pto_rearm)
         || !CU_add_test(pSuite, "xqc_test_send_ctl_pto_rearm_past_deadline",
                         xqc_test_send_ctl_pto_rearm_past_deadline)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_amplification_fills_budget",
+                        xqc_test_send_ctl_amplification_fills_budget)
+        || !CU_add_test(pSuite,
+                        "xqc_test_send_ctl_amplification_holds_datagram",
+                        xqc_test_send_ctl_amplification_holds_datagram)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_amplification_limit_on_pto",
+                        xqc_test_send_ctl_amplification_limit_on_pto)
         /* RFC 9000 §6.2 Version Negotiation abort suite */
         || !CU_add_test(pSuite, "xqc_test_vn_abort_on_unsupported_version",
                         xqc_test_vn_abort_on_unsupported_version)

@@ -866,6 +866,8 @@ xqc_send_ctl_on_ack_received(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc
     /* 标记ack info里是否有这条路径发出的包 */
     unsigned char has_acked = 0, update_largest_ack = 0, ignore_rtt = 0;
     unsigned char has_ack_eliciting = 0, spurious_loss_detected = 0;
+    /* the packets of this path that the frame acknowledges */
+    uint32_t            acked_pkts = 0;
     xqc_packet_number_t frame_largest_ack = ack_info->ranges[0].high;
     xqc_packet_number_t spurious_loss_pktnum = 0;
     xqc_usec_t spurious_loss_sent_time = 0;
@@ -924,6 +926,7 @@ xqc_send_ctl_on_ack_received(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc
 
                 has_acked = 1;
             }
+            acked_pkts++;
 
             path_largest_pkt_num = packet_out->po_pkt.pkt_num;
 
@@ -1010,7 +1013,19 @@ xqc_send_ctl_on_ack_received(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc
         } else if (!ignore_rtt) {
             /* 更新 ctl_latest_rtt */
             send_ctl->ctl_latest_rtt = ack_recv_time - send_ctl->ctl_largest_acked_sent_time[pns];
-            send_ctl->ctl_latest_rtt_ack_delay = ack_info->ack_delay;
+            /*
+             * The peer held the ACK of a lone packet, the delayed ACK that
+             * Linux marks FLAG_ACK_MAYBE_DELAYED: the frame acknowledges
+             * one packet of the path, nothing else was delivered while it
+             * was in flight, and its ACK Delay (RFC 9000 Section 13.2.5)
+             * is at least the timer granularity (RFC 9002 Section 6.1.2).
+             * An ACK of more packets is not marked, whatever its delay.
+             */
+            send_ctl->ctl_latest_rtt_ack_delayed
+                = acked_pkts == 1
+                  && send_ctl->sampler.prior_delivered
+                         == send_ctl->ctl_prior_delivered
+                  && ack_info->ack_delay >= XQC_kGranularity * 1000;
             /* 更新rtt */
             xqc_send_ctl_update_rtt(send_ctl, &send_ctl->ctl_latest_rtt, ack_info->ack_delay);
 

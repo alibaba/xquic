@@ -2120,12 +2120,12 @@ xqc_test_send_ctl_pto_rearm_past_deadline(void)
 }
 
 /*
- * The congestion controller learns whether the peer delayed the ACK that
- * gave its RTT sample from that ACK's ACK Delay field (RFC 9000 Section
- * 13.2.5): a delay of the timer granularity (RFC 9002 Section 6.1.2) or
- * more marks the sample, an ACK sent at once or held for less does not.
- * Each PING goes alone and is acknowledged alone, 10 ms plus the peer's
- * delay after it left.
+ * The congestion controller learns whether the peer delayed the ACK of a
+ * lone packet that gave its RTT sample from that ACK's ACK Delay field (RFC
+ * 9000 Section 13.2.5): a delay of the timer granularity (RFC 9002 Section
+ * 6.1.2) or more marks the sample, an ACK sent at once or held for less
+ * does not. Each PING goes alone and is acknowledged alone, 10 ms plus the
+ * peer's delay after it left.
  */
 void
 xqc_test_send_ctl_rtt_sample_ack_delay(void)
@@ -2211,4 +2211,54 @@ xqc_test_send_ctl_rtt_sample_ack_delay(void)
 
     xqc_engine_destroy(engine);
     xqc_test_clock_stop();
+}
+
+/*
+ * Only the ACK of a lone packet marks its sample, as Linux marks
+ * FLAG_ACK_MAYBE_DELAYED. An ACK frame of two packets does not, whatever
+ * its ACK Delay, nor the ACK of a packet that was in flight when another
+ * one was delivered.
+ */
+void
+xqc_test_send_ctl_rtt_sample_ack_delay_not_lone(void)
+{
+    xqc_test_cc_path_t  p;
+    xqc_packet_number_t first, second;
+
+    CU_ASSERT_EQUAL_FATAL(xqc_test_cc_path_init(&p, &xqc_bbr_cb), XQC_OK);
+
+    /* two packets, one ACK frame with an ACK Delay of 2 ms */
+    xqc_test_cc_path_send(&p);
+    second = xqc_test_cc_path_send(&p);
+    xqc_test_clock_advance(12000);
+    CU_ASSERT_EQUAL(xqc_test_cc_path_ack(&p, second, 2000), XQC_OK);
+    CU_ASSERT_EQUAL(p.ctl->sampler.rtt, 12000);
+    CU_ASSERT_EQUAL(p.ctl->sampler.is_ack_delayed, 0);
+
+    /* a lone packet, acknowledged as late */
+    xqc_test_clock_advance(100000);
+    first = xqc_test_cc_path_send(&p);
+    xqc_test_clock_advance(12000);
+    CU_ASSERT_EQUAL(xqc_test_cc_path_ack(&p, first, 2000), XQC_OK);
+    CU_ASSERT_EQUAL(p.ctl->sampler.is_ack_delayed, 1);
+
+    /*
+     * two packets 5 ms apart, each acknowledged alone after the peer's ACK
+     * timer: the first is a lone packet, the second was in flight when the
+     * first was delivered
+     */
+    xqc_test_clock_advance(100000);
+    first = xqc_test_cc_path_send(&p);
+    xqc_test_clock_advance(5000);
+    second = xqc_test_cc_path_send(&p);
+    xqc_test_clock_advance(29000);
+    CU_ASSERT_EQUAL(xqc_test_cc_path_ack(&p, first, 24000), XQC_OK);
+    CU_ASSERT_EQUAL(p.ctl->sampler.rtt, 34000);
+    CU_ASSERT_EQUAL(p.ctl->sampler.is_ack_delayed, 1);
+    xqc_test_clock_advance(5000);
+    CU_ASSERT_EQUAL(xqc_test_cc_path_ack(&p, second, 24000), XQC_OK);
+    CU_ASSERT_EQUAL(p.ctl->sampler.rtt, 34000);
+    CU_ASSERT_EQUAL(p.ctl->sampler.is_ack_delayed, 0);
+
+    xqc_test_cc_path_free(&p);
 }

@@ -149,9 +149,12 @@ void xqc_test_send_ctl_pto_rearm(void);
 void xqc_test_send_ctl_pto_rearm_past_deadline(void);
 
 /*
- * The ACK Delay of an ACK frame tells the congestion controller whether the
- * RTT sample of that ACK holds a delay of the peer (RFC 9000 13.2.5).
+ * The ACK Delay of the ACK frame of a lone packet tells the congestion
+ * controller whether the RTT sample of that ACK holds a delay of the peer
+ * (RFC 9000 13.2.5); an ACK frame of more packets, or of a packet that
+ * another delivery overtook, does not.
  */
 void xqc_test_send_ctl_rtt_sample_ack_delay(void);
+void xqc_test_send_ctl_rtt_sample_ack_delay_not_lone(void);
 
 #endif

@@ -18,8 +18,12 @@
 #include "src/transport/xqc_send_ctl.h"
 #include "src/transport/xqc_stream.h"
 #include "src/transport/xqc_frame.h"
+#include "src/transport/xqc_packet_out.h"
+#include "src/transport/xqc_recv_record.h"
+#include "src/transport/xqc_send_queue.h"
 #include "src/congestion_control/xqc_bbr_common.h"
-
+#include "src/congestion_control/xqc_sample.h"
+#include "xqc_test_clock.h"
 
 typedef struct person_s {
     int age;
@@ -1176,4 +1180,151 @@ xqc_test_pair_destroy(xqc_test_pair_t *pair)
         xqc_engine_destroy(pair->server.engine);
     }
     xqc_free(pair);
+}
+
+/* the first packet number of a congestion control test path */
+#define XQC_TEST_CC_PATH_FIRST_PN 10
+
+/* the ACK frames that the peer of a test path can have on the way */
+#define XQC_TEST_CC_PATH_ACKS 64
+
+xqc_int_t
+xqc_test_cc_path_init(xqc_test_cc_path_t *p, const xqc_cong_ctrl_callback_t *cc)
+{
+    xqc_conn_settings_t   settings;
+    xqc_conn_ssl_config_t ssl_config;
+    const xqc_cid_t      *cid;
+
+    memset(p, 0, sizeof(*p));
+    xqc_test_clock_start();
+    p->engine = test_create_engine();
+    if (p->engine == NULL) {
+        return -XQC_EMALLOC;
+    }
+
+    memset(&settings, 0, sizeof(settings));
+    settings.proto_version = XQC_VERSION_V1;
+    settings.cong_ctrl_callback = *cc;
+    memset(&ssl_config, 0, sizeof(ssl_config));
+    cid = xqc_connect(p->engine, &settings, NULL, 0, "", 0, &ssl_config, NULL,
+                      0, "transport", NULL);
+    if (cid == NULL) {
+        return -XQC_ECREATE_CONN;
+    }
+    p->conn = xqc_engine_conns_hash_find(p->engine, cid, 's');
+    if (p->conn == NULL) {
+        return -XQC_ECONN_NFOUND;
+    }
+
+    /*
+     * As after the handshake: its packets leave the flight, so that the
+     * path can go idle, and the samples of the confirmed connection are
+     * application-limited only when its packets are (xqc_update_sample()).
+     */
+    xqc_send_queue_drop_initial_packets(p->conn);
+    xqc_send_queue_drop_handshake_packets(p->conn);
+    p->conn->conn_flag |= XQC_CONN_FLAG_HANDSHAKE_CONFIRMED;
+    p->path = p->conn->conn_initial_path;
+    p->ctl = p->path->path_send_ctl;
+    p->next_pn = XQC_TEST_CC_PATH_FIRST_PN;
+    return XQC_OK;
+}
+
+void
+xqc_test_cc_path_free(xqc_test_cc_path_t *p)
+{
+    if (p->engine != NULL) {
+        xqc_engine_destroy(p->engine);
+    }
+    xqc_test_clock_stop();
+}
+
+xqc_packet_number_t
+xqc_test_cc_path_send(xqc_test_cc_path_t *p)
+{
+    xqc_send_queue_t *sq = p->conn->conn_send_queue;
+    xqc_packet_out_t *po;
+    xqc_usec_t        now = xqc_test_clock_now();
+
+    po = xqc_packet_out_get(sq);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(po);
+    po->po_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
+    po->po_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    po->po_pkt.pkt_num = p->next_pn;
+    po->po_path_id = p->path->path_id;
+    po->po_sent_time = now;
+    po->po_frame_types = XQC_FRAME_BIT_PING;
+    po->po_used_size = XQC_TEST_CC_PATH_PKT_SIZE;
+    xqc_send_ctl_on_packet_sent(p->ctl, p->path->path_pn_ctl, po, now);
+    xqc_send_queue_insert_unacked(
+        po, &sq->sndq_unacked_packets[XQC_PNS_APP_DATA], sq);
+    return p->next_pn++;
+}
+
+xqc_int_t
+xqc_test_cc_path_ack(xqc_test_cc_path_t *p, xqc_packet_number_t largest,
+                     xqc_usec_t ack_delay)
+{
+    xqc_ack_info_t ack_info;
+
+    memset(&ack_info, 0, sizeof(ack_info));
+    ack_info.pns = XQC_PNS_APP_DATA;
+    ack_info.path_id = p->path->path_id;
+    ack_info.n_ranges = 1;
+    ack_info.ranges[0].low = XQC_TEST_CC_PATH_FIRST_PN;
+    ack_info.ranges[0].high = largest;
+    ack_info.largest_acked = largest;
+    ack_info.ack_delay = ack_delay;
+    return xqc_send_ctl_on_ack_received(p->ctl, p->path->path_pn_ctl,
+                                        p->conn->conn_send_queue, &ack_info,
+                                        xqc_test_clock_now(), XQC_TRUE);
+}
+
+void
+xqc_test_cc_path_bursts(xqc_test_cc_path_t *p, xqc_usec_t duration,
+                        xqc_usec_t period, unsigned burst, xqc_usec_t rtt,
+                        xqc_usec_t ack_delay)
+{
+    xqc_packet_number_t largest[XQC_TEST_CC_PATH_ACKS];
+    xqc_usec_t          due[XQC_TEST_CC_PATH_ACKS];
+    xqc_usec_t          next = xqc_test_clock_now();
+    xqc_usec_t          end = next + duration;
+    unsigned            head = 0, tail = 0, i;
+
+    while (next < end || head != tail) {
+        /* the ACK frames that arrive before the next burst leaves */
+        if (head != tail
+            && (next >= end || due[head % XQC_TEST_CC_PATH_ACKS] <= next))
+        {
+            xqc_test_clock_set(due[head % XQC_TEST_CC_PATH_ACKS]);
+            CU_ASSERT_EQUAL(
+                xqc_test_cc_path_ack(p, largest[head % XQC_TEST_CC_PATH_ACKS],
+                                     ack_delay),
+                XQC_OK);
+            head++;
+            continue;
+        }
+
+        CU_ASSERT_FATAL(tail - head < XQC_TEST_CC_PATH_ACKS);
+        xqc_test_clock_set(next);
+        /*
+         * the application writes the burst with nothing else to send, which
+         * xqc_conn_check_app_limit() finds as the frames are written
+         */
+        xqc_sample_check_app_limited(&p->ctl->sampler, p->ctl,
+                                     p->conn->conn_send_queue);
+        for (i = 0; i < burst; i++) {
+            largest[tail % XQC_TEST_CC_PATH_ACKS] = xqc_test_cc_path_send(p);
+        }
+        due[tail % XQC_TEST_CC_PATH_ACKS] = next + rtt + ack_delay;
+        tail++;
+        next += period;
+    }
+}
+
+uint64_t
+xqc_test_cc_path_min_rtt(xqc_test_cc_path_t *p)
+{
+    return p->ctl->ctl_cong_callback->xqc_cong_ctl_info_cb->min_rtt(
+        p->ctl->ctl_cong);
 }

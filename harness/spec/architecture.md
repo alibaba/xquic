@@ -11,6 +11,7 @@ apply to repository changes.
 
 - `include/xquic/`: public XQUIC and HTTP/3 API.
 - `src/common/`: shared data structures, memory helpers, logging, and utilities.
+  See the [multipath qlog contract](multipath-qlog.md) for event ownership and export.
 - `src/transport/`: QUIC engine, connections, streams, packets, recovery, and
   transport extensions.
 - `src/tls/`: TLS integration, with backend-specific adapters under
@@ -123,6 +124,12 @@ vi64. Legacy `moq/moq_transport/` retains its draft-05 behavior. The separate
 owning cross-session routes and delivery mappings without accessing private
 Session state. Its public API is `include/moq/xqc_moqt_relay.h`. See the
 [Relay specification](moq/moqt-relay.md).
+
+For [Native QUIC startup](moq/moqt-protocol.md#moqt-0rtt-negotiation),
+MoQT owns the opt-in policy and defers SETUP until a control stream can
+open. TLS checks whether the ticket permits early data for the chosen ALPN.
+QUIC owns stream credit notifications, STREAMS_BLOCKED frames, and replay
+of buffered stream bytes under the current flow control limits.
 
 Optional MoQT-over-WebTransport binds to an established WT session through a
 protocol-independent private WT callback binding. Stream/datagram operations

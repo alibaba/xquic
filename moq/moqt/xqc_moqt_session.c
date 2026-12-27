@@ -306,11 +306,13 @@ xqc_moqt_session_close(xqc_moqt_session_t *s, uint64_t error)
         return;
     }
 #endif
-    xqc_conn_close_with_error(s->conn, error);
-    /* close_with_error records the error; wake an otherwise idle connection. */
-    xqc_engine_remove_wakeup_queue(s->conn->engine, s->conn);
-    xqc_engine_add_active_queue(s->conn->engine, s->conn);
-    xqc_engine_wakeup_once(s->conn->engine);
+    if (s->conn != NULL && !(s->conn->conn_flag & XQC_CONN_FLAG_DESTROYING)) {
+        xqc_conn_close_with_error(s->conn, error);
+        /* Wake an idle connection to send the recorded error. */
+        xqc_engine_remove_wakeup_queue(s->conn->engine, s->conn);
+        xqc_engine_add_active_queue(s->conn->engine, s->conn);
+        xqc_engine_wakeup_once(s->conn->engine);
+    }
     xqc_moqt_notify_closed(s, error);
 }
 
@@ -321,32 +323,99 @@ xqc_moqt_session_is_closing(const xqc_moqt_session_t *s)
         || s->conn->conn_state >= XQC_CONN_STATE_CLOSING;
 }
 
+static void xqc_moqt_dispatch_deferred(xqc_moqt_session_t *s);
+
+xqc_int_t
+xqc_moqt_session_can_pipeline(const xqc_moqt_session_t *s)
+{
+    return s != NULL && !s->closed
+           && (s->config.startup_flags & XQC_MOQT_PIPELINE) && s->started
+           && s->control_tx != NULL;
+}
+
+xqc_int_t
+xqc_moqt_session_early_established(const xqc_moqt_session_t *s)
+{
+    return s != NULL && !s->closed && !s->webtransport
+           && s->conn->conn_type == XQC_CONN_TYPE_SERVER
+           && (s->config.startup_flags & XQC_MOQT_EARLY_DATA) && s->started
+           && s->setup_sent && s->setup_received
+           && !!(s->conn->conn_flag & XQC_CONN_FLAG_CAN_SEND_1RTT);
+}
+
+xqc_int_t
+xqc_moqt_session_can_dispatch_data(const xqc_moqt_session_t *s)
+{
+    return s != NULL && (s->ready || xqc_moqt_session_early_established(s));
+}
+
+static xqc_int_t
+xqc_moqt_request_is_early_allowed(const xqc_moqt_stream_t *st)
+{
+    if (st->kind == XQC_MOQT_STREAM_REQUEST) {
+        return 1;
+    }
+    xqc_moqt_message_t msg;
+    xqc_int_t n = xqc_moqt_frame_decode(st->rx.data, st->rx.data_len, &msg);
+    if (n <= 0) {
+        return 0;
+    }
+    return msg.type == XQC_MOQT_MSG_SUBSCRIBE
+           || msg.type == XQC_MOQT_MSG_PUBLISH;
+}
+
+static void
+xqc_moqt_dispatch_deferred(xqc_moqt_session_t *s)
+{
+    /* Draft-22 section 6.3: process requests before deferred data streams. */
+    xqc_moqt_stream_t *head = xqc_moqt_streams_hold(s);
+    for (xqc_moqt_stream_t *st = head; st && !s->closed; st = st->next) {
+        if (!st->discarded && st->deferred && st->transport_stream != NULL
+            && xqc_stream_get_direction(st->transport_stream) == XQC_STREAM_BIDI
+            && (st->rx.data_len || st->rx_fin))
+        {
+            xqc_moqt_stream_input(st, NULL, 0, st->rx_fin);
+        }
+    }
+    for (xqc_moqt_stream_t *st = head; st && !s->closed; st = st->next) {
+        if (!st->discarded && st->deferred
+            && st->kind == XQC_MOQT_STREAM_SUBGROUP)
+        {
+            xqc_moqt_stream_input(st, NULL, 0, st->rx_fin);
+        }
+    }
+    xqc_moqt_streams_release(head);
+}
+
 static void
 xqc_moqt_ready(xqc_moqt_session_t *s)
 {
-    if (!s->closed
-        && !s->ready
-        && s->started
-        && s->setup_sent
-        && s->setup_received)
+    if (s->closed || s->ready || !s->started || !s->setup_sent
+        || !s->setup_received)
     {
-        s->ready = 1;
-        s->setup_deadline = 0;
-        if (s->callbacks.on_ready != NULL) {
-            s->callbacks.on_ready(s, s->user_data);
-        }
-        /* Draft-22 section 6.3: QUIC streams can overtake peer SETUP. */
-        xqc_moqt_stream_t *head = xqc_moqt_streams_hold(s);
-        for (xqc_moqt_stream_t *st = head; st && !s->closed; st = st->next) {
-            if (!st->discarded && st->transport_stream != NULL
-                && xqc_stream_get_direction(st->transport_stream)
-                   == XQC_STREAM_BIDI && (st->rx.data_len || st->rx_fin))
-            {
-                xqc_moqt_stream_input(st, NULL, 0, st->rx_fin);
-            }
-        }
-        xqc_moqt_streams_release(head);
+        return;
     }
+    if (!s->webtransport
+        && !(s->conn->conn_flag & XQC_CONN_FLAG_HANDSHAKE_COMPLETED))
+    {
+        if (xqc_moqt_session_early_established(s)) {
+            xqc_moqt_dispatch_deferred(s);
+        }
+        return;
+    }
+    if (!s->webtransport
+        && (!s->conn->local_settings.max_datagram_frame_size
+            || !s->conn->remote_settings.max_datagram_frame_size))
+    {
+        xqc_moqt_session_close(s, XQC_MOQT_PROTOCOL_VIOLATION);
+        return;
+    }
+    s->ready = 1;
+    s->setup_deadline = 0;
+    if (s->callbacks.on_ready != NULL) {
+        s->callbacks.on_ready(s, s->user_data);
+    }
+    xqc_moqt_dispatch_deferred(s);
 }
 
 xqc_var_buf_t *
@@ -759,9 +828,46 @@ xqc_moqt_stream_input_bytes(xqc_moqt_stream_t *stream, const uint8_t *data,
     if (len && stream->deadline == 0) {
         stream->deadline = xqc_monotonic_timestamp() + s->config.timeout;
     }
-    size_t limit = xqc_min(XQC_MOQT_RX_LIMIT, s->config.max_buffered_bytes
-        - (s->buffered_bytes - rx->buf_len));
-    if (len > limit - rx->data_len) {
+    size_t available
+        = s->config.max_buffered_bytes - (s->buffered_bytes - rx->buf_len);
+    xqc_int_t early_subgroup
+        = stream->kind == XQC_MOQT_STREAM_SUBGROUP
+          && (stream->deferred || !xqc_moqt_session_can_dispatch_data(s));
+    if (!early_subgroup && !request
+        && stream->kind == XQC_MOQT_STREAM_UNCLASSIFIED
+        && !xqc_moqt_session_can_dispatch_data(s))
+    {
+        uint8_t prefix[XQC_MOQT_VI64_MAX_LEN];
+        size_t  have = xqc_min(rx->data_len, sizeof(prefix));
+        if (have) {
+            xqc_memcpy(prefix, rx->data, have);
+        }
+        size_t take = xqc_min(sizeof(prefix) - have, len);
+        if (take) {
+            xqc_memcpy(prefix + have, data, take);
+        }
+        uint64_t type;
+        if (xqc_moqt_vi64_read(prefix, prefix + have + take, &type) > 0
+            && type <= XQC_MOQT_SUBGROUP_TYPE_MAX
+            && (type & XQC_MOQT_SUBGROUP_FIXED_MASK)
+                   == XQC_MOQT_SUBGROUP_FIXED_BITS
+            && (type & XQC_MOQT_SUBGROUP_MODE_MASK)
+                   != XQC_MOQT_SUBGROUP_MODE_MASK)
+        {
+            early_subgroup = 1;
+        }
+    }
+    size_t reserve = 0;
+    if (early_subgroup
+        || (request && !s->ready
+            && (!xqc_moqt_session_early_established(s) || stream->deferred)))
+    {
+        reserve = xqc_min(XQC_MOQT_CONTROL_RESERVE,
+                          s->config.max_buffered_bytes / 2);
+    }
+    size_t budget = available > reserve ? available - reserve : 0;
+    size_t limit = xqc_min(XQC_MOQT_RX_LIMIT, budget);
+    if (rx->data_len > limit || len > limit - rx->data_len) {
         error = XQC_MOQT_INTERNAL_ERROR;
         goto fail;
     }
@@ -779,10 +885,19 @@ xqc_moqt_stream_input_bytes(xqc_moqt_stream_t *stream, const uint8_t *data,
         rx->data_len += len;
     }
     if (request && !s->ready) {
-        /* Existing session byte/stream limits and SETUP timeout still apply. */
-        stream->rx_fin |= fin;
-        xqc_moqt_timer_update(s);
-        return XQC_OK;
+        if (!xqc_moqt_session_early_established(s)
+            || !xqc_moqt_request_is_early_allowed(stream))
+        {
+            /* Existing session byte/stream limits and SETUP timeout apply. */
+            stream->deferred = 1;
+            stream->rx_fin |= fin;
+            xqc_moqt_timer_update(s);
+            return XQC_OK;
+        }
+        fin |= stream->rx_fin;
+    }
+    if (request) {
+        stream->deferred = 0;
     }
     while (rx->data_len && !s->closed && !stream->discarded) {
         if (stream->kind == XQC_MOQT_STREAM_SUBGROUP
@@ -818,7 +933,9 @@ xqc_moqt_stream_input_bytes(xqc_moqt_stream_t *stream, const uint8_t *data,
                    != XQC_MOQT_SUBGROUP_MODE_MASK)
             {
                 stream->kind = XQC_MOQT_STREAM_SUBGROUP;
-                if (!s->ready) {
+                if (!xqc_moqt_session_can_dispatch_data(s)
+                    && !(s->config.startup_flags & XQC_MOQT_STARTUP_FLAGS_MASK))
+                {
                     xqc_moqt_stream_cancel(stream, XQC_MOQT_RESET_CANCELLED);
                     return XQC_OK;
                 }
@@ -875,16 +992,26 @@ fail:
         return -XQC_EILLEGAL_FRAME;
     }
     if (error == XQC_MOQT_INTERNAL_ERROR
-        && stream->kind == XQC_MOQT_STREAM_FETCH)
+        && (stream->kind == XQC_MOQT_STREAM_FETCH
+            || stream->kind == XQC_MOQT_STREAM_SUBGROUP))
     {
         xqc_moqt_stream_cancel(stream, XQC_MOQT_RESET_EXCESSIVE_LOAD);
         return -XQC_EMALLOC;
     }
-    if (error == XQC_MOQT_INTERNAL_ERROR
-        && stream->kind == XQC_MOQT_STREAM_REQUEST)
-    {
-        xqc_moqt_request_cancel(&stream->state.request,
-                                XQC_MOQT_RESET_EXCESSIVE_LOAD);
+    if (error == XQC_MOQT_INTERNAL_ERROR && (request || early_subgroup)) {
+        if (stream->kind == XQC_MOQT_STREAM_REQUEST) {
+            xqc_moqt_request_cancel(&stream->state.request,
+                                    XQC_MOQT_RESET_EXCESSIVE_LOAD);
+        } else {
+            stream->discarded = 1;
+            stream->deferred = 0;
+            stream->deadline = 0;
+            s->buffered_bytes -= rx->buf_len;
+            xqc_free(rx->data);
+            xqc_memzero(rx, sizeof(*rx));
+            xqc_moqt_timer_update(s);
+            xqc_moqt_transport_reset(stream, XQC_MOQT_RESET_EXCESSIVE_LOAD);
+        }
         return -XQC_EMALLOC;
     }
     xqc_moqt_session_close(s, error);
@@ -1076,6 +1203,12 @@ xqc_moqt_session_check_params(xqc_connection_t *conn,
         reason = "too many SETUP options";
     } else if (config->setup_option_count && config->setup_options == NULL) {
         reason = "SETUP options are NULL with a nonzero count";
+    } else if (config->startup_flags & ~XQC_MOQT_STARTUP_FLAGS_MASK) {
+        reason = "unsupported startup_flags bit";
+    } else if (webtransport
+               && (config->startup_flags & XQC_MOQT_STARTUP_FLAGS_MASK))
+    {
+        reason = "WebTransport does not support Native QUIC startup flags";
     } else if (!webtransport && cbs->stream_read_notify
                != xqc_moqt_stream_callbacks.stream_read_notify)
     {
@@ -1112,6 +1245,15 @@ xqc_moqt_session_check_params(xqc_connection_t *conn,
         return XQC_ERROR;
     }
     return XQC_OK;
+}
+
+static void
+xqc_moqt_stream_credit_notify(xqc_connection_t      *conn,
+                              xqc_stream_direction_t direction, void *data)
+{
+    if (direction == XQC_STREAM_UNI) {
+        xqc_moqt_session_start_deferred(data);
+    }
 }
 
 xqc_moqt_session_t *
@@ -1213,6 +1355,8 @@ xqc_moqt_session_create_transport(xqc_connection_t *conn,
     if (!webtransport) {
         xqc_conn_set_alp_user_data(conn, s);
         xqc_datagram_set_user_data(conn, s);
+        xqc_conn_set_stream_credit_notify(conn, xqc_moqt_stream_credit_notify,
+                                          s);
     }
     return s;
 fail:
@@ -1221,23 +1365,39 @@ fail:
     return NULL;
 }
 
-xqc_int_t
-xqc_moqt_session_start(xqc_moqt_session_t *s)
+static xqc_int_t
+xqc_moqt_session_can_open_control(const xqc_moqt_session_t *s)
 {
-    if (s == NULL
-        || s->closed
-        || s->started
-        || !(s->conn->conn_flag & XQC_CONN_FLAG_HANDSHAKE_COMPLETED))
+    if (s->webtransport
+        || (s->conn->conn_flag & XQC_CONN_FLAG_HANDSHAKE_COMPLETED)
+        || (s->conn->conn_flag & XQC_CONN_FLAG_CAN_SEND_1RTT))
     {
-        return -XQC_EPARAM;
+        return 1;
     }
+    return s->conn->conn_type == XQC_CONN_TYPE_CLIENT
+           && (s->config.startup_flags & XQC_MOQT_EARLY_DATA)
+           && xqc_conn_is_ready_to_send_early_data(s->conn);
+}
+
+static xqc_int_t
+xqc_moqt_session_open_control(xqc_moqt_session_t *s)
+{
     if (!s->conn->local_settings.max_datagram_frame_size
         || !s->conn->remote_settings.max_datagram_frame_size)
     {
         xqc_moqt_session_close(s, XQC_MOQT_PROTOCOL_VIOLATION);
         return -XQC_EPARAM;
     }
-    xqc_moqt_stream_t *stream = xqc_moqt_transport_open(s, XQC_STREAM_UNI);
+    xqc_int_t          ret = XQC_OK;
+    xqc_moqt_stream_t *stream
+        = xqc_moqt_transport_open_ex(s, XQC_STREAM_UNI, &ret);
+    if (ret == -XQC_ESTREAM_BLOCKED && !s->closed && !s->webtransport
+        && (s->config.startup_flags
+            & (XQC_MOQT_PIPELINE | XQC_MOQT_EARLY_DATA)))
+    {
+        /* Retain SETUP and retry once QUIC notifies stream credit. */
+        return XQC_OK;
+    }
     if (stream == NULL || s->closed) {
         xqc_moqt_session_close(s, XQC_MOQT_INTERNAL_ERROR);
         return -XQC_EMALLOC;
@@ -1250,8 +1410,80 @@ xqc_moqt_session_start(xqc_moqt_session_t *s)
         return -XQC_EMALLOC;
     }
     s->setup = NULL;
-    s->started = 1;
     return xqc_moqt_stream_flush(s->control_tx);
+}
+
+xqc_int_t
+xqc_moqt_session_start_deferred(xqc_moqt_session_t *s)
+{
+    if (s == NULL || s->closed || !s->started || s->control_tx != NULL
+        || !xqc_moqt_session_can_open_control(s))
+    {
+        return XQC_OK;
+    }
+    return xqc_moqt_session_open_control(s);
+}
+
+xqc_int_t
+xqc_moqt_session_start(xqc_moqt_session_t *s)
+{
+    if (s == NULL || s->closed) {
+        return -XQC_EPARAM;
+    }
+    xqc_int_t handshake
+        = !!(s->conn->conn_flag & XQC_CONN_FLAG_HANDSHAKE_COMPLETED);
+    if (!(s->config.startup_flags & (XQC_MOQT_PIPELINE | XQC_MOQT_EARLY_DATA)))
+    {
+        if (s->started || !handshake) {
+            return -XQC_EPARAM;
+        }
+        s->started = 1;
+        s->handshake_checked = 1;
+        return xqc_moqt_session_open_control(s);
+    }
+    if (s->started) {
+        /* Handshake calls start again to verify current TP and flush. */
+        if (!handshake || s->handshake_checked) {
+            return -XQC_EPARAM;
+        }
+        s->handshake_checked = 1;
+        if (!s->conn->local_settings.max_datagram_frame_size
+            || !s->conn->remote_settings.max_datagram_frame_size)
+        {
+            xqc_moqt_session_close(s, XQC_MOQT_PROTOCOL_VIOLATION);
+            return -XQC_EPARAM;
+        }
+        if (s->control_tx == NULL) {
+            if (!xqc_moqt_session_can_open_control(s)) {
+                if (!s->webtransport) {
+                    xqc_conn_request_stream_credit_notify(s->conn,
+                                                          XQC_STREAM_UNI);
+                }
+                return XQC_OK;
+            }
+            return xqc_moqt_session_open_control(s);
+        }
+        xqc_int_t ret = xqc_moqt_stream_flush(s->control_tx);
+        if (!s->closed) {
+            xqc_moqt_ready(s);
+        }
+        return ret;
+    }
+    if (!s->conn->local_settings.max_datagram_frame_size) {
+        xqc_moqt_session_close(s, XQC_MOQT_PROTOCOL_VIOLATION);
+        return -XQC_EPARAM;
+    }
+    s->started = 1;
+    if (handshake) {
+        s->handshake_checked = 1;
+    }
+    if (!xqc_moqt_session_can_open_control(s)) {
+        if (!s->webtransport) {
+            xqc_conn_request_stream_credit_notify(s->conn, XQC_STREAM_UNI);
+        }
+        return XQC_OK;
+    }
+    return xqc_moqt_session_open_control(s);
 }
 
 xqc_int_t
@@ -1328,6 +1560,7 @@ xqc_moqt_session_destroy(xqc_moqt_session_t *s)
     }
     xqc_moqt_buffer_free(s, s->setup, sizeof(xqc_var_buf_t));
     if (!s->webtransport) {
+        xqc_conn_set_stream_credit_notify(s->conn, NULL, NULL);
         xqc_conn_set_alp_user_data(s->conn, NULL);
         xqc_datagram_set_user_data(s->conn, NULL);
     }

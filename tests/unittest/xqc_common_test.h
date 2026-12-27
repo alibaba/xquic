@@ -24,6 +24,7 @@ void xqc_test_connection_closed_log_no_error(void);
 void xqc_test_connection_closed_log_with_error(void);
 void xqc_test_alpn_information_log_negotiated(void);
 void xqc_test_alpn_information_log_truncated(void);
+void              xqc_test_multipath_qlog(void);
 void xqc_test_packets_acked_log(void);
 void xqc_test_stream_state_updated_log(void);
 void xqc_test_parameters_set_log(void);

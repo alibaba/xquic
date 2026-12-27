@@ -1541,6 +1541,10 @@ main(int argc, char *argv[])
                         xqc_test_moq_loc_video_timestamp)
         || !CU_add_test(pSuite, "xqc_test_moq_loc_audio_timestamp",
                         xqc_test_moq_loc_audio_timestamp)
+        || !CU_add_test(pSuite, "xqc_test_moq_frame_ext_copy",
+                        xqc_test_moq_frame_ext_copy)
+        || !CU_add_test(pSuite, "xqc_test_moq_frame_ext_copy_empty",
+                        xqc_test_moq_frame_ext_copy_empty)
         || !CU_add_test(pSuite, "xqc_test_moq_msg_params_decoded",
                         xqc_test_moq_msg_params_decoded)
         || !CU_add_test(pSuite, "xqc_test_moq_msg_params_over_limit",

@@ -9,8 +9,12 @@ xqc_moq_video_frame_ext_cpy(xqc_moq_video_frame_ext_t *dst_frame,
     xqc_memcpy(dst_frame, src_frame, sizeof(xqc_moq_video_frame_ext_t));
     dst_frame->video_frame.video_data = xqc_malloc(
         dst_frame->video_frame.video_len);
-    xqc_memcpy(dst_frame->video_frame.video_data,
-        src_frame->video_frame.video_data, dst_frame->video_frame.video_len);
+    /* an empty frame can have NULL data, which memcpy() must not get */
+    if (dst_frame->video_frame.video_len > 0) {
+        xqc_memcpy(dst_frame->video_frame.video_data,
+                   src_frame->video_frame.video_data,
+                   dst_frame->video_frame.video_len);
+    }
 }
 
 void
@@ -20,8 +24,11 @@ xqc_moq_audio_frame_ext_cpy(xqc_moq_audio_frame_ext_t *dst_frame,
     xqc_memcpy(dst_frame, src_frame, sizeof(xqc_moq_audio_frame_ext_t));
     dst_frame->audio_frame.audio_data = xqc_malloc(
         dst_frame->audio_frame.audio_len);
-    xqc_memcpy(dst_frame->audio_frame.audio_data,
-        src_frame->audio_frame.audio_data, dst_frame->audio_frame.audio_len);
+    if (dst_frame->audio_frame.audio_len > 0) {
+        xqc_memcpy(dst_frame->audio_frame.audio_data,
+                   src_frame->audio_frame.audio_data,
+                   dst_frame->audio_frame.audio_len);
+    }
 }
 
 void

@@ -5,8 +5,10 @@
 #include <CUnit/CUnit.h>
 
 #include "xqc_moq_test.h"
+#include "moq/moq_media/xqc_moq_av_frame_ext.h"
 #include "moq/moq_media/xqc_moq_container_loc.h"
 #include "moq/moq_transport/xqc_moq_message.h"
+#include "src/common/xqc_malloc.h"
 
 void
 xqc_test_moq_loc_video_timestamp(void)
@@ -58,6 +60,72 @@ xqc_test_moq_loc_audio_timestamp(void)
     wire[11] = 1;
     CU_ASSERT_EQUAL(xqc_moq_loc_ops.decode_audio(wire, sizeof(wire), &frame),
                     -XQC_EILLEGAL_FRAME);
+}
+
+void
+xqc_test_moq_frame_ext_copy(void)
+{
+    uint8_t                    data[] = {0x5a, 0xa5, 0x01};
+    xqc_moq_video_frame_ext_t  video = {0};
+    xqc_moq_audio_frame_ext_t  audio = {0};
+    xqc_moq_video_frame_ext_t *video_copy;
+    xqc_moq_audio_frame_ext_t *audio_copy;
+
+    video.video_frame.seq_num = 7;
+    video.video_frame.video_data = data;
+    video.video_frame.video_len = sizeof(data);
+    video.group_id = 2;
+    video_copy = xqc_calloc(1, sizeof(*video_copy));
+    CU_ASSERT_FATAL(video_copy != NULL);
+    xqc_moq_video_frame_ext_cpy(video_copy, &video);
+    CU_ASSERT(video_copy->video_frame.seq_num == 7);
+    CU_ASSERT(video_copy->group_id == 2);
+    CU_ASSERT_FATAL(video_copy->video_frame.video_len == sizeof(data));
+    CU_ASSERT_FATAL(video_copy->video_frame.video_data != NULL);
+    CU_ASSERT(video_copy->video_frame.video_data != data);
+    CU_ASSERT(memcmp(video_copy->video_frame.video_data, data, sizeof(data))
+              == 0);
+    xqc_moq_video_frame_ext_free(video_copy);
+
+    audio.audio_frame.seq_num = 9;
+    audio.audio_frame.audio_data = data;
+    audio.audio_frame.audio_len = sizeof(data);
+    audio_copy = xqc_calloc(1, sizeof(*audio_copy));
+    CU_ASSERT_FATAL(audio_copy != NULL);
+    xqc_moq_audio_frame_ext_cpy(audio_copy, &audio);
+    CU_ASSERT(audio_copy->audio_frame.seq_num == 9);
+    CU_ASSERT_FATAL(audio_copy->audio_frame.audio_len == sizeof(data));
+    CU_ASSERT_FATAL(audio_copy->audio_frame.audio_data != NULL);
+    CU_ASSERT(audio_copy->audio_frame.audio_data != data);
+    CU_ASSERT(memcmp(audio_copy->audio_frame.audio_data, data, sizeof(data))
+              == 0);
+    xqc_moq_audio_frame_ext_free(audio_copy);
+}
+
+/* an empty frame can have no data, and its copy reads none */
+void
+xqc_test_moq_frame_ext_copy_empty(void)
+{
+    xqc_moq_video_frame_ext_t  video = {0};
+    xqc_moq_audio_frame_ext_t  audio = {0};
+    xqc_moq_video_frame_ext_t *video_copy;
+    xqc_moq_audio_frame_ext_t *audio_copy;
+
+    video.video_frame.seq_num = 7;
+    video_copy = xqc_calloc(1, sizeof(*video_copy));
+    CU_ASSERT_FATAL(video_copy != NULL);
+    xqc_moq_video_frame_ext_cpy(video_copy, &video);
+    CU_ASSERT(video_copy->video_frame.seq_num == 7);
+    CU_ASSERT(video_copy->video_frame.video_len == 0);
+    xqc_moq_video_frame_ext_free(video_copy);
+
+    audio.audio_frame.seq_num = 9;
+    audio_copy = xqc_calloc(1, sizeof(*audio_copy));
+    CU_ASSERT_FATAL(audio_copy != NULL);
+    xqc_moq_audio_frame_ext_cpy(audio_copy, &audio);
+    CU_ASSERT(audio_copy->audio_frame.seq_num == 9);
+    CU_ASSERT(audio_copy->audio_frame.audio_len == 0);
+    xqc_moq_audio_frame_ext_free(audio_copy);
 }
 
 /*

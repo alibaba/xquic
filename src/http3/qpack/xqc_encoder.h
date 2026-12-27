@@ -47,7 +47,7 @@ xqc_int_t xqc_encoder_increase_known_rcvd_count(xqc_encoder_t *enc, uint64_t inc
 /**
  * @brief on set max dynamic table capacity
  */
-xqc_int_t xqc_encoder_set_max_dtable_cap(xqc_encoder_t *enc, size_t max_cap);
+xqc_int_t xqc_encoder_set_max_dtable_cap(xqc_encoder_t *enc, uint64_t max_cap);
 
 /**
  * @brief set the capacity of dynamic table

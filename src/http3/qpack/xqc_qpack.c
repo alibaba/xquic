@@ -242,7 +242,7 @@ fail:
 }
 
 xqc_int_t
-xqc_qpack_set_enc_max_dtable_cap(xqc_qpack_t *qpk, size_t max_cap)
+xqc_qpack_set_enc_max_dtable_cap(xqc_qpack_t *qpk, uint64_t max_cap)
 {
     xqc_int_t ret = xqc_encoder_set_max_dtable_cap(qpk->enc, max_cap);
     if (ret == XQC_OK) {

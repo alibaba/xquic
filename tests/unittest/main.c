@@ -1079,6 +1079,8 @@ main(int argc, char *argv[])
                         xqc_test_h3_frame_created_log_truncated)
         || !CU_add_test(pSuite, "xqc_test_h3_peer_settings_batch",
                         xqc_test_h3_peer_settings_batch)
+        || !CU_add_test(pSuite, "xqc_test_h3_peer_qpack_capacity_above_4g",
+                        xqc_test_h3_peer_qpack_capacity_above_4g)
         || !CU_add_test(pSuite, "xqc_test_h3_settings_frame_boundaries",
                         xqc_test_h3_settings_frame_boundaries)
         || !CU_add_test(pSuite, "xqc_test_h3_settings_fragmented",

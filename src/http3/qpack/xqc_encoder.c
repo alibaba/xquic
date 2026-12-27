@@ -21,7 +21,7 @@ typedef struct xqc_encoder_s {
      * max entry count of dynamic table, this value is calculated by the Max Dynamic Table Capacity
      * specified by decoder, and is remembered here to encode required insert count
      */
-    size_t                  max_entries;
+    uint64_t                max_entries;
 
     /* unacked field section list. used to protect those entries are still being used */
     xqc_list_head_t         unack_list;
@@ -1133,7 +1133,7 @@ xqc_encoder_set_insert_limit(xqc_encoder_t *enc, double nlimit, double elimit)
 
 
 xqc_int_t
-xqc_encoder_set_max_dtable_cap(xqc_encoder_t *enc, size_t max_cap)
+xqc_encoder_set_max_dtable_cap(xqc_encoder_t *enc, uint64_t max_cap)
 {
     if (enc->max_entries != 0) {
         xqc_log(enc->log, XQC_LOG_ERROR, "|max dtable cap shall be set only once|");

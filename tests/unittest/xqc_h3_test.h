@@ -31,6 +31,7 @@ void xqc_test_h3_frame_created_log_headers(void);
 void xqc_test_h3_frame_created_log_no_headers(void);
 void xqc_test_h3_frame_created_log_truncated(void);
 void xqc_test_h3_peer_settings_batch(void);
+void xqc_test_h3_peer_qpack_capacity_above_4g(void);
 void xqc_test_h3_settings_frame_boundaries(void);
 void xqc_test_h3_settings_fragmented(void);
 void xqc_test_h3_settings_fragmented_errors(void);

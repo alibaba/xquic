@@ -69,7 +69,7 @@ void xqc_qpack_destroy(xqc_qpack_t *qpk);
  * @param max_cap max capacity of dynamic table. SETTINGS_QPACK_MAX_TABLE_CAPACITY from peer
  * @return XQC_OK for suc; negative for failure 
  */
-xqc_int_t xqc_qpack_set_enc_max_dtable_cap(xqc_qpack_t *qpk, size_t max_cap);
+xqc_int_t xqc_qpack_set_enc_max_dtable_cap(xqc_qpack_t *qpk, uint64_t max_cap);
 
 /**
  * @brief set ENCODER's dynamic table capacity, the final capacity will be negotiated. capacity of

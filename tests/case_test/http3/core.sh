@@ -1358,6 +1358,67 @@ fi
 
 }
 
+## RFC 9114 Section 4.2.2: the size that a client checks against the
+## server's SETTINGS_MAX_FIELD_SECTION_SIZE counts the field lines that it
+## sends, not an entry with an empty name, which it leaves out. The second
+## request of each case follows the server's SETTINGS.
+
+case_http3_core_h3_empty_name_field_within_limit_sent()
+{
+
+local empty_value
+
+case_test_stop_server
+clear_log
+rm -f test_session xqc_token tp_localhost
+case_test_start_server ${SERVER_BIN} -l d -e -x 1030 > /dev/null
+sleep 1
+echo -e "HTTP/3 empty-name entry left out of the field section size ...\c"
+empty_value=`printf 'v%.0s' $(seq 1 230)`
+${CLIENT_BIN} -s 1024 -l d -t 1 -E -n 2 -H ":${empty_value}" -H "a:b" \
+    > stdlog
+success_count=`grep -c ">>>>>>>> pass:1" stdlog`
+refused=`grep -a "SETTINGS_MAX_FIELD_SECTION_SIZE:512" clog`
+if [ "$success_count" -eq 2 ] && [ -z "$refused" ]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "h3_empty_name_field_within_limit_sent" "pass"
+else
+    echo ">>>>>>>> pass:0"
+    case_print_result "h3_empty_name_field_within_limit_sent" "fail"
+fi
+
+}
+
+case_http3_core_h3_empty_name_field_over_limit_refused()
+{
+
+local large_value
+local server_rejected
+
+case_test_stop_server
+clear_log
+rm -f test_session xqc_token tp_localhost
+case_test_start_server ${SERVER_BIN} -l d -e -x 1031 > /dev/null
+sleep 1
+echo -e "HTTP/3 field section over the limit refused by the client ...\c"
+large_value=`printf 'v%.0s' $(seq 1 240)`
+${CLIENT_BIN} -s 1024 -l d -t 1 -E -n 2 -H ":" -H "x-large:${large_value}" \
+    > stdlog
+refused=`grep -a "xqc_h3_stream_send_headers.*large nv.*exceed" clog \
+    | grep -a "SETTINGS_MAX_FIELD_SECTION_SIZE:512"`
+send_error=`grep "xqc_h3_request_send_headers error -823" stdlog`
+server_rejected=`grep -a -c "field section exceeds local limit" slog`
+if [ -n "$refused" ] && [ -n "$send_error" ] \
+    && [ "$server_rejected" -le 1 ]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "h3_empty_name_field_over_limit_refused" "pass"
+else
+    echo ">>>>>>>> pass:0"
+    case_print_result "h3_empty_name_field_over_limit_refused" "fail"
+fi
+
+}
+
 case_http3_core_h3_lowercase_response_field_name_accepted()
 {
 
@@ -1544,6 +1605,8 @@ case_test_case "h3_h2_reserved_control_frame_rejected" --id 1016 --mode self-rep
 case_test_case "h3_cancel_push_unset_rejected" --id native --mode self-reporting --run case_http3_core_h3_cancel_push_unset_rejected
 case_test_case "h3_field_section_within_limit_succeeds" --id native --mode self-reporting --run case_http3_core_h3_field_section_within_limit_succeeds
 case_test_case "h3_field_section_over_limit_is_stream_error" --id native --mode self-reporting --run case_http3_core_h3_field_section_over_limit_is_stream_error
+case_test_case "h3_empty_name_field_within_limit_sent" --id 1030 --mode self-reporting --run case_http3_core_h3_empty_name_field_within_limit_sent
+case_test_case "h3_empty_name_field_over_limit_refused" --id 1031 --mode self-reporting --run case_http3_core_h3_empty_name_field_over_limit_refused
 case_test_case "h3_lowercase_response_field_name_accepted" --id native --mode self-reporting --run case_http3_core_h3_lowercase_response_field_name_accepted
 case_test_case "h3_uppercase_response_field_name_rejected" --id native --mode self-reporting --run case_http3_core_h3_uppercase_response_field_name_rejected
 case_test_case "h3_pseudo_header_order_accepted" --id 1019 --mode self-reporting --run case_http3_core_h3_pseudo_header_order_accepted

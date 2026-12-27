@@ -212,6 +212,23 @@ xqc_packet_parse_single(xqc_connection_t *c, xqc_packet_in_t *packet_in)
     return ret;
 }
 
+#ifdef XQC_ENABLE_EVENT_LOG
+static inline uint64_t xqc_packet_drop_path(const xqc_connection_t *conn,
+                                            const xqc_packet_in_t  *packet);
+
+static inline uint64_t
+xqc_packet_drop_path(const xqc_connection_t *conn,
+                     const xqc_packet_in_t  *packet)
+{
+    if (conn->enable_multipath
+        && packet->pi_pkt.pkt_type == XQC_PTYPE_SHORT_HEADER)
+    {
+        return packet->pi_path_id;
+    }
+    return XQC_UNKNOWN_PATH_ID;
+}
+#endif
+
 xqc_int_t
 xqc_packet_decrypt_single(xqc_connection_t *c, xqc_packet_in_t *packet_in)
 {
@@ -241,8 +258,10 @@ xqc_packet_decrypt_single(xqc_connection_t *c, xqc_packet_in_t *packet_in)
             ret = -XQC_EIGNORE_PKT;
 
         } else {
-            xqc_log_event(c->log, TRA_PACKET_DROPPED, "decrypt data error", ret, 
-                xqc_pkt_type_2_str(packet_in->pi_pkt.pkt_type), packet_in->pi_pkt.pkt_num);
+            xqc_log_event(c->log, TRA_PACKET_DROPPED, "decrypt data error", ret,
+                          xqc_pkt_type_2_str(packet_in->pi_pkt.pkt_type),
+                          packet_in->pi_pkt.pkt_num,
+                          xqc_packet_drop_path(c, packet_in));
             c->packet_dropped_count ++;
 
             /* RFC 9001 §6.6: close connection if AEAD integrity limit is reached */
@@ -326,7 +345,8 @@ xqc_packet_check_coalesced_dcid(xqc_connection_t *c,
             xqc_scid_str(c->engine, &packet_in->pi_pkt.pkt_dcid));
     xqc_log_event(c->log, TRA_PACKET_DROPPED,
                   "coalesced packet with different DCID", -XQC_EIGNORE_PKT,
-                  xqc_pkt_type_2_str(packet_in->pi_pkt.pkt_type), 0);
+                  xqc_pkt_type_2_str(packet_in->pi_pkt.pkt_type), 0,
+                  xqc_packet_drop_path(c, packet_in));
 
     packet_in->pos = packet_in->last;
     return -XQC_EIGNORE_PKT;

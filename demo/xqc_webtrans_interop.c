@@ -248,8 +248,8 @@ static int xqc_wt_interop_open_file(int directory, const char *path,
 static int xqc_wt_interop_write_protocol(const char *protocol);
 static int xqc_wt_interop_header_name(const xqc_http_header_t *header,
     const char *name);
-static int xqc_wt_interop_accept(xqc_http_headers_t *headers,
-    xqc_http_headers_t *response, void *user_data);
+static int xqc_wt_interop_accept(xqc_wt_session_t *session,
+    xqc_http_headers_t *headers, xqc_http_headers_t *response, void *user_data);
 static int xqc_wt_interop_ready(xqc_wt_session_t *session,
     xqc_http_headers_t *headers, const xqc_cid_t *cid, void *user_data);
 static int xqc_wt_interop_closed(xqc_wt_session_t *session,
@@ -414,7 +414,7 @@ xqc_wt_interop_header_name(const xqc_http_header_t *header,
 }
 
 static int
-xqc_wt_interop_accept(xqc_http_headers_t *headers,
+xqc_wt_interop_accept(xqc_wt_session_t *session, xqc_http_headers_t *headers,
     xqc_http_headers_t *response, void *user_data)
 {
     xqc_wt_interop_t *ctx = &xqc_wt_interop;
@@ -1401,7 +1401,7 @@ xqc_wt_interop_client_open(xqc_h3_conn_t *h3_conn,
         xqc_wt_interop_fail("invalid REQUESTS", XQC_ERROR);
         return XQC_ERROR;
     }
-    ctx->session = xqc_wt_client_open_session_with_protocols(h3_conn,
+    ctx->session = xqc_wt_client_open_session_with_headers(h3_conn,
         authority, path, origin, ctx->protocols, ctx->protocol_count, &error);
     if (!ctx->session) {
         xqc_wt_interop_fail("open session", error);

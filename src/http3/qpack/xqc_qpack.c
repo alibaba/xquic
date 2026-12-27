@@ -143,20 +143,35 @@ xqc_qpack_destroy(xqc_qpack_t *qpk)
     xqc_free(qpk);
 }
 
-/* write and notify Set Dynamic Table Capacity instruction to peer */
+/*
+ * write and notify Set Dynamic Table Capacity instruction to peer, and set
+ * the encoder's capacity with it. The decoder changes its capacity only on
+ * this instruction (RFC 9204 Section 4.3.1): the encoder sets its own once
+ * the instruction is written, and takes the instruction back if it can't.
+ */
 static inline xqc_int_t
 xqc_qpack_notify_set_dtable_cap(xqc_qpack_t *qpk, uint64_t cap)
 {
     ssize_t         cb_ret;
+    size_t          ins_len;
     xqc_var_buf_t  *buf = qpk->ins_cb.get_buf_cb(XQC_INS_TYPE_ENCODER, qpk->user_data);
     if (NULL == buf) {
         xqc_log(qpk->log, XQC_LOG_ERROR, "|get encoder instruction error|");
         return -XQC_ENOBUF;
     }
 
+    ins_len = buf->data_len;
     xqc_int_t ret = xqc_ins_write_set_dtable_cap(buf, cap);
     if (ret != XQC_OK) {
         xqc_log(qpk->log, XQC_LOG_ERROR, "|write sdtc error|ret:%d|", ret);
+        goto fail;
+    }
+
+    ret = xqc_encoder_set_dtable_cap(qpk->enc, cap);
+    if (ret != XQC_OK) {
+        xqc_log(qpk->log, XQC_LOG_WARN,
+                "|set encoder dynamic table cap error|ret:%d|", ret);
+        buf->data_len = ins_len;
         goto fail;
     }
     xqc_log_event(qpk->log, QPACK_INSTRUCTION_CREATED, XQC_LOG_ENCODER_EVENT,
@@ -246,13 +261,7 @@ xqc_qpack_set_dtable_cap(xqc_qpack_t *qpk, size_t cap)
 {
     /* set encoder's dtable capacity, which is the minor of max_cap and cap */
     uint64_t min_cap = xqc_min(cap, qpk->enc_max_cap);
-    xqc_int_t ret = xqc_encoder_set_dtable_cap(qpk->enc, min_cap);
-    if (ret != XQC_OK) {
-        xqc_log(qpk->log, XQC_LOG_WARN, "|set encoder dynamic table cap error|ret:%d|", ret);
-        return ret;
-    }
-
-    ret = xqc_qpack_notify_set_dtable_cap(qpk, min_cap);
+    xqc_int_t ret = xqc_qpack_notify_set_dtable_cap(qpk, min_cap);
     if (ret != XQC_OK) {
         xqc_log(qpk->log, XQC_LOG_ERROR, "|notify sdtc error|%d|", ret);
         return ret;
@@ -331,7 +340,8 @@ xqc_qpack_on_encoder_ins(xqc_qpack_t *qpk, xqc_ins_enc_ctx_t *ctx)
     case XQC_INS_TYPE_ENC_SET_DTABLE_CAP:
         if (ctx->capacity.value > qpk->dec_max_cap) {
             xqc_log(qpk->log, XQC_LOG_ERROR,
-                    "|set dtable capacity error|capacity value:%u, max capacity:%u|",
+                    "|set dtable capacity error|capacity value:%ui, max "
+                    "capacity:%ui|",
                     ctx->capacity.value, qpk->dec_max_cap);
             return -XQC_QPACK_SET_DTABLE_CAP_ERROR;
         }
@@ -357,7 +367,8 @@ xqc_qpack_on_encoder_ins(xqc_qpack_t *qpk, xqc_ins_enc_ctx_t *ctx)
         break;
 
     default:
-        xqc_log(qpk->log, XQC_LOG_ERROR, "|unknown encoder instruction|type:%ui|", ctx->type);
+        xqc_log(qpk->log, XQC_LOG_ERROR,
+                "|unknown encoder instruction|type:%d|", ctx->type);
         return -XQC_QPACK_UNKNOWN_INSTRUCTION;
     }
 
@@ -385,9 +396,10 @@ xqc_qpack_process_encoder(xqc_qpack_t *qpk, unsigned char *data, size_t data_len
         /* parse instruction bytes */
         read = xqc_ins_parse_encoder(data + processed, data_len - processed, ctx);
         if (read < 0) {
-            xqc_log(qpk->log, XQC_LOG_ERROR, "|parse encoder instruction error|ret:%d|type:%d"
-                    "|state:%d|data_len:%d|processed:%d|", read, ctx->type,
-                    ctx->state, data_len, processed);
+            xqc_log(qpk->log, XQC_LOG_ERROR,
+                    "|parse encoder instruction error|ret:%z|type:%d"
+                    "|state:%d|data_len:%uz|processed:%z|",
+                    read, ctx->type, ctx->state, data_len, processed);
             return read;
         }
         processed += read;
@@ -437,8 +449,9 @@ xqc_qpack_on_decoder_ins(xqc_qpack_t *qpk, xqc_ins_dec_ctx_t *ctx)
     case XQC_INS_TYPE_DEC_SECTION_ACK:
         ret = xqc_encoder_section_ack(qpk->enc, ctx->stream_id.value);
         if (ret != XQC_OK) {
-            xqc_log(qpk->log, XQC_LOG_ERROR, "|on section ack error|ret:%i|stream_id:%ui|",
-                    ret, ctx->stream_id.value);
+            xqc_log(qpk->log, XQC_LOG_ERROR,
+                    "|on section ack error|ret:%d|stream_id:%ui|", ret,
+                    ctx->stream_id.value);
             return -XQC_QPACK_ENCODER_ERROR;
         }
         break;
@@ -446,8 +459,9 @@ xqc_qpack_on_decoder_ins(xqc_qpack_t *qpk, xqc_ins_dec_ctx_t *ctx)
     case XQC_INS_TYPE_DEC_STREAM_CANCEL:
         ret = xqc_encoder_cancel_stream(qpk->enc, ctx->stream_id.value);
         if (ret != XQC_OK) {
-            xqc_log(qpk->log, XQC_LOG_ERROR, "|on stream cancel error|ret:%i|stream_id:%ui|",
-                    ret, ctx->stream_id.value);
+            xqc_log(qpk->log, XQC_LOG_ERROR,
+                    "|on stream cancel error|ret:%d|stream_id:%ui|", ret,
+                    ctx->stream_id.value);
             return -XQC_QPACK_ENCODER_ERROR;
         }
         break;
@@ -455,13 +469,14 @@ xqc_qpack_on_decoder_ins(xqc_qpack_t *qpk, xqc_ins_dec_ctx_t *ctx)
     case XQC_INS_TYPE_DEC_INSERT_CNT_INC:
         ret = xqc_encoder_increase_known_rcvd_count(qpk->enc, ctx->increment.value);
         if (ret != XQC_OK) {
-            xqc_log(qpk->log, XQC_LOG_ERROR, "|on ici error|ret:%i|", ret);
+            xqc_log(qpk->log, XQC_LOG_ERROR, "|on ici error|ret:%d|", ret);
             return -XQC_QPACK_ENCODER_ERROR;
         }
         break;
 
     default:
-        xqc_log(qpk->log, XQC_LOG_ERROR, "|unknown decoder instruction|type:%ui|", ctx->type);
+        xqc_log(qpk->log, XQC_LOG_ERROR,
+                "|unknown decoder instruction|type:%d|", ctx->type);
         return -XQC_QPACK_UNKNOWN_INSTRUCTION;
     }
 
@@ -477,7 +492,8 @@ xqc_qpack_process_decoder(xqc_qpack_t *qpk, unsigned char *data, size_t data_len
         /* parse decoder instruction bytes */
         ssize_t read = xqc_ins_parse_decoder(data + processed, data_len - processed, ctx);
         if (read < 0) {
-            xqc_log(qpk->log, XQC_LOG_ERROR, "|parse decoder instruction error|ret:%i|", read);
+            xqc_log(qpk->log, XQC_LOG_ERROR,
+                    "|parse decoder instruction error|ret:%z|", read);
             return read;
         }
         processed += read;
@@ -546,7 +562,8 @@ xqc_qpack_enc_headers(xqc_qpack_t *qpk, uint64_t stream_id,
     ssize_t processed = qpk->ins_cb.write_ins_cb(XQC_INS_TYPE_ENCODER, ins_buf,
                                                       qpk->user_data);
     if (processed < 0) {
-        xqc_log(qpk->log, XQC_LOG_ERROR, "|write instruction error|%d|", processed);
+        xqc_log(qpk->log, XQC_LOG_ERROR, "|write instruction error|%z|",
+                processed);
         return -XQC_H3_EQPACK_ENCODE;
     }
 
@@ -601,7 +618,8 @@ xqc_qpack_dec_headers(xqc_qpack_t *qpk, xqc_rep_ctx_t *req_ctx, unsigned char *d
         xqc_http_header_t *hdr = &headers->headers[headers->count];
         read = xqc_decoder_dec_header(qpk->dec, req_ctx, pos, end - pos, hdr, blocked);
         if (read < 0) {
-            xqc_log(qpk->log, XQC_LOG_ERROR, "|decode headers error!|ret:%d|", read);
+            xqc_log(qpk->log, XQC_LOG_ERROR, "|decode headers error!|ret:%z|",
+                    read);
             return -XQC_QPACK_DECODER_ERROR;
         }
         pos += read;

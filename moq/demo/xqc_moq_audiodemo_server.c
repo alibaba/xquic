@@ -394,6 +394,11 @@ xqc_server_refuse(xqc_engine_t *engine, xqc_connection_t *conn,
     user_conn_t *user_conn = (user_conn_t *)user_session->data;
     printf("-- server_refuse user_session :%p, user_conn: %p\n", user_session, user_conn);
 
+    /* the session and address of xqc_server_accept(), unused without ALPN */
+    if (user_session->session != NULL) {
+        xqc_moq_session_destroy(user_session->session);
+    }
+    free(user_conn->peer_addr);
     free(user_session);
     user_conn = NULL;
 }
@@ -429,6 +434,7 @@ xqc_server_conn_close_notify(xqc_connection_t *conn, const xqc_cid_t *cid, void 
             stats.send_count, stats.lost_count, stats.lost_dgram_count, stats.tlp_count, stats.recv_count, stats.srtt, stats.early_data_flag, stats.conn_err, stats.ack_info, stats.alpn);
 
     xqc_moq_session_destroy(user_session->session);
+    free(user_conn->peer_addr);
     free(user_session);
 
     return 0;

@@ -295,6 +295,14 @@ void xqc_stream_record_trans_state(xqc_stream_t *stream, xqc_bool_t begin);
 
 void xqc_destroy_stream(xqc_stream_t *stream);
 
+/*
+ * Destroy a stream that this endpoint initiated, when its creation fails
+ * before anything was sent on it or the application got it. Its stream ID
+ * is given back to the next stream of its type when no stream was numbered
+ * after it.
+ */
+void xqc_destroy_unannounced_stream(xqc_stream_t *stream);
+
 xqc_int_t xqc_stream_close_with_error(xqc_stream_t *stream,
     uint64_t err_code);
 
@@ -332,6 +340,11 @@ int xqc_stream_do_recv_conn_flow_ctl(xqc_stream_t *stream);
 
 int xqc_stream_do_create_flow_ctl(xqc_connection_t *conn, xqc_stream_id_t stream_id, xqc_stream_type_t stream_type);
 
+xqc_stream_t *xqc_stream_create_with_direction_err(xqc_connection_t      *conn,
+                                                   xqc_stream_direction_t dir,
+                                                   void      *user_data,
+                                                   xqc_int_t *err);
+
 xqc_stream_t *xqc_passive_create_stream(xqc_connection_t *conn, xqc_stream_id_t stream_id, void *user_data);
 
 xqc_stream_t *xqc_create_crypto_stream(xqc_connection_t *conn, xqc_encrypt_level_t encrypt_level, void *user_data);
@@ -351,6 +364,16 @@ void xqc_destroy_stream_frame(xqc_stream_frame_t *stream_frame);
 void xqc_destroy_write_buff(xqc_stream_write_buff_t *write_buff);
 
 void xqc_destroy_frame_list(xqc_list_head_t *head);
+
+/*
+ * release the connection-level budget held by a stream's buffered
+ * frames (idempotent)
+ */
+void xqc_release_buffered_frames_budget(xqc_connection_t *conn,
+                                        xqc_stream_t     *stream);
+
+/* release the budget held by one buffered frame node after unlinking it */
+void xqc_release_buffered_frame(xqc_connection_t *conn, xqc_stream_t *stream);
 
 void xqc_destroy_write_buff_list(xqc_list_head_t *head);
 

@@ -8,6 +8,9 @@
 #include <string.h>
 #include "src/transport/xqc_conn.h"
 #include "src/transport/xqc_engine.h"
+#include "src/transport/xqc_frame.h"
+#include "src/transport/xqc_packet_out.h"
+#include "src/transport/xqc_send_queue.h"
 #include "src/transport/xqc_stream.h"
 #include "xqc_common_test.h"
 
@@ -17,6 +20,15 @@
  */
 #define XQC_TEST_FC_NEAR_LIMIT (XQC_MAX_FLOW_CONTROL_WINDOW - 100)
 
+#define XQC_TEST_FC_CREDIT (1024 * 1024)
+
+static xqc_stream_t *xqc_test_flow_ctl_send_stream(uint64_t stream_credit,
+                                                   uint64_t conn_credit);
+
+static const xqc_po_stream_frame_t *
+xqc_test_flow_ctl_queued_fin(xqc_stream_t *stream);
+
+static xqc_bool_t xqc_test_flow_ctl_queued_blocked(xqc_connection_t *conn);
 
 /**
  * Test: xqc_clamp_to_max_flow_ctl bounds every input at the RFC 9000
@@ -206,4 +218,143 @@ xqc_test_uni_stream_credit_not_exhausted(void)
     CU_ASSERT_EQUAL(conn->conn_flow_ctl.fc_max_streams_uni_can_recv, 4);
 
     xqc_engine_destroy(conn->engine);
+}
+
+/*
+ * A stream of a connection that can send 1-RTT packets, with the stream and
+ * connection send credit given.
+ */
+static xqc_stream_t *
+xqc_test_flow_ctl_send_stream(uint64_t stream_credit, uint64_t conn_credit)
+{
+    xqc_connection_t *conn = test_engine_connect();
+    if (conn == NULL) {
+        return NULL;
+    }
+
+    conn->conn_flag |= XQC_CONN_FLAG_CAN_SEND_1RTT;
+    conn->conn_flow_ctl.fc_max_data_can_send = conn_credit;
+    xqc_stream_t *stream
+        = xqc_stream_create_with_direction(conn, XQC_STREAM_BIDI, NULL);
+    if (stream == NULL) {
+        xqc_engine_destroy(conn->engine);
+        return NULL;
+    }
+
+    stream->stream_flow_ctl.fc_max_stream_data_can_send = stream_credit;
+    return stream;
+}
+
+static const xqc_po_stream_frame_t *
+xqc_test_flow_ctl_queued_fin(xqc_stream_t *stream)
+{
+    xqc_list_head_t *pos;
+
+    xqc_list_for_each(pos,
+                      &stream->stream_conn->conn_send_queue->sndq_send_packets)
+    {
+        xqc_packet_out_t *packet
+            = xqc_list_entry(pos, xqc_packet_out_t, po_list);
+        for (unsigned i = 0; i < packet->po_stream_frames_idx; i++) {
+            const xqc_po_stream_frame_t *frame = &packet->po_stream_frames[i];
+            if (frame->ps_is_used && frame->ps_has_fin
+                && frame->ps_stream_id == stream->stream_id)
+            {
+                return frame;
+            }
+        }
+    }
+
+    return NULL;
+}
+
+static xqc_bool_t
+xqc_test_flow_ctl_queued_blocked(xqc_connection_t *conn)
+{
+    xqc_list_head_t *pos;
+
+    xqc_list_for_each(pos, &conn->conn_send_queue->sndq_send_packets)
+    {
+        xqc_packet_out_t *packet
+            = xqc_list_entry(pos, xqc_packet_out_t, po_list);
+        if (packet->po_frame_types
+            & (XQC_FRAME_BIT_DATA_BLOCKED | XQC_FRAME_BIT_STREAM_DATA_BLOCKED))
+        {
+            return XQC_TRUE;
+        }
+    }
+
+    return XQC_FALSE;
+}
+
+/*
+ * RFC 9000 Section 4.5: a FIN without data has the current offset as its
+ * final size, so it goes out without stream or connection credit.
+ */
+void
+xqc_test_flow_ctl_fin_without_credit(void)
+{
+    const uint64_t credits[][2] = {
+        {0, XQC_TEST_FC_CREDIT},
+        {XQC_TEST_FC_CREDIT, 0},
+    };
+
+    for (size_t i = 0; i < sizeof(credits) / sizeof(credits[0]); i++) {
+        xqc_stream_t *stream
+            = xqc_test_flow_ctl_send_stream(credits[i][0], credits[i][1]);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+        xqc_connection_t *conn = stream->stream_conn;
+
+        CU_ASSERT_EQUAL(xqc_stream_send(stream, (unsigned char *)"", 0, 1), 0);
+        CU_ASSERT(stream->stream_flag & XQC_STREAM_FLAG_FIN_WRITE);
+        const xqc_po_stream_frame_t *frame
+            = xqc_test_flow_ctl_queued_fin(stream);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(frame);
+        CU_ASSERT_EQUAL(frame->ps_offset, 0);
+        CU_ASSERT_EQUAL(frame->ps_length, 0);
+        CU_ASSERT_EQUAL(stream->stream_send_offset, 0);
+        CU_ASSERT_EQUAL(conn->conn_flow_ctl.fc_data_sent, 0);
+        CU_ASSERT_FALSE(stream->stream_flag & XQC_STREAM_FLAG_DATA_BLOCKED);
+        CU_ASSERT_FALSE(conn->conn_flag & XQC_CONN_FLAG_DATA_BLOCKED);
+        CU_ASSERT_FALSE(xqc_test_flow_ctl_queued_blocked(conn));
+
+        xqc_engine_destroy(conn->engine);
+    }
+}
+
+/*
+ * Data still waits for stream credit, and a FIN without data waits for room
+ * in the send queue.
+ */
+void
+xqc_test_flow_ctl_fin_blocked(void)
+{
+    xqc_stream_t *stream = xqc_test_flow_ctl_send_stream(0, XQC_TEST_FC_CREDIT);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+
+    CU_ASSERT_EQUAL(xqc_stream_send(stream, (unsigned char *)"x", 1, 1),
+                    -XQC_EAGAIN);
+    CU_ASSERT_FALSE(stream->stream_flag & XQC_STREAM_FLAG_FIN_WRITE);
+    CU_ASSERT(stream->stream_flag & XQC_STREAM_FLAG_DATA_BLOCKED);
+    CU_ASSERT_PTR_NULL(xqc_test_flow_ctl_queued_fin(stream));
+    xqc_engine_destroy(stream->stream_conn->engine);
+
+    stream
+        = xqc_test_flow_ctl_send_stream(XQC_TEST_FC_CREDIT, XQC_TEST_FC_CREDIT);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+    xqc_send_queue_t *send_queue = stream->stream_conn->conn_send_queue;
+    uint64_t          used = send_queue->sndq_packets_used;
+
+    send_queue->sndq_packets_used = send_queue->sndq_packets_used_max;
+    CU_ASSERT_EQUAL(xqc_stream_send(stream, (unsigned char *)"", 0, 1),
+                    -XQC_EAGAIN);
+    CU_ASSERT_FALSE(stream->stream_flag & XQC_STREAM_FLAG_FIN_WRITE);
+    CU_ASSERT(stream->stream_flag & XQC_STREAM_FLAG_READY_TO_WRITE);
+    CU_ASSERT_PTR_NULL(xqc_test_flow_ctl_queued_fin(stream));
+
+    send_queue->sndq_packets_used = used;
+    CU_ASSERT_EQUAL(xqc_stream_send(stream, (unsigned char *)"", 0, 1), 0);
+    CU_ASSERT(stream->stream_flag & XQC_STREAM_FLAG_FIN_WRITE);
+    CU_ASSERT_PTR_NOT_NULL(xqc_test_flow_ctl_queued_fin(stream));
+    xqc_engine_destroy(stream->stream_conn->engine);
 }

@@ -23,19 +23,37 @@ ssize_t xqc_wt_get_varint(const uint8_t *buf, size_t buf_len, uint64_t *value);
 
 xqc_bool_t xqc_wt_valid_utf8(const unsigned char *data, size_t len);
 
+typedef struct xqc_wt_headers_s xqc_wt_headers_t;
+
+/* Internal protocol binding; connection-level application data is untouched. */
+typedef struct {
+    xqc_webtransport_stream_callbacks_t stream_cbs;
+    xqc_webtransport_dgram_callbacks_t  dgram_cbs;
+    void (*closed)(xqc_wt_session_t *session, void *data);
+    void (*writable)(xqc_wt_session_t *session, void *data);
+} xqc_wt_session_binding_t;
+
 struct xqc_webtransport_session_s {
     uint64_t              session_id;
     xqc_wt_conn_t        *wt_conn;
     xqc_h3_stream_t      *h3_stream;
     xqc_h3_request_t     *request;
+    void                 *user_data;
     xqc_list_head_t       stream_list;
     xqc_list_head_t       conn_list;
     xqc_bool_t            open;
     xqc_bool_t            closed;
     xqc_bool_t            draining;
     xqc_bool_t            close_notified;
+    /* Server acceptance returned 1; final close notification is pending. */
+    xqc_bool_t            upper_layer_exists;
+
+    const xqc_wt_session_binding_t *binding;
+    void                 *binding_data;
+    xqc_bool_t            binding_closed;
     xqc_bool_t            client;
     xqc_bool_t            request_sent;
+    xqc_bool_t            draft07_protocols;
     xqc_bool_t            peer_closed;
     xqc_bool_t            flow_control;
     uint64_t              send_stream_limit[2];
@@ -53,6 +71,7 @@ struct xqc_webtransport_session_s {
     char                 *client_path;
     char                 *client_origin;
     char                 *client_protocols;
+    xqc_wt_headers_t     *client_headers;
     char                 *application_protocol;
     uint32_t              close_error;
     char                  close_reason[XQC_WT_CLOSE_REASON_MAX + 1];
@@ -83,6 +102,9 @@ xqc_bool_t xqc_wt_session_is_writable(xqc_wt_session_t *session);
 void xqc_wt_session_notify_draining(xqc_wt_session_t *session);
 const xqc_webtransport_stream_callbacks_t *
 xqc_wt_session_get_stream_callbacks(xqc_wt_session_t *session);
+const xqc_webtransport_dgram_callbacks_t *
+xqc_wt_session_get_dgram_callbacks(xqc_wt_session_t *session);
+void *xqc_wt_session_get_binding_user_data(xqc_wt_session_t *session);
 void *xqc_wt_session_get_callback_user_data(xqc_wt_session_t *session);
 
 xqc_h3_stream_t *xqc_wt_session_get_h3_stream(xqc_wt_session_t *session);

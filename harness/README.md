@@ -1,109 +1,58 @@
-# XQUIC Development Harness
+# XQUIC Harness
 
-This directory is the repository-owned, tool-neutral source for project
-specifications, explanatory documentation, design decisions, development
-pipelines, and reusable agent skills. Root `AGENTS.md` remains the broadly
-discoverable entry point and links here.
+[AGENTS.md](../AGENTS.md) is the root instruction entry. Repository-owned
+agent guidance lives here. Tool-specific discovery adapters may point at
+these sources from ignored locations.
 
-## Layout
+## Select context
 
-```text
-harness/
-├── docs/        informative structure maps and maintenance guidance
-├── decisions/   durable design rationale and ADRs
-├── spec/        authoritative requirements, facts, and evidence contracts
-├── pipelines/   ordered workflows that apply the specifications
-├── scripts/     harness structure and code-synchronization checks
-├── skills/      reusable task procedures, one SKILL.md per skill
-└── private/     ignored closed-source adapters and local/private runbooks
+```bash check
+ruby harness/scripts/context.rb --list
+ruby harness/scripts/context.rb --skills
+ruby harness/scripts/context.rb --task analysis --task test --path tests/case_test/tls/handshake.sh
 ```
 
-## Entry Points
+`--list` shows task triggers and skill names. `--skills` adds skill paths
+and descriptions from frontmatter. A query selects matching modules by path
+and discloses:
 
-- [Project instructions](spec/PROJECT_INSTRUCTIONS.md)
-- [Harness behavior specification](spec/harness-behavior.md)
-- [Harness documentation](docs/README.md)
-- [Decision records](decisions/records.md)
-- [Development pipeline](pipelines/dev-pipeline.md)
-- [Documentation style](spec/doc-style.md)
-- [Run artifact contract](spec/run-artifacts.md)
-- [Harness review skill](skills/harness-review/SKILL.md)
-- [XQUIC build skill](skills/xquic-build/SKILL.md)
-- [Validation skill](skills/validate/SKILL.md)
-- [Issue verification skill](skills/issue-check/SKILL.md)
-- [Issue complexity classification skill](skills/classify-issue-complexity/SKILL.md)
-- [Issue submission skill](skills/issue-submit/SKILL.md)
-- [Pull request pre-review skill](skills/xquic-pr-pre-review/SKILL.md)
-- [Pull request formatting skill](skills/xquic-pr-formatting/SKILL.md)
-- [Safe push skill](skills/xquic-safe-push/SKILL.md)
-- [GitHub CI fix skill](skills/gh-fix-ci/SKILL.md)
-- [GitHub review comment skill](skills/gh-address-comments/SKILL.md)
-- [OpenSpec integration guide](spec/openspec.md)
+- `read`: required context from the selected tasks, matching paths, and skills.
+  A code query includes shared development rules and any required module
+  contract. Read the applicable sections of each file once.
+- `references`: candidate sources to consult when relevant or when a
+  [change rule](../AGENTS.md#change-rules) requires one, such as the nearest
+  contract for a comment edit.
+- `validation`: commands from selected tasks, followed by path-specific hints and registered tests. Choose the level and
+  required checks under the [validation rules](development/validation.md).
+- `update_when`: documents or configuration to update when the named condition occurs.
 
-## External References
+Query an initial symptom by task, then query the resulting paths. Unknown
+task names and missing context files fail. Unmatched paths are explicit.
+When every selected task sets `module_context: references`, path-required
+documents are returned under `references` and path validation hints are
+omitted. Combining with another task restores path-required reads and hints.
 
-- [OpenSpec](https://openspec.dev/): open-source spec-driven development
-  framework for AI coding assistants.
-- [Fission-AI/OpenSpec](https://github.com/Fission-AI/OpenSpec): upstream
-  project source and CLI installation reference.
+## Ownership
 
-## Checks
+The [root source index](../AGENTS.md#sources-of-truth) lists directory ownership.
+Use the [documentation rules](development/coding.md#authority) when assigning
+authority and the [context rules](development/coding.md#public-and-private-context)
+when deciding what to publish.
 
-Harness scripts are limited to repository-owned consistency checks:
+Shared paths should expose potentially relevant contracts as references.
+Dedicated paths should disclose their owning contract directly. Use a submodule
+for context-only grouping and a feature for public validation profiles.
+Register specifications in a `read` or `references` list. Required glob
+patterns must match the tree.
 
-```bash
-bash harness/scripts/xqc_harness_check.sh
-```
+## Maintain and verify
 
-That entry point verifies harness structure and manifest-to-code
-synchronization. On pull request events, the workflow also passes the PR body
-to the same check so stale repository-path references fail with the current
-head. Product build and runtime validation stay in `scripts/validate.sh`.
+Select `harness` when changing this structure. Fix recurring friction in
+the owning rule, route, skill, or check. Real workflow walkthroughs guide
+route design. Keep deterministic regressions focused on reusable behavior.
 
-## Naming
-
-- Top-level harness directories use the stable names `docs/`, `decisions/`,
-  `spec/`, `pipelines/`, and `skills/`.
-- Markdown filenames use lowercase kebab-case, except conventional
-  `README.md`, `SKILL.md`, and the adapter template
-  `PROJECT_INSTRUCTIONS.md`.
-- Skill directories use the same lowercase hyphenated name as the `name`
-  field in their `SKILL.md`.
-- Capability behavior specifications use
-  `spec/<capability>/spec.md`.
-- Harness-wide normative requirements use `spec/harness-behavior.md`.
-- Temporary plans, retrospectives, logs, and validation output do not belong
-  in `harness/`.
-- Task-scoped issue-check reports belong under the ignored
-  `build/harness/<task-id>/` directory and must not be committed.
-- Task-local run evidence belongs under ignored
-  `build/harness/runs/<task-id>/`.
-- Tool-native local adapters such as `.claude/` are allowed locally but
-  must not become committed sources of truth. Migrate durable skill content to
-  `harness/skills/`.
-- Closed-source or environment-specific rules belong under ignored
-  `harness/private/` and must not be referenced as required public harness
-  inputs.
-- Pull-request pre-review reports and exploratory bad-case artifacts belong
-  together under the local
-  `~/build/harness/pr-review-<number>/` directory. The current retrospective
-  is `pr-review-<number>.md`; the complete directory remains uncommitted and
-  may be reused as input to the next PR iteration.
-
-## Portability
-
-`harness/` is the canonical committed source, independent of a particular
-agent product. Tools that require native discovery directories may install or
-link these skills into their own ignored directory, but should not maintain a
-second committed copy. Every skill keeps its portable instructions in
-`SKILL.md`; platform-specific metadata is optional. Project-instruction
-adapters should link to or be generated from
-`spec/PROJECT_INSTRUCTIONS.md`.
-
-## Document Roles
-
-Document roles are semantic, not audience-specific. The normative boundaries
-for specifications, informative documents, and decision records are defined
-in [`spec/harness-behavior.md`](spec/harness-behavior.md). Their
-machine-readable path assignment is defined in
-[`spec/harness-manifest.yml`](spec/harness-manifest.yml).
+Select `validate` for scripted static checks, `test` for runtime evidence and
+`pr-review` for the final review of a published code PR.
+Use the [Harness check commands](development/validation.md#harness-checks),
+the [product validation entry point](development/validation.md#entry-point),
+and the [local run-state contract](config/run-state.md) for evidence.

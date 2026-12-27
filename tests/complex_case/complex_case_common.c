@@ -64,9 +64,18 @@ xqc_complex_case_write_socket(const unsigned char *buf, size_t size,
     ssize_t                         n;
 
     ctx = conn_user_data;
-    if (ctx == NULL || ctx->fd < 0) {
+    if (ctx == NULL || ctx->fd < 0 || peer_addr == NULL
+        || peer_addrlen == 0 || peer_addrlen > sizeof(struct sockaddr_storage))
+    {
         return XQC_SOCKET_ERROR;
     }
+
+#ifdef __APPLE__
+    struct sockaddr_storage address;
+    memcpy(&address, peer_addr, peer_addrlen);
+    ((struct sockaddr *) &address)->sa_len = peer_addrlen;
+    peer_addr = (struct sockaddr *) &address;
+#endif
 
     do {
         errno = 0;

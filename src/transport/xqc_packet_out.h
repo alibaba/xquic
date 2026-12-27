@@ -75,8 +75,41 @@ typedef enum {
     XQC_POF_PATH_MIN_PADDING    = 1 << 25,  /* pad path validation packet only to RFC 9000 minimum datagram size */
     XQC_POF_QLOG_PARAMS_ON_SEND = 1 << 26,
     /* its own packet number was acknowledged; po_acked also counts copies */
-    XQC_POF_PN_ACKED = 1 << 27,
+    XQC_POF_PN_ACKED = 1 << 29,
 } xqc_packet_out_flag_t;
+
+/*
+ * The flags are distinct bits: their sum is then their union. A new flag
+ * joins both lists, so that two changes that each take the first free bit
+ * cannot both keep it.
+ */
+_Static_assert(XQC_POF_IN_FLIGHT + XQC_POF_LOST + XQC_POF_DCID_NOT_DONE
+                       + XQC_POF_RESERVED + XQC_POF_TLP + XQC_POF_STREAM_UNACK
+                       + XQC_POF_RETRANSED + XQC_POF_NOTIFY + XQC_POF_RESEND
+                       + XQC_POF_REINJECTED_ORIGIN + XQC_POF_REINJECTED_REPLICA
+                       + XQC_POF_IN_PATH_BUF_LIST + XQC_POF_IN_UNACK_LIST
+                       + XQC_POF_NOT_SCHEDULE + XQC_POF_NOT_REINJECT
+                       + XQC_POF_DROPPED_DGRAM + XQC_POF_REINJECT_DIFF_PATH
+                       + XQC_POF_PMTUD_PROBING + XQC_POF_QOS_HIGH
+                       + XQC_POF_QOS_PROBING + XQC_POF_SPURIOUS_LOSS
+                       + XQC_POF_USE_FEC + XQC_POF_STREAM_NO_LEN
+                       + XQC_POF_INFLIGHT_CANCELED + XQC_POF_NO_PATH_PADDING
+                       + XQC_POF_PATH_MIN_PADDING + XQC_POF_QLOG_PARAMS_ON_SEND
+                       + XQC_POF_PN_ACKED
+                   == (XQC_POF_IN_FLIGHT | XQC_POF_LOST | XQC_POF_DCID_NOT_DONE
+                       | XQC_POF_RESERVED | XQC_POF_TLP | XQC_POF_STREAM_UNACK
+                       | XQC_POF_RETRANSED | XQC_POF_NOTIFY | XQC_POF_RESEND
+                       | XQC_POF_REINJECTED_ORIGIN | XQC_POF_REINJECTED_REPLICA
+                       | XQC_POF_IN_PATH_BUF_LIST | XQC_POF_IN_UNACK_LIST
+                       | XQC_POF_NOT_SCHEDULE | XQC_POF_NOT_REINJECT
+                       | XQC_POF_DROPPED_DGRAM | XQC_POF_REINJECT_DIFF_PATH
+                       | XQC_POF_PMTUD_PROBING | XQC_POF_QOS_HIGH
+                       | XQC_POF_QOS_PROBING | XQC_POF_SPURIOUS_LOSS
+                       | XQC_POF_USE_FEC | XQC_POF_STREAM_NO_LEN
+                       | XQC_POF_INFLIGHT_CANCELED | XQC_POF_NO_PATH_PADDING
+                       | XQC_POF_PATH_MIN_PADDING | XQC_POF_QLOG_PARAMS_ON_SEND
+                       | XQC_POF_PN_ACKED),
+               "the flags of a packet out must be distinct bits");
 
 typedef struct xqc_po_stream_frame_s {
     xqc_stream_id_t         ps_stream_id;

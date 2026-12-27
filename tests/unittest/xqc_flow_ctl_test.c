@@ -6,6 +6,7 @@
 #include <CUnit/CUnit.h>
 #include <stdint.h>
 #include <string.h>
+#include "xqc_test_clock.h"
 #include "src/transport/xqc_conn.h"
 #include "src/transport/xqc_engine.h"
 #include "src/transport/xqc_frame.h"
@@ -320,6 +321,193 @@ xqc_test_flow_ctl_fin_without_credit(void)
 
         xqc_engine_destroy(conn->engine);
     }
+}
+
+/* when the event timers of the two sides of a test pair go off */
+typedef struct xqc_test_fc_timers_s {
+    xqc_usec_t client;
+    xqc_usec_t server;
+} xqc_test_fc_timers_t;
+
+/* the event timer of ep goes off when its engine last set it to, if it did */
+static void
+xqc_test_flow_ctl_timer_update(xqc_test_endpoint_t *ep, xqc_usec_t *timer)
+{
+    if (ep->wake_after != 0) {
+        *timer = xqc_test_clock_now() + ep->wake_after;
+        ep->wake_after = 0;
+    }
+}
+
+/*
+ * Both sides of a test pair run on the virtual clock as their event loops
+ * would run them: the clock goes to the earliest event timer, whose engine
+ * runs, and the sides exchange their datagrams, until done(pair) or until
+ * the clock would pass until.
+ */
+static void
+xqc_test_flow_ctl_event_loop(xqc_test_pair_t *pair, xqc_test_fc_timers_t *t,
+                             xqc_usec_t until,
+                             xqc_bool_t (*done)(xqc_test_pair_t *))
+{
+    xqc_usec_t next;
+
+    while (done == NULL || !done(pair)) {
+        next = xqc_min(t->client, t->server);
+        if (next > until) {
+            xqc_test_clock_set(xqc_max(xqc_test_clock_now(), until));
+            return;
+        }
+        xqc_test_clock_set(xqc_max(xqc_test_clock_now(), next));
+        if (t->client <= next) {
+            t->client = XQC_MAX_UINT64_VALUE;
+            xqc_engine_main_logic(pair->client.engine);
+        }
+        if (t->server <= next) {
+            t->server = XQC_MAX_UINT64_VALUE;
+            xqc_engine_main_logic(pair->server.engine);
+        }
+        xqc_test_pair_exchange(pair);
+        xqc_test_flow_ctl_timer_update(&pair->client, &t->client);
+        xqc_test_flow_ctl_timer_update(&pair->server, &t->server);
+    }
+}
+
+/* the close time of the stream that the read callback read to its end */
+static xqc_usec_t xqc_test_fc_read_close_time;
+
+/* the read callback of the server of the stream close time tests */
+static xqc_int_t
+xqc_test_flow_ctl_read_to_end(xqc_stream_t *stream, void *user_data)
+{
+    unsigned char buf[16];
+    uint8_t       fin = 0;
+
+    while (!fin && xqc_stream_recv(stream, buf, sizeof(buf), &fin) > 0) {
+    }
+    if (fin) {
+        xqc_test_fc_read_close_time = stream->stream_close_time;
+    }
+    return XQC_OK;
+}
+
+/* the stream callbacks of the stream close time tests: nothing to do */
+static xqc_int_t
+xqc_test_flow_ctl_no_read(xqc_stream_t *stream, void *user_data)
+{
+    return XQC_OK;
+}
+
+/* the client of a stream close time test has its stream credit back */
+static xqc_bool_t
+xqc_test_flow_ctl_uni_credit_back(xqc_test_pair_t *pair)
+{
+    return pair->client.conn->conn_flow_ctl.fc_max_streams_uni_can_send > 1;
+}
+
+/*
+ * The client of a test pair on the virtual clock, at the server's limit of
+ * one unidirectional stream, sends a byte and the FIN on its stream 2,
+ * which the server reads to its end: in its read callback with
+ * in_callback, or else outside of its callbacks, once the server has no
+ * timer to wait for before three PTOs. Both sides then run as their event
+ * loops would until a millisecond after the close time of the stream.
+ * Returns whether the server destroyed the stream and the client got its
+ * stream credit back, with MAX_STREAMS (RFC 9000 Section 4.6), by then.
+ */
+static xqc_bool_t
+xqc_test_flow_ctl_read_close_on_time(xqc_bool_t in_callback)
+{
+    xqc_conn_settings_t  settings;
+    xqc_test_pair_t     *pair;
+    xqc_connection_t    *server;
+    xqc_stream_t        *stream;
+    xqc_test_fc_timers_t t = {XQC_MAX_UINT64_VALUE, XQC_MAX_UINT64_VALUE};
+    unsigned char        buf[16];
+    uint8_t              fin = 0;
+    xqc_bool_t           on_time;
+
+    xqc_test_clock_start();
+    memset(&settings, 0, sizeof(settings));
+    settings.proto_version = XQC_VERSION_V1;
+    settings.max_streams_uni = 1;
+    pair = xqc_test_pair_connect(&settings);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(pair);
+    server = pair->server.conn;
+    xqc_test_flow_ctl_timer_update(&pair->client, &t.client);
+    xqc_test_flow_ctl_timer_update(&pair->server, &t.server);
+    pair->client.conn->app_proto_cbs.stream_cbs.stream_read_notify
+        = xqc_test_flow_ctl_no_read;
+    pair->client.conn->app_proto_cbs.stream_cbs.stream_write_notify
+        = xqc_test_flow_ctl_no_read;
+    server->app_proto_cbs.stream_cbs.stream_read_notify
+        = in_callback ? xqc_test_flow_ctl_read_to_end
+                      : xqc_test_flow_ctl_no_read;
+    server->app_proto_cbs.stream_cbs.stream_write_notify
+        = xqc_test_flow_ctl_no_read;
+    CU_ASSERT_EQUAL_FATAL(
+        pair->client.conn->conn_flow_ctl.fc_max_streams_uni_can_send, 1);
+
+    xqc_test_fc_read_close_time = 0;
+    stream = xqc_stream_create_with_direction(pair->client.conn, XQC_STREAM_UNI,
+                                              NULL);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+    CU_ASSERT_EQUAL_FATAL(stream->stream_id, 2);
+    CU_ASSERT_FATAL(xqc_stream_send(stream, (unsigned char *)"x", 1, 1) == 1);
+    xqc_test_flow_ctl_timer_update(&pair->client, &t.client);
+    xqc_test_pair_exchange(pair);
+    xqc_test_flow_ctl_timer_update(&pair->client, &t.client);
+    xqc_test_flow_ctl_timer_update(&pair->server, &t.server);
+    stream = xqc_find_stream_by_id(2, server->streams_hash);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+
+    if (!in_callback) {
+        xqc_test_flow_ctl_event_loop(pair, &t, xqc_test_clock_now() + 100000,
+                                     NULL);
+        CU_ASSERT_FATAL(stream->stream_state_recv
+                        == XQC_RECV_STREAM_ST_DATA_RECVD);
+        CU_ASSERT_FATAL(t.server > xqc_test_clock_now()
+                                       + 3 * xqc_conn_get_max_pto(server)
+                                       + 1000);
+        CU_ASSERT_EQUAL(xqc_stream_recv(stream, buf, sizeof(buf), &fin), 1);
+        CU_ASSERT_FATAL(fin == 1);
+        xqc_test_fc_read_close_time = stream->stream_close_time;
+        xqc_test_flow_ctl_timer_update(&pair->server, &t.server);
+    }
+    CU_ASSERT_FATAL(xqc_test_fc_read_close_time > xqc_test_clock_now());
+
+    xqc_test_flow_ctl_event_loop(pair, &t, xqc_test_fc_read_close_time + 1000,
+                                 xqc_test_flow_ctl_uni_credit_back);
+    on_time = xqc_test_clock_now() <= xqc_test_fc_read_close_time + 1000
+              && xqc_find_stream_by_id(2, server->streams_hash) == NULL
+              && xqc_test_flow_ctl_uni_credit_back(pair);
+
+    xqc_test_pair_destroy(pair);
+    xqc_test_clock_stop();
+    return on_time;
+}
+
+/*
+ * A stream that the server reads to its end in its read callback is
+ * destroyed at its close time, three PTOs later, which gives the client
+ * its stream credit back.
+ */
+void
+xqc_test_flow_ctl_callback_read_closes_on_time(void)
+{
+    CU_ASSERT_TRUE(xqc_test_flow_ctl_read_close_on_time(XQC_TRUE));
+}
+
+/*
+ * The same when the server reads the stream outside of its callbacks, at a
+ * time when its engine has no timer to wait for before the close time of
+ * the stream: the read wakes the engine up, which sets its event timer for
+ * the stream close timer.
+ */
+void
+xqc_test_flow_ctl_late_read_closes_on_time(void)
+{
+    CU_ASSERT_TRUE(xqc_test_flow_ctl_read_close_on_time(XQC_FALSE));
 }
 
 /*

@@ -944,6 +944,11 @@ main(int argc, char *argv[])
                         xqc_test_uni_stream_credit_not_exhausted)
         || !CU_add_test(pSuite, "xqc_test_flow_ctl_fin_without_credit",
                         xqc_test_flow_ctl_fin_without_credit)
+        || !CU_add_test(pSuite,
+                        "xqc_test_flow_ctl_callback_read_closes_on_time",
+                        xqc_test_flow_ctl_callback_read_closes_on_time)
+        || !CU_add_test(pSuite, "xqc_test_flow_ctl_late_read_closes_on_time",
+                        xqc_test_flow_ctl_late_read_closes_on_time)
         || !CU_add_test(pSuite, "xqc_test_flow_ctl_fin_blocked",
                         xqc_test_flow_ctl_fin_blocked)
         || !CU_add_test(pSuite, "xqc_test_recv_record", xqc_test_recv_record)

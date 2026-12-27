@@ -158,6 +158,235 @@ xqc_test_flow_ctl_normal_no_clamp(void)
 }
 
 
+/* how the connection of the read window tests goes on */
+typedef enum {
+    XQC_TEST_FC_READ_OPEN,        /* it stays open */
+    XQC_TEST_FC_READ_LOCAL_CLOSE, /* the server closes it */
+    XQC_TEST_FC_READ_PEER_CLOSE,  /* the client closes it: the server drains */
+} xqc_test_fc_read_close_t;
+
+/* the bytes that the client sends in the read window tests */
+#define XQC_TEST_FC_READ_LEN 2000
+
+/* the stream callbacks of the read window tests: nothing to do */
+static xqc_int_t
+xqc_test_flow_ctl_read_notify(xqc_stream_t *stream, void *user_data)
+{
+    return XQC_OK;
+}
+
+/* a MAX_DATA or MAX_STREAM_DATA frame is queued on conn */
+static xqc_bool_t
+xqc_test_flow_ctl_queued_window(xqc_connection_t *conn)
+{
+    xqc_send_queue_t *send_queue = conn->conn_send_queue;
+    xqc_list_head_t  *heads[] = {&send_queue->sndq_send_packets_high_pri,
+                                 &send_queue->sndq_send_packets};
+    xqc_list_head_t  *pos;
+
+    for (size_t i = 0; i < sizeof(heads) / sizeof(heads[0]); i++) {
+        xqc_list_for_each(pos, heads[i])
+        {
+            xqc_packet_out_t *packet
+                = xqc_list_entry(pos, xqc_packet_out_t, po_list);
+            if (packet->po_frame_types
+                & (XQC_FRAME_BIT_MAX_DATA | XQC_FRAME_BIT_MAX_STREAM_DATA))
+            {
+                return XQC_TRUE;
+            }
+        }
+    }
+
+    return XQC_FALSE;
+}
+
+/*
+ * The client of a test pair sends XQC_TEST_FC_READ_LEN bytes on a stream,
+ * which the server leaves unread; its stream and connection windows are
+ * then set so that reading the bytes leaves less than half of each. The
+ * connection goes on as how says: the server closes it, its
+ * CONNECTION_CLOSE lost, or drains once the client closes it. The server
+ * then reads the bytes outside of its callbacks or, with rate, sets a
+ * receive rate for the stream instead, which xqc_stream_update_settings()
+ * turns into a window larger than the one left, and the next datagram of
+ * the client, a PING, or the CONNECTION_CLOSE again, makes it run. Returns
+ * the number of datagrams that the server wrote then, and in queued
+ * whether the read or the rate queued MAX_DATA or MAX_STREAM_DATA.
+ */
+static size_t
+xqc_test_flow_ctl_read_window(xqc_test_fc_read_close_t how, xqc_bool_t rate,
+                              xqc_bool_t *queued)
+{
+    xqc_conn_settings_t   settings;
+    xqc_test_pair_t      *pair;
+    xqc_connection_t     *client;
+    xqc_connection_t     *server;
+    xqc_stream_t         *stream;
+    xqc_test_dgram_t      close_dgram;
+    xqc_stream_settings_t stream_settings;
+    unsigned char         data[XQC_TEST_FC_READ_LEN];
+    uint8_t               fin = 0;
+    size_t                written;
+
+    memset(&settings, 0, sizeof(settings));
+    settings.proto_version = XQC_VERSION_V1;
+    settings.enable_stream_rate_limit = rate;
+    pair = xqc_test_pair_connect(&settings);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(pair);
+    client = pair->client.conn;
+    server = pair->server.conn;
+    for (int i = 0; i < 2; i++) {
+        xqc_stream_callbacks_t *cbs
+            = &(i == 0 ? client : server)->app_proto_cbs.stream_cbs;
+
+        cbs->stream_read_notify = xqc_test_flow_ctl_read_notify;
+        cbs->stream_write_notify = xqc_test_flow_ctl_read_notify;
+    }
+
+    stream = xqc_stream_create_with_direction(client, XQC_STREAM_BIDI, NULL);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+    memset(data, 'x', sizeof(data));
+    CU_ASSERT_EQUAL_FATAL(xqc_stream_send(stream, data, sizeof(data), 0),
+                          (ssize_t)sizeof(data));
+    xqc_test_pair_exchange(pair);
+    stream = xqc_find_stream_by_id(stream->stream_id, server->streams_hash);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+    CU_ASSERT_EQUAL_FATAL(stream->stream_max_recv_offset, sizeof(data));
+
+    stream->stream_flow_ctl.fc_stream_recv_window_size = 2 * sizeof(data);
+    stream->stream_flow_ctl.fc_max_stream_data_can_recv
+        = sizeof(data) + sizeof(data) / 2;
+    server->conn_flow_ctl.fc_recv_windows_size = 2 * sizeof(data);
+    server->conn_flow_ctl.fc_max_data_can_recv
+        = server->conn_flow_ctl.fc_data_read + sizeof(data) + sizeof(data) / 2;
+
+    if (how == XQC_TEST_FC_READ_LOCAL_CLOSE) {
+        CU_ASSERT_FATAL(
+            xqc_conn_close(pair->server.engine, &server->scid_set.user_scid)
+            == XQC_OK);
+        xqc_engine_main_logic(pair->server.engine);
+        CU_ASSERT_FATAL(server->conn_state == XQC_CONN_STATE_CLOSING);
+        CU_ASSERT_FATAL(pair->server.out_cnt == 1);
+
+    } else if (how == XQC_TEST_FC_READ_PEER_CLOSE) {
+        CU_ASSERT_FATAL(
+            xqc_conn_close(pair->client.engine, &client->scid_set.user_scid)
+            == XQC_OK);
+        xqc_engine_main_logic(pair->client.engine);
+        CU_ASSERT_FATAL(pair->client.out_cnt == 1);
+        close_dgram = pair->client.out[0];
+        xqc_test_pair_deliver(&pair->client, &pair->server);
+        CU_ASSERT_FATAL(server->conn_state == XQC_CONN_STATE_DRAINING);
+    }
+    pair->server.out_cnt = 0;
+
+    if (rate) {
+        memset(&stream_settings, 0, sizeof(stream_settings));
+        stream_settings.recv_rate_bytes_per_sec = 1000000;
+        CU_ASSERT_EQUAL(xqc_stream_update_settings(stream, &stream_settings),
+                        XQC_OK);
+
+    } else {
+        CU_ASSERT_EQUAL(xqc_stream_recv(stream, data, sizeof(data), &fin),
+                        (ssize_t)sizeof(data));
+    }
+    *queued = xqc_test_flow_ctl_queued_window(server);
+
+    if (how == XQC_TEST_FC_READ_PEER_CLOSE) {
+        pair->client.out[0] = close_dgram;
+        pair->client.out_cnt = 1;
+
+    } else {
+        CU_ASSERT_FATAL(xqc_conn_send_ping(pair->client.engine,
+                                           &client->scid_set.user_scid, NULL)
+                        == XQC_OK);
+    }
+    xqc_test_pair_deliver(&pair->client, &pair->server);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(pair->server.conn);
+    written = pair->server.out_cnt;
+
+    xqc_test_pair_destroy(pair);
+    return written;
+}
+
+/*
+ * RFC 9000 Section 4.2: the bytes that the application reads open the
+ * windows of the stream and of the connection, which the receiver
+ * advertises with MAX_STREAM_DATA and MAX_DATA, also when it reads outside
+ * of its callbacks: the next run of the connection sends them.
+ */
+void
+xqc_test_flow_ctl_read_opens_window(void)
+{
+    xqc_bool_t queued = XQC_FALSE;
+
+    CU_ASSERT(
+        xqc_test_flow_ctl_read_window(XQC_TEST_FC_READ_OPEN, XQC_FALSE, &queued)
+        >= 1);
+    CU_ASSERT_TRUE(queued);
+}
+
+/*
+ * RFC 9000 Section 10.2.1: a closing endpoint sends only CONNECTION_CLOSE.
+ * What the application of a closing server reads queues no MAX_STREAM_DATA
+ * or MAX_DATA, and the server answers the next packet of the client with
+ * one more CONNECTION_CLOSE only.
+ */
+void
+xqc_test_flow_ctl_closing_read_opens_no_window(void)
+{
+    xqc_bool_t queued = XQC_TRUE;
+
+    CU_ASSERT_EQUAL(xqc_test_flow_ctl_read_window(XQC_TEST_FC_READ_LOCAL_CLOSE,
+                                                  XQC_FALSE, &queued),
+                    1);
+    CU_ASSERT_FALSE(queued);
+}
+
+/*
+ * RFC 9000 Section 10.2.2: "an endpoint in the draining state MUST NOT send
+ * any packets." What the application of a draining server reads queues no
+ * MAX_STREAM_DATA or MAX_DATA, and the server sends nothing when the
+ * CONNECTION_CLOSE of the client comes again.
+ */
+void
+xqc_test_flow_ctl_draining_read_opens_no_window(void)
+{
+    xqc_bool_t queued = XQC_TRUE;
+
+    CU_ASSERT_EQUAL(xqc_test_flow_ctl_read_window(XQC_TEST_FC_READ_PEER_CLOSE,
+                                                  XQC_FALSE, &queued),
+                    0);
+    CU_ASSERT_FALSE(queued);
+}
+
+/*
+ * A receive rate set for a stream raises its window to what the rate needs
+ * in a round trip, which MAX_STREAM_DATA advertises: on an open connection,
+ * not on a closing one (RFC 9000 Section 10.2.1).
+ */
+void
+xqc_test_flow_ctl_rate_opens_window(void)
+{
+    xqc_bool_t queued = XQC_FALSE;
+
+    CU_ASSERT(
+        xqc_test_flow_ctl_read_window(XQC_TEST_FC_READ_OPEN, XQC_TRUE, &queued)
+        >= 1);
+    CU_ASSERT_TRUE(queued);
+}
+
+void
+xqc_test_flow_ctl_closing_rate_opens_no_window(void)
+{
+    xqc_bool_t queued = XQC_TRUE;
+
+    CU_ASSERT_EQUAL(xqc_test_flow_ctl_read_window(XQC_TEST_FC_READ_LOCAL_CLOSE,
+                                                  XQC_TRUE, &queued),
+                    1);
+    CU_ASSERT_FALSE(queued);
+}
+
 void
 xqc_test_uni_stream_credit_exhausted(void)
 {

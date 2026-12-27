@@ -938,6 +938,19 @@ main(int argc, char *argv[])
                         xqc_test_conn_flow_ctl_clamp)
         || !CU_add_test(pSuite, "xqc_test_flow_ctl_normal_no_clamp",
                         xqc_test_flow_ctl_normal_no_clamp)
+        || !CU_add_test(pSuite, "xqc_test_flow_ctl_read_opens_window",
+                        xqc_test_flow_ctl_read_opens_window)
+        || !CU_add_test(pSuite,
+                        "xqc_test_flow_ctl_closing_read_opens_no_window",
+                        xqc_test_flow_ctl_closing_read_opens_no_window)
+        || !CU_add_test(pSuite,
+                        "xqc_test_flow_ctl_draining_read_opens_no_window",
+                        xqc_test_flow_ctl_draining_read_opens_no_window)
+        || !CU_add_test(pSuite, "xqc_test_flow_ctl_rate_opens_window",
+                        xqc_test_flow_ctl_rate_opens_window)
+        || !CU_add_test(pSuite,
+                        "xqc_test_flow_ctl_closing_rate_opens_no_window",
+                        xqc_test_flow_ctl_closing_rate_opens_no_window)
         || !CU_add_test(pSuite, "xqc_test_uni_stream_credit_exhausted",
                         xqc_test_uni_stream_credit_exhausted)
         || !CU_add_test(pSuite, "xqc_test_uni_stream_credit_not_exhausted",

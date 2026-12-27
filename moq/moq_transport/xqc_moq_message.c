@@ -383,6 +383,9 @@ void *
 xqc_moq_msg_create_client_setup()
 {
     xqc_moq_client_setup_msg_t *msg = xqc_calloc(1, sizeof(*msg));
+    if (msg == NULL) {
+        return NULL;
+    }
     xqc_moq_msg_client_setup_init_handler(&msg->msg_base);
     return msg;
 }
@@ -479,6 +482,9 @@ xqc_moq_msg_decode_client_setup(uint8_t *buf, size_t buf_len, uint8_t stream_fin
                 return -XQC_ELIMIT;
             }
             client_setup->versions = xqc_calloc(client_setup->versions_num, sizeof(uint64_t));
+            if (client_setup->versions == NULL) {
+                return -XQC_EMALLOC;
+            }
 
             msg_ctx->cur_field_idx = 1;
         case 1: //Supported Version (i) ...
@@ -514,6 +520,9 @@ xqc_moq_msg_decode_client_setup(uint8_t *buf, size_t buf_len, uint8_t stream_fin
                 return -XQC_ELIMIT;
             }
             client_setup->params = xqc_moq_msg_alloc_params(client_setup->params_num);
+            if (client_setup->params == NULL) {
+                return -XQC_EMALLOC;
+            }
 
             msg_ctx->cur_field_idx = 3;
         case 3: //Setup Parameters (..) ...
@@ -546,6 +555,9 @@ void *
 xqc_moq_msg_create_server_setup()
 {
     xqc_moq_server_setup_msg_t *msg = xqc_calloc(1, sizeof(*msg));
+    if (msg == NULL) {
+        return NULL;
+    }
     xqc_moq_msg_server_setup_init_handler(&msg->msg_base);
     return msg;
 }
@@ -649,6 +661,9 @@ xqc_moq_msg_decode_server_setup(uint8_t *buf, size_t buf_len, uint8_t stream_fin
                 return -XQC_ELIMIT;
             }
             server_setup->params = xqc_moq_msg_alloc_params(server_setup->params_num);
+            if (server_setup->params == NULL) {
+                return -XQC_EMALLOC;
+            }
 
             msg_ctx->cur_field_idx = 2;
         case 2: //Setup Parameters (..) ...
@@ -682,6 +697,9 @@ void *
 xqc_moq_msg_create_subscribe()
 {
     xqc_moq_subscribe_msg_t *msg = xqc_calloc(1, sizeof(*msg));
+    if (msg == NULL) {
+        return NULL;
+    }
     xqc_moq_msg_subscribe_init_handler(&msg->msg_base);
     return msg;
 }
@@ -825,6 +843,9 @@ xqc_moq_msg_decode_subscribe(uint8_t *buf, size_t buf_len, uint8_t stream_fin, x
                     return -XQC_ELIMIT;
                 }
                 subscribe->track_namespace = xqc_calloc(1, subscribe->track_namespace_len + 1);
+                if (subscribe->track_namespace == NULL) {
+                    return -XQC_EMALLOC;
+                }
             }
             if (processed == buf_len) {
                 *wait_more_data = 1;
@@ -859,6 +880,9 @@ xqc_moq_msg_decode_subscribe(uint8_t *buf, size_t buf_len, uint8_t stream_fin, x
                     return -XQC_ELIMIT;
                 }
                 subscribe->track_name = xqc_calloc(1, subscribe->track_name_len + 1);
+                if (subscribe->track_name == NULL) {
+                    return -XQC_EMALLOC;
+                }
             }
             if (processed == buf_len) {
                 *wait_more_data = 1;
@@ -955,6 +979,9 @@ xqc_moq_msg_decode_subscribe(uint8_t *buf, size_t buf_len, uint8_t stream_fin, x
                 return -XQC_ELIMIT;
             }
             subscribe->params = xqc_moq_msg_alloc_params(subscribe->params_num);
+            if (subscribe->params == NULL) {
+                return -XQC_EMALLOC;
+            }
 
             msg_ctx->cur_field_idx = 10;
         case 10: //Subscribe Parameters (..) ...
@@ -987,6 +1014,9 @@ void *
 xqc_moq_msg_create_subscribe_update()
 {
     xqc_moq_subscribe_update_msg_t *msg = xqc_calloc(1, sizeof(*msg));
+    if (msg == NULL) {
+        return NULL;
+    }
     xqc_moq_msg_subscribe_update_init_handler(&msg->msg_base);
     return msg;
 }
@@ -1132,6 +1162,9 @@ xqc_moq_msg_decode_subscribe_update(uint8_t *buf, size_t buf_len, uint8_t stream
                 return -XQC_ELIMIT;
             }
             subscribe_update->params = xqc_moq_msg_alloc_params(subscribe_update->params_num);
+            if (subscribe_update->params == NULL) {
+                return -XQC_EMALLOC;
+            }
 
             msg_ctx->cur_field_idx = 6;
         case 6: //subscribe_update Parameters (..) ...
@@ -1164,6 +1197,9 @@ void *
 xqc_moq_msg_create_subscribe_ok()
 {
     xqc_moq_subscribe_ok_msg_t *msg = xqc_calloc(1, sizeof(*msg));
+    if (msg == NULL) {
+        return NULL;
+    }
     xqc_moq_msg_subscribe_ok_init_handler(&msg->msg_base);
     return msg;
 }
@@ -1316,6 +1352,9 @@ void *
 xqc_moq_msg_create_subscribe_error()
 {
     xqc_moq_subscribe_error_msg_t *msg = xqc_calloc(1, sizeof(*msg));
+    if (msg == NULL) {
+        return NULL;
+    }
     xqc_moq_msg_subscribe_error_init_handler(&msg->msg_base);
     return msg;
 }
@@ -1427,6 +1466,9 @@ xqc_moq_msg_decode_subscribe_error(uint8_t *buf, size_t buf_len, uint8_t stream_
                     return -XQC_ELIMIT;
                 }
                 subscribe_error->reason_phrase = xqc_calloc(1, subscribe_error->reason_phrase_len + 1);
+                if (subscribe_error->reason_phrase == NULL) {
+                    return -XQC_EMALLOC;
+                }
             }
             if (processed == buf_len) {
                 *wait_more_data = 1;
@@ -1474,6 +1516,9 @@ void *
 xqc_moq_msg_create_object_stream()
 {
     xqc_moq_object_stream_msg_t *msg = xqc_calloc(1, sizeof(*msg));
+    if (msg == NULL) {
+        return NULL;
+    }
     xqc_moq_msg_object_stream_init_handler(&msg->msg_base);
     return msg;
 }
@@ -1644,6 +1689,9 @@ void *
 xqc_moq_msg_create_track_stream_obj()
 {
     xqc_moq_track_stream_obj_msg_t *msg = xqc_calloc(1, sizeof(*msg));
+    if (msg == NULL) {
+        return NULL;
+    }
     xqc_moq_msg_track_stream_obj_init_handler(&msg->msg_base);
     return msg;
 }
@@ -1808,6 +1856,9 @@ void *
 xqc_moq_msg_create_track_header()
 {
     xqc_moq_stream_header_track_msg_t *msg = xqc_calloc(1, sizeof(*msg));
+    if (msg == NULL) {
+        return NULL;
+    }
     xqc_moq_msg_track_header_init_handler(&msg->msg_base);
     return msg;
 }

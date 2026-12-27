@@ -76,7 +76,7 @@ require the formatter. The C check verifies its major version before formatting.
 | Macro namespace and intent, general function prototypes and argument names | Review the C source and applicable build variants. |
 | Blank line before `else`, exceptional call wrapping, and exact RFC relevance | Review the change in context. |
 | Vendored paths | Git diff rejects `third_party/` changes. |
-| `xqc_vsprintf()` formats | The [Harness check](validation.md#harness-checks) runs the [log format check](../scripts/check_log_format.rb) on every C file: it reads the modifiers and conversions from `xqc_vsprintf()` and reports a conversion that it prints as text, printf syntax such as `%zu` or `%lld`, a format that ends inside a conversion, and a part that is not a string literal, such as `PRIu64`. Review that each conversion reads the type of its argument. |
+| `xqc_vsprintf()` formats | The [Harness check](validation.md#harness-checks) runs the [log format check](../scripts/check_log_format.rb) on every C file: it reads the modifiers and conversions from `xqc_vsprintf()` and reports a conversion that it prints as text, printf syntax such as `%zu` or `%lld`, a format that ends inside a conversion, a part that is not a string literal, such as `PRIu64`, and an integer constant or a cast to another type as the `size_t` length of `%*s`. Review that each conversion reads the type of its argument. |
 
 ## Purpose
 

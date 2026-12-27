@@ -348,6 +348,7 @@ class HarnessTest
     files = sources.to_h { |path| [path, File.read(File.join(ROOT, path), encoding: "UTF-8")] }
     good = <<~'C'
       /* a log that %lld in a comment does not trouble: "%zu" */
+      #define SAMPLE_GOOD_LEN 8
       #define SAMPLE_LOG(log, fmt, ...) xqc_log(log, XQC_LOG_INFO, "|sample|" fmt, __VA_ARGS__)
       #define SAMPLE_TWICE(log, fmt, ...)                                        \
           do {                                                                   \
@@ -377,9 +378,14 @@ class HarnessTest
           xqc_sprintf(b, b + 8, "|"
                       "split|%"
                       "ud|", 1u);
+          xqc_log(log, XQC_LOG_DEBUG, "|%%|%N|%ud|%*s|%*s|%*s|", 1u, (size_t) SAMPLE_GOOD_LEN, "s",
+                  sizeof("s") - SAMPLE_GOOD_LEN / 8, "s", n, "s");
+          xqc_conn_log(conn, XQC_LOG_DEBUG, "|conn|%*s|", (size_t) 8, "s");
       }
     C
     bad = <<~'C'
+      #define SAMPLE_BAD_LEN (8u)
+      #define SAMPLE_BAD_SUM (SAMPLE_BAD_LEN + 1)
       #define SAMPLE_BAD_TWICE(log, fmt, ...)                                    \
           do {                                                                   \
               xqc_log(log, XQC_LOG_INFO, fmt, __VA_ARGS__);                      \
@@ -403,6 +409,12 @@ class HarnessTest
           xqc_conn_log(conn, XQC_LOG_DEBUG, "|conn|%lu|", 1ul);
           SAMPLE_LOG(log, "|wrapped|%zd|", (ssize_t) n);
           sample_log(log, "|function|%j|", 1);
+          xqc_log(log, XQC_LOG_DEBUG, "|%%|%N|%ud|%*s|", 1u, 8, "s");
+          xqc_sprintf(b, b + 8, "|macro|%*s|%*s|", SAMPLE_BAD_LEN, "s", SAMPLE_BAD_SUM * 2, "s");
+          xqc_conn_log(conn, XQC_LOG_DEBUG, "|cast|%*s|",
+                       (int) n, "s");
+          SAMPLE_LOG(log, "|wrapped|%*s|", (unsigned long) n, "s");
+          sample_log(log, "|function|%*s|", (uint32_t)n, "s");
       }
     C
     with_log_format_checkout(files.merge("src/sample.c" => good)) do |root|
@@ -414,23 +426,30 @@ class HarnessTest
 
       File.write(File.join(root, "src/sample_bad.c"), bad)
       assert system("git", "-C", root, "add", "--", "src/sample_bad.c")
+      length = '"%*s" reads the "*" argument as a size_t, and '
       expected = [
-        [4, 'xqc_log(): "%llu" is printf syntax: xqc_vsprintf() reads "%l" and prints "lu"'],
-        [10, 'xqc_log(): "%u|" is no xqc_vsprintf() conversion: it prints "|" and reads no argument'],
-        [11, 'xqc_log(): "%h" is no xqc_vsprintf() conversion: it prints "h" and reads no argument'],
-        [12, 'xqc_log(): "%x:" is no xqc_vsprintf() conversion: it prints ":" and reads no argument'],
-        [13, 'xqc_log(): "%.*" is no xqc_vsprintf() conversion: it prints "*" and reads no argument'],
-        [14, 'xqc_log(): "%-" is no xqc_vsprintf() conversion: it prints "-" and reads no argument'],
-        [15, 'xqc_log(): "%lld" is printf syntax: xqc_vsprintf() reads "%l" and prints "ld"'],
-        [15, 'xqc_log(): "%llx" is printf syntax: xqc_vsprintf() reads "%l" and prints "lx"'],
-        [16, 'xqc_log_error(): "%zu" is printf syntax: xqc_vsprintf() reads "%z" and prints "u"'],
-        [17, 'xqc_log(): "%Lf" is printf syntax: xqc_vsprintf() reads "%L" and prints "f"'],
-        [19, "xqc_log(): PRIu64 in the format is not a string literal; " \
+        [6, 'xqc_log(): "%llu" is printf syntax: xqc_vsprintf() reads "%l" and prints "lu"'],
+        [12, 'xqc_log(): "%u|" is no xqc_vsprintf() conversion: it prints "|" and reads no argument'],
+        [13, 'xqc_log(): "%h" is no xqc_vsprintf() conversion: it prints "h" and reads no argument'],
+        [14, 'xqc_log(): "%x:" is no xqc_vsprintf() conversion: it prints ":" and reads no argument'],
+        [15, 'xqc_log(): "%.*" is no xqc_vsprintf() conversion: it prints "*" and reads no argument'],
+        [16, 'xqc_log(): "%-" is no xqc_vsprintf() conversion: it prints "-" and reads no argument'],
+        [17, 'xqc_log(): "%lld" is printf syntax: xqc_vsprintf() reads "%l" and prints "ld"'],
+        [17, 'xqc_log(): "%llx" is printf syntax: xqc_vsprintf() reads "%l" and prints "lx"'],
+        [18, 'xqc_log_error(): "%zu" is printf syntax: xqc_vsprintf() reads "%z" and prints "u"'],
+        [19, 'xqc_log(): "%Lf" is printf syntax: xqc_vsprintf() reads "%L" and prints "f"'],
+        [21, "xqc_log(): PRIu64 in the format is not a string literal; " \
              "write the xqc_vsprintf() conversion instead"],
-        [20, 'xqc_sprintf(): the format ends inside the conversion "%"'],
-        [21, 'xqc_conn_log(): "%lu" is printf syntax: xqc_vsprintf() reads "%l" and prints "u"'],
-        [22, 'SAMPLE_LOG(): "%zd" is printf syntax: xqc_vsprintf() reads "%z" and prints "d"'],
-        [23, 'sample_log(): "%j" is no xqc_vsprintf() conversion: it prints "j" and reads no argument'],
+        [22, 'xqc_sprintf(): the format ends inside the conversion "%"'],
+        [23, 'xqc_conn_log(): "%lu" is printf syntax: xqc_vsprintf() reads "%l" and prints "u"'],
+        [24, 'SAMPLE_LOG(): "%zd" is printf syntax: xqc_vsprintf() reads "%z" and prints "d"'],
+        [25, 'sample_log(): "%j" is no xqc_vsprintf() conversion: it prints "j" and reads no argument'],
+        [26, "xqc_log(): #{length}8 is an integer constant: cast it to size_t"],
+        [27, "xqc_sprintf(): #{length}SAMPLE_BAD_LEN is the integer constant (8u): cast it to size_t"],
+        [27, "xqc_sprintf(): #{length}SAMPLE_BAD_SUM * 2 is an integer constant: cast it to size_t"],
+        [29, "xqc_conn_log(): #{length}(int) n has the type int: cast it to size_t"],
+        [30, "SAMPLE_LOG(): #{length}(unsigned long) n has the type unsigned long: cast it to size_t"],
+        [31, "sample_log(): #{length}(uint32_t)n has the type uint32_t: cast it to size_t"],
       ].map { |line, message| "src/sample_bad.c:#{line}: #{message}" }
       [{}, ASCII].each do |env|
         output, status = run_log_format(root, env)

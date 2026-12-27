@@ -10,7 +10,12 @@
 # written: a conversion that it prints as text without reading an argument,
 # printf syntax such as %lld or %zu, a format that ends inside a conversion,
 # and a part of a format that is not a string literal, such as PRIu64. It is
-# lexical: it does not compare conversions with the types of their arguments.
+# lexical: it does not compare conversions with the types of their arguments,
+# but for one case where an int is visible in the text. The length of "%*s"
+# is read as a size_t, and an int there leaves the upper half of the length
+# to whatever its stack slot held: the check reports an integer constant
+# expression there, of literals or of macros that expand to one, and a cast
+# to another type.
 
 require "open3"
 require_relative "c_source"
@@ -25,6 +30,12 @@ module LogFormat
   PRINTF_LENGTHS = "hlLjztq"
   PRINTF_CONVERSIONS = "diouxXeEfFgGaAcspn"
   KEYWORDS = %w[if for while switch return sizeof do else case].freeze
+  # the tokens of an integer constant expression: literals, operators and
+  # parentheses, and the names of the macros that expand to one
+  INTEGER_LITERAL = /\A(?:0[xX]\h+|\d+)[uUlL]*\z/
+  INTEGER_OPERATOR = %r{\A(?:<<|>>|[-+*/%&|^~()])\z}
+  # a cast to an integer type: (int), (unsigned long), (uint32_t), ...
+  CAST = /\A\(\s*((?:(?:const|signed|unsigned|short|long|int|char)\b\s*)+|[A-Za-z_]\w*_t)\s*\)\s*[\w(]/
   # a parameter declaration of a prototype or definition: a type and a name
   PARAMETER = /\A(?:\.\.\.|(?:(?:const|volatile|unsigned|signed|struct|union|enum)\s+)*
                 [A-Za-z_]\w*(?:\s+|\s*\*[\s*]*)(?:const\s+\**\s*)?[A-Za-z_]\w*(?:\s*\[\w*\])?)\z/x
@@ -33,8 +44,10 @@ module LogFormat
              "v" => "\v", "e" => "\e"}.freeze
 
   # The modifiers after which more can follow, those that end the modifiers
-  # (their digits included), and the conversions.
-  Grammar = Struct.new(:modifiers, :final_modifiers, :conversions)
+  # (their digits included), and the conversions. reads maps each modifier
+  # that reads an argument to the type that its va_arg() reads; consumers
+  # are the conversions that read one.
+  Grammar = Struct.new(:modifiers, :final_modifiers, :conversions, :reads, :consumers)
   # Literal text of a format, with the source line of its bytes: lines
   # holds [first byte, line] pairs.
   Literal = Struct.new(:text, :path, :lines)
@@ -43,8 +56,10 @@ module LogFormat
   # A token of an argument that is not a string literal, and its line.
   Token = Struct.new(:text, :line)
   # A function or macro that reads a format, which its template makes of
-  # literal text and arguments of its calls.
-  Entry = Struct.new(:name, :template)
+  # literal text and arguments of its calls. trailing: the arguments of a
+  # call after the argument of its template's last part are the ones that
+  # the conversions of that part read, in order.
+  Entry = Struct.new(:name, :template, :trailing)
   # key tells apart the occurrences of a message on one line: the same
   # text of a wrapper reached through several of its calls is one.
   Finding = Struct.new(:path, :line, :message, :key)
@@ -61,10 +76,35 @@ module LogFormat
     grammar = grammar(formatter)
     entries = entries(units)
     pattern = entry_pattern(entries)
+    constants = constants(units)
     findings = []
-    units.each { |unit| check_unit(unit, entries, pattern, grammar, findings) }
+    units.each { |unit| check_unit(unit, entries, pattern, grammar, constants, findings) }
     findings = findings.uniq { |finding| [finding.path, finding.line, finding.message, finding.key] }
     [findings.sort_by { |finding| [finding.path, finding.line, finding.message] }, grammar, entries]
+  end
+
+  # The object-like macros that expand to an integer constant expression,
+  # and their bodies; the first definition of a name counts.
+  def constants(units)
+    macros = units.each_with_object({}) { |unit, found| found.merge!(unit.macros) { |_, first, _| first } }
+    constants = {}
+    loop do
+      added = macros.select { |name, body| !constants.key?(name) && integer_expression?(body, constants) }
+      break if added.empty?
+
+      constants.merge!(added)
+    end
+    constants
+  end
+
+  # An expression of integer literals and the macros of constants only: an
+  # int, or another integer type that its suffixes give, never a size_t.
+  def integer_expression?(code, constants)
+    tokens = code.scan(/0[xX]\h+[uUlL]*|\d+[uUlL]*|[A-Za-z_]\w*|<<|>>|\S/)
+    !tokens.empty? && tokens.any? { |token| !INTEGER_OPERATOR.match?(token) } &&
+      tokens.all? do |token|
+        INTEGER_LITERAL.match?(token) || INTEGER_OPERATOR.match?(token) || constants.key?(token)
+      end
   end
 
   def c_paths(root)
@@ -105,13 +145,20 @@ module LogFormat
     end
 
     continuing = modifiers.select { |_, block| /\bcontinue\s*;\z/.match?(block) }.keys
-    Grammar.new(continuing.join, (modifiers.keys - continuing).join, conversions.keys.join)
+    reads = modifiers.filter_map { |char, block| (type = va_arg_type(block)) && [char, type] }.to_h
+    consumers = conversions.select { |_, block| va_arg_type(block) }.keys.join
+    Grammar.new(continuing.join, (modifiers.keys - continuing).join, conversions.keys.join, reads, consumers)
+  end
+
+  # The type that the first va_arg() of a case block reads, if any.
+  def va_arg_type(block)
+    block[/\bva_arg\s*\(\s*\w+\s*,\s*([^()]*?)\s*\)/, 1]
   end
 
   # The formatter, the variadic functions that pass their format and their
   # arguments to it, and the macros that pass a format to any of them.
   def entries(units)
-    entries = {FORMATTER => Entry.new(FORMATTER, [Argument.new(FORMATTER_FORMAT)])}
+    entries = {FORMATTER => Entry.new(FORMATTER, [Argument.new(FORMATTER_FORMAT)], false)}
     formatter_call = /\b(#{FORMATTER})\s*\(/
     units.each do |unit|
       unit.functions.each do |function|
@@ -120,7 +167,9 @@ module LogFormat
         forwards = unit.calls(formatter_call, function.body).any? do |_, arguments|
           arguments[FORMATTER_FORMAT] && unit.text(arguments[FORMATTER_FORMAT]) == function.format_name
         end
-        entries[function.name] = Entry.new(function.name, [Argument.new(function.format_index)]) if forwards
+        if forwards
+          entries[function.name] = Entry.new(function.name, [Argument.new(function.format_index)], true)
+        end
       end
     end
     loop do
@@ -143,7 +192,7 @@ module LogFormat
     /\b(#{entries.keys.sort_by { |name| -name.length }.map { |name| Regexp.escape(name) }.join("|")})\s*\(/
   end
 
-  def check_unit(unit, entries, pattern, grammar, findings)
+  def check_unit(unit, entries, pattern, grammar, constants, findings)
     unit.structure.scan(pattern) do
       match = Regexp.last_match
       open = match.end(0) - 1
@@ -153,13 +202,13 @@ module LogFormat
       next if arguments.nil? || unit.declaration?(match.begin(0), arguments)
 
       check_call(unit, entries.fetch(match[1]), arguments, match.begin(0), unit.define_at(match.begin(0)),
-                 grammar, findings)
+                 grammar, constants, findings)
     end
   end
 
   # A call whose format takes a parameter of the enclosing wrapper forwards
   # it: the calls of the wrapper are checked instead.
-  def check_call(unit, entry, arguments, offset, define, grammar, findings)
+  def check_call(unit, entry, arguments, offset, define, grammar, constants, findings)
     parts = []
     forwards = false
     entry.template.each do |part|
@@ -183,7 +232,55 @@ module LogFormat
         end
       end
     end
-    check_format(parts, grammar, entry.name, findings) unless forwards
+    return if forwards
+
+    check_format(parts, grammar, entry.name, findings)
+    check_lengths(unit, entry, arguments, grammar, constants, findings) if entry.trailing
+  end
+
+  # The arguments that a modifier reads, such as the length of "%*s". Only
+  # the conversions of the call's own format are mapped to its arguments;
+  # the check stops at the first conversion that the formatter does not
+  # know, which check_format() reports.
+  def check_lengths(unit, entry, arguments, grammar, constants, findings)
+    part = entry.template.last
+    return unless part.is_a?(Argument) && arguments[part.index]
+
+    pieces = unit.pieces(arguments[part.index])
+    return unless pieces.all?(Literal)
+
+    text = pieces.map(&:text).join
+    rest = arguments[(part.index + 1)..] || []
+    each_conversion(text, grammar) do |start, index|
+      return unless index && grammar.conversions.include?(text[index])
+
+      text[(start + 1)...index].each_char.select { |char| grammar.reads.key?(char) }.each do |modifier|
+        argument = rest.shift
+        return unless argument
+
+        check_length(unit, entry.name, text[start..index], modifier, grammar.reads[modifier], argument,
+                     constants, findings)
+      end
+      rest.shift if grammar.consumers.include?(text[index])
+    end
+  end
+
+  # An integer constant, or a cast to another type, where the formatter reads
+  # a size_t, which an int does not fill on LP64 targets.
+  def check_length(unit, name, spec, modifier, type, argument, constants, findings)
+    code = unit.text(argument)
+    what = if constants.key?(code)
+             "#{code} is the integer constant #{constants[code]}"
+           elsif integer_expression?(code, constants)
+             "#{code} is an integer constant"
+           elsif (cast = CAST.match(code)) && (cast = cast[1].split.join(" ")) != type
+             "#{code} has the type #{cast}"
+           end
+    return unless what
+
+    line = unit.line(argument.begin + unit.code[argument][/\A\s*/].length)
+    findings << Finding.new(unit.path, line, "#{name}(): #{spec.inspect} reads the #{modifier.inspect} " \
+                                             "argument as a #{type}, and #{what}: cast it to #{type}", argument)
   end
 
   def check_format(parts, grammar, name, findings)
@@ -193,6 +290,34 @@ module LogFormat
       starts << text.bytesize
       text << part.text
     end
+    each_conversion(text, grammar) do |start, index|
+      location = locate(parts, starts, start)
+      key = location_part(parts, starts, start)
+      unless index
+        findings << Finding.new(*location, "#{name}(): the format ends inside the conversion " \
+                                           "#{text[start..].inspect}", key)
+        next
+      end
+
+      conversion = text[index]
+      spec = text[start..index]
+      if !grammar.conversions.include?(conversion)
+        findings << Finding.new(*location, "#{name}(): #{spec.inspect} is no #{FORMATTER}() conversion: " \
+                                           "it prints #{conversion.inspect} and reads no argument", key)
+      elsif PRINTF_LENGTHS.include?(conversion)
+        tail = text[(index + 1)..][/\A[#{PRINTF_LENGTHS}]*[#{PRINTF_CONVERSIONS}]?/]
+        unless tail.empty?
+          findings << Finding.new(*location, "#{name}(): #{(spec + tail).inspect} is printf syntax: " \
+                                             "#{FORMATTER}() reads #{spec.inspect} and prints " \
+                                             "#{tail.inspect}", key)
+        end
+      end
+    end
+  end
+
+  # Each conversion of a format: the offset of its '%' and the offset of the
+  # character after its modifiers, nil when the format ends before it.
+  def each_conversion(text, grammar)
     index = 0
     while (index = text.index("%", index))
       start = index
@@ -209,27 +334,11 @@ module LogFormat
           break
         end
       end
-      location = locate(parts, starts, start)
-      key = location_part(parts, starts, start)
-      conversion = text[index]
-      if conversion.nil?
-        findings << Finding.new(*location, "#{name}(): the format ends inside the conversion " \
-                                           "#{text[start..].inspect}", key)
-        break
+      unless text[index]
+        yield start, nil
+        return
       end
-
-      spec = text[start..index]
-      if !grammar.conversions.include?(conversion)
-        findings << Finding.new(*location, "#{name}(): #{spec.inspect} is no #{FORMATTER}() conversion: " \
-                                           "it prints #{conversion.inspect} and reads no argument", key)
-      elsif PRINTF_LENGTHS.include?(conversion)
-        tail = text[(index + 1)..][/\A[#{PRINTF_LENGTHS}]*[#{PRINTF_CONVERSIONS}]?/]
-        unless tail.empty?
-          findings << Finding.new(*location, "#{name}(): #{(spec + tail).inspect} is printf syntax: " \
-                                             "#{FORMATTER}() reads #{spec.inspect} and prints " \
-                                             "#{tail.inspect}", key)
-        end
-      end
+      yield start, index
       index += 1
     end
   end
@@ -349,20 +458,34 @@ module LogFormat
     end
 
     def defines
-      @defines ||= begin
-        found = []
-        @code.scan(CSource::DIRECTIVE) do
-          directive = Regexp.last_match
-          define = directive[0].match(/\A[ \t]*\#[ \t]*define[ \t]+([A-Za-z_]\w*)\(([^)]*)\)/)
-          next unless define
+      scan_directives unless @defines
+      @defines
+    end
 
-          parameters = define[2].split(",").map(&:strip)
-          variadic = parameters.last == "..."
-          parameters.pop if variadic
-          found << Define.new(define[1], parameters, variadic,
-                              (directive.begin(0) + define.end(0))...directive.end(0))
+    # The object-like macros of this file and their bodies.
+    def macros
+      scan_directives unless @macros
+      @macros
+    end
+
+    def scan_directives
+      @defines = []
+      @macros = {}
+      @code.scan(CSource::DIRECTIVE) do
+        directive = Regexp.last_match
+        define = directive[0].match(/\A[ \t]*\#[ \t]*define[ \t]+([A-Za-z_]\w*)(\(([^)]*)\))?/)
+        next unless define
+
+        unless define[2]
+          body = directive[0][define.end(0)..].gsub(/\\\r?\n/, " ").strip
+          @macros[define[1]] ||= body
+          next
         end
-        found
+        parameters = define[3].split(",").map(&:strip)
+        variadic = parameters.last == "..."
+        parameters.pop if variadic
+        @defines << Define.new(define[1], parameters, variadic,
+                               (directive.begin(0) + define.end(0))...directive.end(0))
       end
     end
 
@@ -406,7 +529,15 @@ module LogFormat
 
           pieces
         end
-        return Entry.new(define.name, template) if template&.any?(Argument)
+        next unless template&.any?(Argument)
+
+        # __VA_ARGS__ ends the call, and the format of the macro's own call
+        # is its last named parameter or the first of __VA_ARGS__, after
+        # literal text only
+        trailing = entry.trailing && define.variadic && variadic == arguments.length - 1 &&
+                   template.last.is_a?(Argument) && template[0...-1].none?(Argument) &&
+                   template.last.index >= define.parameters.length - 1
+        return Entry.new(define.name, template, trailing)
       end
       nil
     end

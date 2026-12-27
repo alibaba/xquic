@@ -32,6 +32,7 @@ struct xqc_packet_in_s {
     xqc_frame_type_bit_t    pi_frame_types;
 
     uint64_t                pi_path_id;
+    uint64_t                pi_qlog_frame; /* last frame record, 0 if none */
     xqc_packet_in_flag_t    pi_flag;
 
     /* ECN codepoint of the IP header that carried the packet */

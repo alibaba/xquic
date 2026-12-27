@@ -370,6 +370,10 @@ xqc_engine_wakeup_after(xqc_engine_t *engine)
 void
 xqc_engine_wakeup_once(xqc_engine_t *engine)
 {
+    if (engine == NULL || (engine->eng_flag & XQC_ENG_FLAG_DESTROYING)) {
+        return;
+    }
+
     /* if interval is smaller, trigger the event with the new interval */
     if (engine->eng_callback.set_event_timer) {
         engine->eng_callback.set_event_timer(1, engine->user_data);
@@ -553,9 +557,11 @@ xqc_engine_destroy(xqc_engine_t *engine)
 {
     xqc_connection_t *conn;
 
-    if (engine == NULL) {
+    if (engine == NULL || (engine->eng_flag & XQC_ENG_FLAG_DESTROYING)) {
         return;
     }
+
+    engine->eng_flag |= XQC_ENG_FLAG_DESTROYING;
 
     if (engine->log) {
         xqc_log(engine->log, XQC_LOG_DEBUG, "|begin|");
@@ -563,36 +569,33 @@ xqc_engine_destroy(xqc_engine_t *engine)
 
     xqc_engine_free_alpn_list(engine);
 
-    /* free destroy first, then destroy others */
-    if (engine->conns_active_pq) {
-        while (!xqc_pq_empty(engine->conns_active_pq)) {
+    /*
+     * A close callback can move another connection from wakeup to active.
+     * Check both queues after each pop. New connections are refused and the
+     * connection being destroyed cannot return to either queue.
+     */
+    for (;;) {
+        if (engine->conns_active_pq && !xqc_pq_empty(engine->conns_active_pq)) {
             conn = xqc_conns_pq_pop_top_conn(engine->conns_active_pq);
-            if (conn == NULL) {
-                if (engine->log) {
-                    xqc_log(engine->log, XQC_LOG_ERROR, "|NULL ptr, skip|");
-                }
-                continue;
-            }
 
-            conn->conn_flag &= ~XQC_CONN_FLAG_TICKING;
-            /* active connections should never present in the wakeup queue */
-            xqc_conn_destroy(conn);
-        }
-    }
-
-    if (engine->conns_wait_wakeup_pq) {
-        while (!xqc_pq_empty(engine->conns_wait_wakeup_pq)) {
-            /* get conn from pq top and pop */
+        } else if (engine->conns_wait_wakeup_pq
+                   && !xqc_pq_empty(engine->conns_wait_wakeup_pq))
+        {
             conn = xqc_conns_pq_pop_top_conn(engine->conns_wait_wakeup_pq);
-            if (conn == NULL) {
-                if (engine->log) {
-                    xqc_log(engine->log, XQC_LOG_ERROR, "|NULL ptr, skip|");
-                }
-                continue;
-            }
-            conn->conn_flag &= ~XQC_CONN_FLAG_WAIT_WAKEUP;
-            xqc_conn_destroy(conn);
+
+        } else {
+            break;
         }
+
+        if (conn == NULL) {
+            if (engine->log) {
+                xqc_log(engine->log, XQC_LOG_ERROR, "|NULL ptr, skip|");
+            }
+            continue;
+        }
+
+        conn->conn_flag &= ~(XQC_CONN_FLAG_TICKING | XQC_CONN_FLAG_WAIT_WAKEUP);
+        xqc_conn_destroy(conn);
     }
 
     if (engine->conns_active_pq) {
@@ -756,11 +759,13 @@ xqc_engine_process_conn(xqc_connection_t *conn, xqc_usec_t now)
             if (conn->conn_send_queue->sndq_full) {
                 if (xqc_send_queue_release_enough_space(conn->conn_send_queue)) {
                     conn->conn_send_queue->sndq_full = XQC_FALSE;
+                    xqc_conn_process_stream_credit(conn);
                     xqc_process_write_streams(conn);
                     xqc_datagram_notify_write(conn);
                 }
 
             } else {
+                xqc_conn_process_stream_credit(conn);
                 xqc_process_write_streams(conn);
                 if (conn->conn_flag & XQC_CONN_FLAG_DGRAM_WAIT_FOR_1RTT) {
                     xqc_datagram_notify_write(conn);
@@ -858,6 +863,13 @@ void xqc_engine_main_logic_internal(xqc_engine_t *engine) {
 void 
 xqc_engine_conn_logic(xqc_engine_t *engine, xqc_connection_t *conn)
 {
+    if (engine == NULL || conn == NULL
+        || (engine->eng_flag & XQC_ENG_FLAG_DESTROYING)
+        || (conn->conn_flag & XQC_CONN_FLAG_DESTROYING))
+    {
+        return;
+    }
+
     if (engine->eng_flag & XQC_ENG_FLAG_RUNNING) {
         xqc_log(conn->log, XQC_LOG_DEBUG, 
                 "|engine is running on conn:%s|", xqc_conn_addr_str(conn));
@@ -928,6 +940,10 @@ finish:
 void
 xqc_engine_main_logic(xqc_engine_t *engine)
 {
+    if (engine == NULL || (engine->eng_flag & XQC_ENG_FLAG_DESTROYING)) {
+        return;
+    }
+
     if (engine->eng_flag & XQC_ENG_FLAG_RUNNING) {
         xqc_log(engine->log, XQC_LOG_DEBUG, "|engine is running|");
         return;
@@ -1159,7 +1175,8 @@ xqc_engine_packet_process(xqc_engine_t *engine,
     ret = xqc_packet_parse_cid(&scid, &dcid, engine->config->cid_len,
                                (unsigned char *)packet_in_buf, packet_in_size);
     if (XQC_UNLIKELY(ret != XQC_OK)) {
-        xqc_log_event(engine->log, TRA_PACKET_DROPPED, "fail to parse cid", ret, "unknown", 0);
+        xqc_log_event(engine->log, TRA_PACKET_DROPPED, "fail to parse cid", ret,
+                      "unknown", 0, XQC_UNKNOWN_PATH_ID);
         return -XQC_EILLPKT;
     }
 
@@ -1187,7 +1204,9 @@ xqc_engine_packet_process(xqc_engine_t *engine,
                             xqc_pkt_type_2_str(pkt_type), packet_in_size);
                     xqc_log_event(engine->log, TRA_PACKET_DROPPED,
                                   "datagram too small to create connection",
-                                  -XQC_EIGNORE_PKT, xqc_pkt_type_2_str(pkt_type), 0);
+                                  -XQC_EIGNORE_PKT,
+                                  xqc_pkt_type_2_str(pkt_type), 0,
+                                  XQC_UNKNOWN_PATH_ID);
                     return XQC_OK;
                 }
 
@@ -1591,8 +1610,11 @@ xqc_engine_set_priv_ctx(xqc_engine_t *engine, void *priv_ctx)
 
 xqc_int_t 
 xqc_engine_add_wakeup_queue(xqc_engine_t *engine, xqc_connection_t *conn)
-{ 
-    if (!(conn->conn_flag & (XQC_CONN_FLAG_WAIT_WAKEUP | XQC_CONN_FLAG_TICKING))) {
+{
+    if (!(conn->conn_flag
+          & (XQC_CONN_FLAG_WAIT_WAKEUP | XQC_CONN_FLAG_TICKING
+             | XQC_CONN_FLAG_DESTROYING)))
+    {
         if(xqc_conns_pq_push(engine->conns_wait_wakeup_pq, 
                              conn, conn->next_tick_time) != XQC_OK)
         {
@@ -1600,7 +1622,7 @@ xqc_engine_add_wakeup_queue(xqc_engine_t *engine, xqc_connection_t *conn)
         }
         xqc_log(conn->log, XQC_LOG_DEBUG, "|next_tick_time:%ui|", conn->next_tick_time);
         conn->conn_flag |= XQC_CONN_FLAG_WAIT_WAKEUP;
-    } 
+    }
     return XQC_OK;
 }
 
@@ -1620,7 +1642,10 @@ xqc_int_t
 xqc_engine_add_active_queue(xqc_engine_t *engine, xqc_connection_t *conn)
 {
     xqc_int_t ret = XQC_OK;
-    if (!(conn->conn_flag & (XQC_CONN_FLAG_WAIT_WAKEUP | XQC_CONN_FLAG_TICKING))) {
+    if (!(conn->conn_flag
+          & (XQC_CONN_FLAG_WAIT_WAKEUP | XQC_CONN_FLAG_TICKING
+             | XQC_CONN_FLAG_DESTROYING)))
+    {
         ret = xqc_conns_pq_push(engine->conns_active_pq, 
                                 conn, conn->last_ticked_time);
         if (ret == 0) {

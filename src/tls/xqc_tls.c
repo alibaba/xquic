@@ -11,7 +11,10 @@
 #include <limits.h>
 #include <openssl/rand.h>
 #include <openssl/hmac.h>
-
+#ifdef XQC_SSL_TICKET_EVP_MAC
+#include <openssl/core_names.h>
+#include <openssl/params.h>
+#endif
 
 /* Encoded TP offsets and length shared by context and ticket appdata. */
 #define XQC_EARLY_DATA_TP_RESET_STREAM_AT  0
@@ -1230,14 +1233,33 @@ xqc_ssl_alpn_select_cb(SSL *ssl, const unsigned char **out, unsigned char *outle
     return SSL_TLSEXT_ERR_OK;
 }
 
+/* key the HMAC-SHA256 of a session ticket, returns 1 on success */
+static int
+xqc_ssl_session_ticket_hmac_init(xqc_ssl_ticket_hmac_ctx_t *hmac_ctx,
+                                 const uint8_t *key, size_t size)
+{
+#ifdef XQC_SSL_TICKET_EVP_MAC
+    OSSL_PARAM params[3];
+
+    params[0] = OSSL_PARAM_construct_octet_string(OSSL_MAC_PARAM_KEY,
+                                                  (void *)key, size);
+    params[1] = OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST,
+                                                 (char *)"SHA256", 0);
+    params[2] = OSSL_PARAM_construct_end();
+
+    return EVP_MAC_CTX_set_params(hmac_ctx, params);
+#else
+    return HMAC_Init_ex(hmac_ctx, key, size, EVP_sha256(), NULL);
+#endif
+}
 
 int
 xqc_ssl_session_ticket_key_cb(SSL *ssl, uint8_t *key_name, uint8_t *iv,
-    EVP_CIPHER_CTX *cipher_ctx, HMAC_CTX *hmac_ctx, int encrypt)
+                              EVP_CIPHER_CTX            *cipher_ctx,
+                              xqc_ssl_ticket_hmac_ctx_t *hmac_ctx, int encrypt)
 {
     size_t size = 0;
     const EVP_CIPHER *cipher = NULL;
-    const EVP_MD *digest = EVP_sha256();
     xqc_tls_t *tls = (xqc_tls_t *)SSL_get_app_data(ssl);
 
     /* get session ticket key */
@@ -1269,8 +1291,10 @@ xqc_ssl_session_ticket_key_cb(SSL *ssl, uint8_t *key_name, uint8_t *iv,
             return -1;
         }
 
-        if (HMAC_Init_ex(hmac_ctx, key->hmac_key, size, digest, NULL) != 1) {
-            xqc_log(tls->log, XQC_LOG_ERROR, "|HMAC_Init_ex() failed|");
+        if (xqc_ssl_session_ticket_hmac_init(hmac_ctx, key->hmac_key, size)
+            != 1)
+        {
+            xqc_log(tls->log, XQC_LOG_ERROR, "|HMAC init failed|");
             return -1;
         }
 
@@ -1295,8 +1319,10 @@ xqc_ssl_session_ticket_key_cb(SSL *ssl, uint8_t *key_name, uint8_t *iv,
             size = 32;
         }
 
-        if (HMAC_Init_ex(hmac_ctx, key->hmac_key, size, digest, NULL) != 1) {
-            xqc_log(tls->log, XQC_LOG_ERROR, "|HMAC_Init_ex() failed|");
+        if (xqc_ssl_session_ticket_hmac_init(hmac_ctx, key->hmac_key, size)
+            != 1)
+        {
+            xqc_log(tls->log, XQC_LOG_ERROR, "|HMAC init failed|");
             return 0;
         }
 

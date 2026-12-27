@@ -31,6 +31,9 @@ fi
 
 case_congestion_core_BBR_()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "BBR with cwnd compensation ...\c"
@@ -48,6 +51,9 @@ fi
 
 case_congestion_core_BBRv2()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "BBRv2 ...\c"
@@ -65,6 +71,9 @@ fi
 
 case_congestion_core_BBRv2_()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "BBRv2+ ...\c"
@@ -82,6 +91,9 @@ fi
 
 case_congestion_core_reno_with_pacing()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "Reno with pacing ...\c"
@@ -99,6 +111,9 @@ fi
 
 case_congestion_core_reno_without_pacing()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "Reno without pacing ...\c"
@@ -117,6 +132,9 @@ fi
 
 case_congestion_core_cubic_with_pacing()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 
 clear_log
@@ -135,6 +153,9 @@ fi
 
 case_congestion_core_cubic_without_pacing()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "Cubic without pacing ...\c"
@@ -152,6 +173,9 @@ fi
 
 case_congestion_core_unlimited_cc()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "unlimited_cc...\c"
@@ -169,6 +193,9 @@ fi
 
 case_congestion_core_copa_with_default_parameters()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "Copa with default parameters (delta=0.05, ai_unit=1.0) ...\c"
@@ -186,6 +213,9 @@ fi
 
 case_congestion_core_copa_with_customized_parameters()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "Copa with customized parameters (delta=0.5, ai_unit=5.0) ...\c"
@@ -204,6 +234,9 @@ fi
 
 case_congestion_core_low_delay_settings()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 
 clear_log
@@ -223,6 +256,9 @@ fi
 
 case_congestion_core_spurious_loss_detect_on()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 
 clear_log
@@ -261,6 +297,9 @@ fi
 
 case_congestion_core__3_percent_loss()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "3% loss ...\c"
@@ -278,6 +317,9 @@ fi
 
 case_congestion_core__10_percent_loss()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 result=`${CLIENT_BIN} -s 10240000 -t 5 -l e -E -d 100|grep ">>>>>>>> pass"`
@@ -451,11 +493,6 @@ else
     case_print_result "lost_data_packet_congestion_event" "fail"
 fi
 grep_err_log
-}
-
-case_test_group_setup()
-{
-    case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
 }
 
 case_test_case "BBR" --id native --mode self-reporting --run case_congestion_core_BBR

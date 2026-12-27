@@ -11,6 +11,7 @@ apply to repository changes.
 
 - `include/xquic/`: public XQUIC and HTTP/3 API.
 - `src/common/`: shared data structures, memory helpers, logging, and utilities.
+  See the [multipath qlog contract](multipath-qlog.md) for event ownership and export.
 - `src/transport/`: QUIC engine, connections, streams, packets, recovery, and
   transport extensions.
 - `src/tls/`: TLS integration, with backend-specific adapters under
@@ -85,6 +86,7 @@ revision when a dependent protocol targets that exact version.
 | Protocol or capability | Governing draft | Primary implementation |
 |------------------------|-----------------|------------------------|
 | Reliable Stream Reset | [Implemented draft and applicable sections](transport/reliable-stream-reset.md#scope-and-authority) | `src/transport/xqc_stream.*`, frame and recovery paths |
+| QUIC receive timestamps | [Receive Timestamps `-04`, Sections 4–6.1](https://www.ietf.org/archive/id/draft-ietf-quic-receive-ts-04.html#section-4) | `src/transport/xqc_recv_timestamps_info.*`, ACK and PATH_ACK frame handling, transport parameters |
 | WebTransport over HTTP/3 | [Native and compatibility draft bindings](webtransport/protocol.md#scope-and-authority) | `src/webtransport/` |
 | Multipath QUIC | [Draft `-10` for the negotiated XQUIC version](https://datatracker.ietf.org/doc/html/draft-ietf-quic-multipath-10) | `src/transport/xqc_multipath.*`, `src/transport/scheduler/`, and `src/transport/reinjection_control/` |
 | MoQ Transport | [Draft-22 endpoint contract](moq/moqt-protocol.md) and [draft-05 media compatibility](moq/legacy-video.md#version-and-media-selection) | Optional `moq/` and `include/moq/`, enabled with `XQC_ENABLE_MOQ` |
@@ -122,6 +124,12 @@ vi64. Legacy `moq/moq_transport/` retains its draft-05 behavior. The separate
 owning cross-session routes and delivery mappings without accessing private
 Session state. Its public API is `include/moq/xqc_moqt_relay.h`. See the
 [Relay specification](moq/moqt-relay.md).
+
+For [Native QUIC startup](moq/moqt-protocol.md#moqt-0rtt-negotiation),
+MoQT owns the opt-in policy and defers SETUP until a control stream can
+open. TLS checks whether the ticket permits early data for the chosen ALPN.
+QUIC owns stream credit notifications, STREAMS_BLOCKED frames, and replay
+of buffered stream bytes under the current flow control limits.
 
 Optional MoQT-over-WebTransport binds to an established WT session through a
 protocol-independent private WT callback binding. Stream/datagram operations

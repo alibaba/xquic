@@ -2,6 +2,7 @@
 """Run the demo client with explicit protocols against one dual-ALPN demo."""
 
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -11,6 +12,16 @@ import time
 
 
 SERVER_CLOSE_TIMEOUT = 5
+
+
+def check_timestamps(publisher, subscriber):
+    for kind in ("video", "audio"):
+        fields = r"seq_num:(\d+), timestamp_us:(\d+)"
+        sent = re.findall("sent " + kind + " " + fields, publisher)
+        received = re.findall(fields + r", [^\n]*?" + kind + "_len:", subscriber)
+        assert sent and received, (kind, publisher, subscriber)
+        assert sorted(received) == sorted(sent), (kind, sent, received)
+        print("LOC {} timestamps matched: {}".format(kind, received))
 
 
 def run(build, mode):
@@ -103,7 +114,7 @@ def run(build, mode):
             assert "alpn:{},".format(alpn) in output, output
         assert output.count("moqt ready:server") == 1, output
         assert "on_session_setup" in output, output
-        assert "video_len:" in output and "audio_len:" in output, output
+        check_timestamps((work / "05/client.stdout").read_text(), output)
     elif mode == "setup-errors":
         assert output.count("handshake alpn:moqt-22 legacy_session:0") == 6, output
         assert "moqt ready:server" not in output, output

@@ -13,6 +13,14 @@ groups:
   runner: tests/case_test/demo/hq.sh
   execution: implemented
   port_offset: 120
+- id: demo.mini
+  module: demo
+  submodule: mini
+  source_paths:
+  - mini/*
+  runner: tests/case_test/demo/mini.sh
+  execution: implemented
+  port_offset: 210
 - id: transport.core
   module: transport
   source_paths:
@@ -122,6 +130,8 @@ groups:
   - src/common/*
   - src/common/utils/*
   - scripts/qlog_parser.py
+  - scripts/qlog_multipath.py
+  - tests/test_qlog_multipath.py
   runner: tests/case_test/observability/qlog.sh
   port_offset: 110
 - id: moq.core

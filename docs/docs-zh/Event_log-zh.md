@@ -214,8 +214,8 @@ xqc_log_event(log, 事件类型, 事件相关参数);
   mso-border-top-alt:solid #D9D9D9 .75pt;mso-border-left-alt:solid #D9D9D9 .75pt;
   mso-border-alt:solid #D9D9D9 .75pt;padding:.75pt .75pt .75pt .75pt;
   height:24.25pt'>
-  <p class=MsoNormal><span lang=EN-US>xqc_packet_in_t *packet_in,
-  xqc_packet_number_t high, xqc_packet_number_t low</span></p>
+  <p class=MsoNormal><span lang=EN-US>const xqc_ack_info_t *ack,
+  const xqc_packet_out_t *newly_acked</span></p>
   </td>
  </tr>
  <tr style='mso-yfti-irow:13;height:24.25pt'>
@@ -721,8 +721,12 @@ xqc_log_implement(log, 事件类型, func, 日志格式, 打印参数);
 >
 > 过滤特定连接：grep "|scid:所属连接的scid|"
 
-#### 后处理将日志转换为qlog格式
+#### 将事件日志转换为 qlog JSON
 
-通过python等脚本语言将日志格式转变为qlog规范中定义的格式(.qlog) --- todo
+使用 [qlog_parser.py](../../scripts/qlog_parser.py) 将事件日志转换为 qlog JSON。
+可通过 `--clog` 指定客户端日志，通过 `--slog` 指定服务端日志，也可以同时指定两者。
+命令示例见 [JSON 格式转换](Features-zh.md#json-格式转换)。
 
-借助 [qvis](https://qvis.quictools.info/#/files) （一个针对qlog规范的可视化工具）解析.qlog文件，方便使用者分析学习xquic的传输过程。
+脚本输出的 `qlog_version` 为 `0.4`，参见 [draft-ietf-quic-qlog-main-schema-07 第 3 节](https://www.ietf.org/archive/id/draft-ietf-quic-qlog-main-schema-07.html#section-3)。
+脚本仅转换 `connectivity`、`quic`、`recovery` 和 `h3` 中的部分事件和字段，
+不转换 `security` 和 `qpack` 事件。具体支持的事件见脚本中的 `parse_line()`。

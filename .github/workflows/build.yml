@@ -70,6 +70,7 @@ jobs:
             libcunit1-dev \
             libcunit1-doc \
             libevent-dev \
+            python3-cryptography \
             python3-lxml \
             python3-pip \
             gcovr
@@ -247,6 +248,7 @@ jobs:
             libcunit1-doc \
             libevent-dev \
             openssl \
+            python3-cryptography \
             psmisc
 
     - name: Build BabaSSL

@@ -25,8 +25,12 @@
 /* RFC 9000 Section 18.2: values of 2^14 or greater are invalid */
 #define XQC_MAX_ACK_DELAY                   (1ULL << 14)
 
-/* draft-smith-quic-receive-ts-01: receive_timestamps_exponent above 20 is invalid */
-#define XQC_MAX_RECEIVE_TIMESTAMPS_EXPONENT     20
+static size_t
+xqc_varint_param_len(xqc_transport_param_id_t id, uint64_t value)
+{
+    size_t len = xqc_put_varint_len(value);
+    return xqc_put_varint_len(id) + xqc_put_varint_len(len) + len;
+}
 
 static inline uint16_t
 xqc_get_uint16(const uint8_t *p)
@@ -230,18 +234,27 @@ xqc_transport_params_calc_length(const xqc_transport_params_t *params,
 #endif
 
     if (params->extended_ack_features) {
-        len += xqc_put_varint_len(XQC_TRANSPORT_PARAM_EXTENDED_ACK_FEATURES) +
-               xqc_put_varint_len(xqc_put_varint_len(params->extended_ack_features)) +
-               xqc_put_varint_len(params->extended_ack_features);
-        if (params->max_receive_timestamps_per_ack) {
-            len += xqc_put_varint_len(XQC_TRANSPORT_PARAM_MAX_RECEIVE_TIMESTAMPS_PER_ACK) +
-                    xqc_put_varint_len(xqc_put_varint_len(params->max_receive_timestamps_per_ack)) +
-                    xqc_put_varint_len(params->max_receive_timestamps_per_ack);
+        len += xqc_varint_param_len(XQC_TRANSPORT_PARAM_EXTENDED_ACK_FEATURES,
+                                    params->extended_ack_features);
+        if (params->legacy_max_timestamps) {
+            len += xqc_varint_param_len(
+                XQC_TRANSPORT_PARAM_LEGACY_MAX_TIMESTAMPS,
+                params->legacy_max_timestamps);
         }
+        if (params->legacy_ts_exponent) {
+            len += xqc_varint_param_len(XQC_TRANSPORT_PARAM_LEGACY_TS_EXPONENT,
+                                        params->legacy_ts_exponent);
+        }
+    }
+
+    if (params->max_receive_timestamps_per_ack) {
+        len += xqc_varint_param_len(
+            XQC_TRANSPORT_PARAM_MAX_RECEIVE_TIMESTAMPS_PER_ACK,
+            params->max_receive_timestamps_per_ack);
         if (params->receive_timestamps_exponent) {
-            len += xqc_put_varint_len(XQC_TRANSPORT_PARAM_RECEIVE_TIMESTAMPS_EXPONENT) +
-                    xqc_put_varint_len(xqc_put_varint_len(params->receive_timestamps_exponent)) +
-                    xqc_put_varint_len(params->receive_timestamps_exponent);
+            len += xqc_varint_param_len(
+                XQC_TRANSPORT_PARAM_RECEIVE_TIMESTAMPS_EXPONENT,
+                params->receive_timestamps_exponent);
         }
     }
 
@@ -498,13 +511,25 @@ xqc_encode_transport_params(const xqc_transport_params_t *params,
     if (params->extended_ack_features) {
         p = xqc_put_varint_param(p, XQC_TRANSPORT_PARAM_EXTENDED_ACK_FEATURES,
                                  params->extended_ack_features);
-        if (params->max_receive_timestamps_per_ack) {
-            p = xqc_put_varint_param(p, XQC_TRANSPORT_PARAM_MAX_RECEIVE_TIMESTAMPS_PER_ACK,
-                                    params->max_receive_timestamps_per_ack);
+        if (params->legacy_max_timestamps) {
+            p = xqc_put_varint_param(p,
+                                     XQC_TRANSPORT_PARAM_LEGACY_MAX_TIMESTAMPS,
+                                     params->legacy_max_timestamps);
         }
+        if (params->legacy_ts_exponent) {
+            p = xqc_put_varint_param(p, XQC_TRANSPORT_PARAM_LEGACY_TS_EXPONENT,
+                                     params->legacy_ts_exponent);
+        }
+    }
+
+    if (params->max_receive_timestamps_per_ack) {
+        p = xqc_put_varint_param(
+            p, XQC_TRANSPORT_PARAM_MAX_RECEIVE_TIMESTAMPS_PER_ACK,
+            params->max_receive_timestamps_per_ack);
         if (params->receive_timestamps_exponent) {
-            p = xqc_put_varint_param(p, XQC_TRANSPORT_PARAM_RECEIVE_TIMESTAMPS_EXPONENT,
-                                    params->receive_timestamps_exponent);
+            p = xqc_put_varint_param(
+                p, XQC_TRANSPORT_PARAM_RECEIVE_TIMESTAMPS_EXPONENT,
+                params->receive_timestamps_exponent);
         }
     }
 
@@ -850,68 +875,70 @@ xqc_decode_fec_max_symbols_num(xqc_transport_params_t *params, xqc_transport_par
     XQC_DECODE_VINT_VALUE(&params->fec_max_symbols_num, p, end);
 }
 
+/*
+ * Read a FEC scheme list: the number of schemes, then each scheme, every one
+ * a varint. A list that ends early is malformed; a scheme this endpoint does
+ * not support is skipped.
+ */
 static xqc_int_t
-xqc_decode_encoder_schemes(xqc_transport_params_t *params, xqc_transport_params_type_t exttype,
-    const uint8_t *p, const uint8_t *end, uint64_t param_type, uint64_t param_len)
+xqc_decode_fec_schemes(const uint8_t *p, const uint8_t *end,
+                       xqc_fec_schemes_e *schemes, xqc_int_t *schemes_num)
 {
-    int         vlen;
-    uint64_t    schemes_len, curr_scheme;
-    xqc_int_t   i, tmp_len;
-    
-    tmp_len = 0;
-    schemes_len = curr_scheme = 0;
-    vlen = xqc_vint_read(p, end, &schemes_len);
-    
-    if (schemes_len < 0 || schemes_len > XQC_FEC_MAX_SCHEME_NUM) {
+    uint64_t  count, scheme, i;
+    xqc_int_t num = 0;
+    int       vlen;
+
+    vlen = xqc_vint_read(p, end, &count);
+    if (vlen < 0 || count > XQC_FEC_MAX_SCHEME_NUM) {
         return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
     }
-
-    params->fec_encoder_schemes_num = schemes_len;
     p += vlen;
 
-    for (i = 0; i < schemes_len; i++) {
-        vlen = xqc_vint_read(p, end, &curr_scheme);
-        if (xqc_set_fec_scheme(curr_scheme, &params->fec_encoder_schemes[tmp_len]) == XQC_OK) {
-            tmp_len++;
+    for (i = 0; i < count; i++) {
+        vlen = xqc_vint_read(p, end, &scheme);
+        if (vlen < 0) {
+            return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
         }
         p += vlen;
+
+        if (xqc_set_fec_scheme(scheme, &schemes[num]) == XQC_OK) {
+            num++;
+        }
     }
 
-    params->enable_encode_fec = 1;
-    params->fec_encoder_schemes_num = tmp_len;
+    *schemes_num = num;
     return XQC_OK;
 }
 
 static xqc_int_t
-xqc_decode_decoder_schemes(xqc_transport_params_t *params, xqc_transport_params_type_t exttype,
-    const uint8_t *p, const uint8_t *end, uint64_t param_type, uint64_t param_len)
+xqc_decode_encoder_schemes(xqc_transport_params_t     *params,
+                           xqc_transport_params_type_t exttype,
+                           const uint8_t *p, const uint8_t *end,
+                           uint64_t param_type, uint64_t param_len)
 {
-    int      vlen;
-    uint64_t schemes_len, curr_scheme;
-    xqc_int_t i, tmp_len;
-
-    tmp_len = 0;
-    schemes_len = curr_scheme = 0;
-    vlen = xqc_vint_read(p, end, &schemes_len);
-
-    if (schemes_len < 0 || schemes_len > XQC_FEC_MAX_SCHEME_NUM) {
-        return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
+    xqc_int_t ret = xqc_decode_fec_schemes(p, end, params->fec_encoder_schemes,
+                                           &params->fec_encoder_schemes_num);
+    if (ret != XQC_OK) {
+        return ret;
     }
 
-    params->fec_decoder_schemes_num = schemes_len;
-    p += vlen;
+    params->enable_encode_fec = 1;
+    return XQC_OK;
+}
 
-    for (i = 0; i < schemes_len; i++) {
-        vlen = xqc_vint_read(p, end, &curr_scheme);
-        if (xqc_set_fec_scheme(curr_scheme, &params->fec_decoder_schemes[tmp_len]) == XQC_OK) {
-            tmp_len++;
-        }
-        p += vlen;
+static xqc_int_t
+xqc_decode_decoder_schemes(xqc_transport_params_t     *params,
+                           xqc_transport_params_type_t exttype,
+                           const uint8_t *p, const uint8_t *end,
+                           uint64_t param_type, uint64_t param_len)
+{
+    xqc_int_t ret = xqc_decode_fec_schemes(p, end, params->fec_decoder_schemes,
+                                           &params->fec_decoder_schemes_num);
+    if (ret != XQC_OK) {
+        return ret;
     }
 
     params->enable_decode_fec = 1;
-    params->fec_decoder_schemes_num = tmp_len;
-
     return XQC_OK;
 }
 #endif
@@ -922,24 +949,40 @@ static xqc_int_t xqc_decode_extended_ack_features(xqc_transport_params_t *params
     XQC_DECODE_VINT_VALUE(&params->extended_ack_features, p, end);
 }
 
-static xqc_int_t xqc_decode_max_receive_timestamps_per_ack(xqc_transport_params_t *params, xqc_transport_params_type_t exttype,
-    const uint8_t *p, const uint8_t *end, uint64_t param_type, uint64_t param_len)
+static xqc_int_t
+xqc_decode_timestamp_param(xqc_transport_params_t     *params,
+                           xqc_transport_params_type_t exttype,
+                           const uint8_t *p, const uint8_t *end,
+                           uint64_t param_type, uint64_t param_len)
 {
-    ssize_t nread = xqc_vint_read(p, end, &params->max_receive_timestamps_per_ack);
-    /* [TRANSPORT] Values above 20 are invalid */
-    if (nread < 0 || params->max_receive_timestamps_per_ack > XQC_MAX_RECEIVE_TIMESTAMPS_PER_ACK) {
+    uint64_t value;
+    int      len = xqc_vint_read(p, end, &value);
+    if (len < 0 || (uint64_t)len != param_len) {
         return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
     }
-    return XQC_OK;
-}
 
-static xqc_int_t xqc_decode_receive_timestamps_exponent(xqc_transport_params_t *params, xqc_transport_params_type_t exttype,
-    const uint8_t *p, const uint8_t *end, uint64_t param_type, uint64_t param_len)
-{
-    size_t nread = xqc_vint_read(p, end, &params->receive_timestamps_exponent);
-    /* [TRANSPORT] Values above 20 are invalid */
-    if (nread < 0 || params->receive_timestamps_exponent > XQC_MAX_RECEIVE_TIMESTAMPS_EXPONENT) {
-        return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
+    switch (param_type) {
+    case XQC_TRANSPORT_PARAM_LEGACY_MAX_TIMESTAMPS:
+        params->legacy_max_timestamps = value;
+        break;
+    case XQC_TRANSPORT_PARAM_LEGACY_TS_EXPONENT:
+        if (value > XQC_MAX_RECEIVE_TIMESTAMPS_EXPONENT) {
+            return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
+        }
+        params->legacy_ts_exponent = value;
+        break;
+    case XQC_TRANSPORT_PARAM_MAX_RECEIVE_TIMESTAMPS_PER_ACK:
+        if (params->max_receive_timestamps_per_ack != XQC_MAX_UINT64_VALUE) {
+            return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
+        }
+        params->max_receive_timestamps_per_ack = value;
+        break;
+    case XQC_TRANSPORT_PARAM_RECEIVE_TIMESTAMPS_EXPONENT:
+        if (params->receive_timestamps_exponent != XQC_MAX_UINT64_VALUE) {
+            return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
+        }
+        params->receive_timestamps_exponent = value;
+        break;
     }
     return XQC_OK;
 }
@@ -997,8 +1040,7 @@ typedef enum {
     XQC_TP_DECODER_FEC_MAX_SYMBOL_NUM_PARSER           ,
 #endif
     XQC_TP_EXTENDED_ACK_FEATURES_PARSER                ,
-    XQC_TP_MAX_RECEIVE_TIMESTAMPS_PER_ACK_PARSER       ,
-    XQC_TP_RECEIVE_TIMESTAMPS_EXPONENT_PARSER          ,
+    XQC_TP_TIMESTAMP_PARSER,
     XQC_TP_DECODER_NO_CRYPTO                           ,
     XQC_TP_DECODER_PMTUD_OPTIONS                       ,
     XQC_TP_DECODER_UNKNOWN                             
@@ -1038,8 +1080,7 @@ xqc_trans_param_decode_func xqc_trans_param_decode_func_list[] = {
     xqc_decode_fec_max_symbols_num,
 #endif
     xqc_decode_extended_ack_features,
-    xqc_decode_max_receive_timestamps_per_ack,
-    xqc_decode_receive_timestamps_exponent,
+    xqc_decode_timestamp_param,
     xqc_decode_no_crypto,
     xqc_decode_enable_pmtud,
 };
@@ -1100,12 +1141,12 @@ xqc_trans_param_get_index(uint64_t param_type)
 
     case XQC_TRANSPORT_PARAM_EXTENDED_ACK_FEATURES:
         return XQC_TP_EXTENDED_ACK_FEATURES_PARSER;
-    
+
+    case XQC_TRANSPORT_PARAM_LEGACY_MAX_TIMESTAMPS:
+    case XQC_TRANSPORT_PARAM_LEGACY_TS_EXPONENT:
     case XQC_TRANSPORT_PARAM_MAX_RECEIVE_TIMESTAMPS_PER_ACK:
-        return XQC_TP_MAX_RECEIVE_TIMESTAMPS_PER_ACK_PARSER;
-    
     case XQC_TRANSPORT_PARAM_RECEIVE_TIMESTAMPS_EXPONENT:
-        return XQC_TP_RECEIVE_TIMESTAMPS_EXPONENT_PARSER;
+        return XQC_TP_TIMESTAMP_PARSER;
 
     case XQC_TRANSPORT_PARAM_NO_CRYPTO:
         return XQC_TP_DECODER_NO_CRYPTO;
@@ -1232,8 +1273,11 @@ xqc_decode_transport_params(xqc_transport_params_t *params,
     params->fec_decoder_schemes_num = 0;
 
     params->extended_ack_features = 0;
-    params->max_receive_timestamps_per_ack = 0;
-    params->receive_timestamps_exponent = 0;
+    params->legacy_max_timestamps = 0;
+    params->legacy_ts_exponent = 0;
+    /* A value outside the QUIC varint domain distinguishes absent from 0. */
+    params->max_receive_timestamps_per_ack = XQC_MAX_UINT64_VALUE;
+    params->receive_timestamps_exponent = XQC_MAX_UINT64_VALUE;
 
     params->close_dgram_redundancy = XQC_RED_NOT_USE;
     params->enable_pmtud = 0;
@@ -1246,6 +1290,21 @@ xqc_decode_transport_params(xqc_transport_params_t *params,
     }
 
     if (end != p) {
+        return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
+    }
+
+    /* draft-ietf-quic-receive-ts-04, Section 6: order is immaterial. */
+    if (params->max_receive_timestamps_per_ack == XQC_MAX_UINT64_VALUE) {
+        params->max_receive_timestamps_per_ack = 0;
+    }
+    if (!params->max_receive_timestamps_per_ack
+        || params->receive_timestamps_exponent == XQC_MAX_UINT64_VALUE)
+    {
+        params->receive_timestamps_exponent = 0;
+
+    } else if (params->receive_timestamps_exponent
+               > XQC_MAX_RECEIVE_TIMESTAMPS_EXPONENT)
+    {
         return -XQC_TLS_MALFORMED_TRANSPORT_PARAM;
     }
 

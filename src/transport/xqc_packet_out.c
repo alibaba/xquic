@@ -20,6 +20,11 @@
 #include "src/transport/xqc_packet_out.h"
 #include "src/transport/xqc_cid.h"
 
+static xqc_int_t xqc_generate_new_scid(xqc_connection_t *conn, uint64_t path_id,
+                                       xqc_cid_t *cid);
+static inline xqc_packet_out_t *
+xqc_write_packet_for_stream(xqc_connection_t *conn, xqc_pkt_type_t pkt_type,
+                            unsigned need, xqc_stream_t *stream);
 
 xqc_packet_out_t *
 xqc_packet_out_create(size_t po_buf_size)
@@ -157,6 +162,9 @@ xqc_packet_out_copy(xqc_packet_out_t *dst, xqc_packet_out_t *src)
 
     /* pointers should carefully assigned in xqc_packet_out_copy */
     dst->po_buf = po_buf;
+    /* the buffer stays dst's, with its capacity and packet size */
+    dst->po_buf_cap = cap;
+    dst->po_buf_size = size;
     xqc_memcpy(dst->po_buf, src->po_buf, src->po_used_size);
     if (src->po_ppktno) {
         dst->po_ppktno = dst->po_buf + (src->po_ppktno - src->po_buf);
@@ -369,8 +377,9 @@ error:
     return NULL;
 }
 
-xqc_packet_out_t *
-xqc_write_packet_for_stream(xqc_connection_t *conn, xqc_pkt_type_t pkt_type, unsigned need, xqc_stream_t *stream)
+static inline xqc_packet_out_t *
+xqc_write_packet_for_stream(xqc_connection_t *conn, xqc_pkt_type_t pkt_type,
+                            unsigned need, xqc_stream_t *stream)
 {
     int ret;
     xqc_packet_out_t *packet_out;
@@ -418,6 +427,12 @@ xqc_write_ack_to_one_packet(xqc_connection_t *conn, xqc_packet_out_t *packet_out
                             &has_gap, &largest_ack);
     if (ret < 0) {
         goto error;
+    }
+
+    if (conn->conn_settings.extended_ack_features) {
+        ret += xqc_append_ack_timestamps(conn, packet_out, ret, path,
+                                         &pn_ctl->ctl_recv_record[pns],
+                                         largest_ack);
     }
 
     xqc_log(conn->log, XQC_LOG_DEBUG, "|ack_size:%ui|path:%ui|path_largest_recv:%ui|frame_largest_recv:%ui|", 
@@ -682,16 +697,14 @@ xqc_write_ack_or_mp_ack_or_ext_ack_to_packets(xqc_connection_t *conn)
             }
 
             /* Acknowledgements of Initial and Handshake packets MUST be carried using ACK frames */
-            if (pkt_type > XQC_PTYPE_HSK && conn->enable_multipath == XQC_CONN_MP_ENABLED) {
-                is_mp_ack = 1;
-            } else if ((conn->conn_settings.extended_ack_features & XQC_ACK_EXT_FEATURE_BIT_RECV_TS)
-                        && pns == XQC_PNS_APP_DATA
-                        && xqc_recv_timestamps_info_length(path->recv_ts_info) > 0)
-            {
-                /* ENC count is not supported */
-                is_ext_ack = 1;
-            }
-            
+            is_mp_ack = pns == XQC_PNS_APP_DATA
+                        && conn->enable_multipath == XQC_CONN_MP_ENABLED;
+            is_ext_ack
+                = pns == XQC_PNS_APP_DATA && !is_mp_ack
+                  && conn->conn_settings.extended_ack_features
+                  && !conn->remote_settings.max_receive_timestamps_per_ack
+                  && xqc_recv_timestamps_info_length(path->recv_ts_info);
+
 path_buffer:
             /* Try to attach ack or mp_ack to packet_out in path_buffer */
             xqc_list_for_each_safe(pos, next, &path->path_schedule_buf[XQC_SEND_TYPE_NORMAL]) {
@@ -1367,6 +1380,7 @@ xqc_write_stream_frame_to_packet(xqc_connection_t *conn,
         xqc_maybe_recycle_packet_out(packet_out, conn);
         return n_written;
     }
+    xqc_log_mp_frame(conn, packet_out, NULL, .type = XQC_FRAME_STREAM);
     stream->stream_send_offset += *send_data_written;
     stream->stream_conn->conn_flow_ctl.fc_data_sent += *send_data_written;
     packet_out->po_used_size += n_written;
@@ -1481,28 +1495,46 @@ xqc_write_handshake_done_frame_to_packet(xqc_connection_t *conn)
 }
 
 
-xqc_int_t
-xqc_write_new_conn_id_frame_to_packet(xqc_connection_t *conn, uint64_t retire_prior_to)
+static xqc_int_t
+xqc_generate_new_scid(xqc_connection_t *conn, uint64_t path_id, xqc_cid_t *cid)
 {
-    xqc_int_t           ret = XQC_ERROR;
-    xqc_packet_out_t   *packet_out = NULL;
-    xqc_cid_t           new_conn_cid;
-    uint8_t             sr_token[XQC_STATELESS_RESET_TOKENLEN];
     xqc_cid_set_inner_t *inner_set;
+    uint64_t             seq_num;
 
-    inner_set = xqc_get_path_cid_set(&conn->scid_set, XQC_INITIAL_PATH_ID);
-
+    inner_set = xqc_get_path_cid_set(&conn->scid_set, path_id);
     if (!inner_set) {
         return -XQC_EGENERATE_CID;
     }
 
-    /* only reserve bits for server side */
-    inner_set->largest_scid_seq_num++;
-    if (XQC_OK != xqc_generate_cid(conn->engine, &conn->scid_set.user_scid, &new_conn_cid,
-                                   inner_set->largest_scid_seq_num))
+    /* Retirement can empty a path without resetting its sequence space. */
+    seq_num = inner_set->largest_scid_seq_num;
+    if (inner_set->cid_ever_inserted) {
+        seq_num++;
+    }
+
+    if (xqc_generate_cid(conn->engine, &conn->scid_set.user_scid, cid, seq_num)
+        != XQC_OK)
     {
         xqc_log(conn->log, XQC_LOG_WARN, "|generate cid error|");
         return -XQC_EGENERATE_CID;
+    }
+
+    inner_set->largest_scid_seq_num = seq_num;
+    return XQC_OK;
+}
+
+xqc_int_t
+xqc_write_new_conn_id_frame_to_packet(xqc_connection_t *conn,
+                                      uint64_t          retire_prior_to)
+{
+    xqc_int_t         ret;
+    xqc_packet_out_t *packet_out = NULL;
+    xqc_cid_t         new_conn_cid;
+    uint8_t           sr_token[XQC_STATELESS_RESET_TOKENLEN];
+
+    ret = xqc_generate_new_scid(conn, XQC_INITIAL_PATH_ID, &new_conn_cid);
+    if (ret != XQC_OK) {
+        return ret;
     }
 
     /* generate stateless reset token */
@@ -1644,6 +1676,9 @@ xqc_write_path_challenge_frame_to_packet(xqc_connection_t *conn,
                     path->app_path_status, 
                     xqc_frame_type_2_str(conn->engine, packet_out->po_frame_types));
             packet_out->po_used_size += ret;
+            xqc_log_event(conn->log, CON_PATH_STATUS_UPDATED, path,
+                          XQC_LOG_LOCAL_EVENT, path->app_path_status,
+                          path->app_path_status_send_seq_num);
         }        
     }
 
@@ -1831,6 +1866,11 @@ xqc_write_ack_mp_to_one_packet(xqc_connection_t *conn, xqc_path_ctx_t *path,
     if (ret < 0) {
         goto error;
     }
+    if (conn->conn_settings.extended_ack_features) {
+        ret += xqc_append_ack_timestamps(conn, packet_out, ret, path,
+                                         &pn_ctl->ctl_recv_record[pns],
+                                         largest_ack);
+    }
     xqc_log(conn->log, XQC_LOG_DEBUG, "|path:%ui|ack_size:%ui|", path->path_id, ret);
 
     packet_out->po_ack_offset = packet_out->po_used_size;
@@ -1918,6 +1958,8 @@ xqc_write_path_status_frame_to_packet(xqc_connection_t *conn, xqc_path_ctx_t *pa
     packet_out->po_used_size += ret;
     xqc_send_queue_move_to_high_pri(&packet_out->po_list, conn->conn_send_queue);
 
+    xqc_log_event(conn->log, CON_PATH_STATUS_UPDATED, path, XQC_LOG_LOCAL_EVENT,
+                  path->app_path_status, path->app_path_status_send_seq_num);
     xqc_log(conn->log, XQC_LOG_DEBUG, "|status=%d|", path->app_path_status);
 
     return XQC_OK;
@@ -1952,25 +1994,10 @@ xqc_write_mp_new_conn_id_frame_to_packet(xqc_connection_t *conn, uint64_t retire
     xqc_packet_out_t    *packet_out = NULL;
     xqc_cid_t            new_conn_cid;
     uint8_t              sr_token[XQC_STATELESS_RESET_TOKENLEN];
-    xqc_cid_set_inner_t *inner_set;
 
-    inner_set = xqc_get_path_cid_set(&conn->scid_set, path_id);
-
-    if (!inner_set) {
-        return -XQC_EGENERATE_CID;
-    }
-
-    if (path_id == XQC_INITIAL_PATH_ID
-        || ((inner_set->unused_cnt + inner_set->used_cnt + inner_set->retired_cnt) > 0))
-    {
-        inner_set->largest_scid_seq_num++; 
-    }
-    
-    if (XQC_OK != xqc_generate_cid(conn->engine, &conn->scid_set.user_scid, &new_conn_cid,
-                                   inner_set->largest_scid_seq_num))
-    {
-        xqc_log(conn->log, XQC_LOG_WARN, "|generate cid error|");
-        return -XQC_EGENERATE_CID;
+    ret = xqc_generate_new_scid(conn, path_id, &new_conn_cid);
+    if (ret != XQC_OK) {
+        return ret;
     }
 
     /* generate stateless reset token */
@@ -2010,6 +2037,9 @@ xqc_write_mp_new_conn_id_frame_to_packet(xqc_connection_t *conn, uint64_t retire
         xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_gen_mp_new_conn_id_frame error|");
         goto error;
     }
+    xqc_log_mp_frame(conn, packet_out, NULL,
+                     .type = XQC_FRAME_MP_NEW_CONNECTION_ID, .path_id = path_id,
+                     .cid = &new_conn_cid, .retire_prior_to = retire_prior_to);
     packet_out->po_used_size += ret;
     packet_out->po_new_cid_seq = new_conn_cid.cid_seq_num;
     packet_out->po_new_cid_path = path_id;
@@ -2085,6 +2115,9 @@ xqc_write_mp_retire_conn_id_frame_to_packet(xqc_connection_t *conn, uint64_t seq
         xqc_maybe_recycle_packet_out(packet_out, conn);
         return ret;
     }
+    xqc_log_mp_frame(conn, packet_out, NULL,
+                     .type = XQC_FRAME_MP_RETIRE_CONNECTION_ID,
+                     .path_id = path_id, .sequence = seq_num);
 
     packet_out->po_used_size += ret;
     xqc_send_queue_move_to_high_pri(&packet_out->po_list, conn->conn_send_queue);
@@ -2110,6 +2143,8 @@ xqc_write_max_path_id_to_packet(xqc_connection_t *conn, uint64_t max_path_id)
         xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_gen_max_streams_frame error|");
         goto error;
     }
+    xqc_log_mp_frame(conn, packet_out, NULL, .type = XQC_FRAME_MAX_PATH_ID,
+                     .maximum = max_path_id);
     packet_out->po_used_size += ret;
     xqc_send_queue_move_to_high_pri(&packet_out->po_list, conn->conn_send_queue);
     xqc_log(conn->log, XQC_LOG_DEBUG, "|max_path_id:%ui|", max_path_id);

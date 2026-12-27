@@ -645,6 +645,8 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite, "xqc_test_murmur_hash2", xqc_test_murmur_hash2)
         || !CU_add_test(pSuite, "xqc_test_murmur_hash2_high_bytes",
                         xqc_test_murmur_hash2_high_bytes)
+        || !CU_add_test(pSuite, "xqc_test_md5_rfc1321_vectors",
+                        xqc_test_md5_rfc1321_vectors)
         || !CU_add_test(pSuite, "xqc_test_sprintf_counted_string",
                         xqc_test_sprintf_counted_string)
         || !CU_add_test(pSuite, "xqc_test_vint", xqc_test_vint)

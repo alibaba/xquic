@@ -1069,6 +1069,87 @@ xqc_test_murmur_hash2_high_bytes(void)
     CU_ASSERT_EQUAL(xqc_murmur_hash2(high, 4), 0x26de7447U);
 }
 
+/* the MD5 of len bytes of data, given to xqc_md5_update() step at a time */
+static void
+xqc_test_md5_hex(const u_char *data, size_t len, size_t step, char hex[33])
+{
+    static const char hexdig[] = "0123456789abcdef";
+    xqc_md5_t         ctx;
+    u_char            digest[16];
+    size_t            off, n;
+
+    xqc_md5_init(&ctx);
+    for (off = 0; off < len; off += n) {
+        n = xqc_min(step, len - off);
+        xqc_md5_update(&ctx, data + off, n);
+    }
+    xqc_md5_final(digest, &ctx);
+
+    for (n = 0; n < 16; n++) {
+        hex[2 * n] = hexdig[digest[n] >> 4];
+        hex[2 * n + 1] = hexdig[digest[n] & 0x0f];
+    }
+    hex[32] = '\0';
+}
+
+/*
+ * The test suite of RFC 1321 Appendix A.5, then runs of "a" on both sides
+ * of the lengths at which the padding takes one more block, 56 and 120
+ * bytes, and of the block length, whose digests are those of Python's
+ * hashlib.md5. Each input goes in at once, a byte at a time, and 7 bytes at
+ * a time, across the blocks.
+ */
+void
+xqc_test_md5_rfc1321_vectors(void)
+{
+    static const struct {
+        const char *data;
+        size_t      a_len;
+        const char *md5;
+    } vectors[] = {
+        {"", 0, "d41d8cd98f00b204e9800998ecf8427e"},
+        {"a", 0, "0cc175b9c0f1b6a831c399e269772661"},
+        {"abc", 0, "900150983cd24fb0d6963f7d28e17f72"},
+        {"message digest", 0, "f96b697d7cb7938d525a2f31aaf161d0"},
+        {"abcdefghijklmnopqrstuvwxyz", 0, "c3fcd3d76192e4007dfb496cca67e13b"},
+        {"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 0,
+         "d174ab98d277d9f5a5611c2c9f419d9f"},
+        {"1234567890123456789012345678901234567890"
+         "1234567890123456789012345678901234567890",
+         0, "57edf4a22be3c955ac49da2e2107b67a"},
+        {NULL, 55, "ef1772b6dff9a122358552954ad0df65"},
+        {NULL, 56, "3b0c8ac703f828b04c6c197006d17218"},
+        {NULL, 57, "652b906d60af96844ebd21b674f35e93"},
+        {NULL, 63, "b06521f39153d618550606be297466d5"},
+        {NULL, 64, "014842d480b571495a4a0363793f7367"},
+        {NULL, 65, "c743a45e0d2e6a95cb859adae0248435"},
+        {NULL, 119, "8a7bd0732ed6a28ce75f6dabc90e1613"},
+        {NULL, 120, "5f61c0ccad4cac44c75ff505e1f1e537"},
+        {NULL, 128, "e510683b3f5ffe4093d021808bc6ff70"},
+    };
+    static const size_t steps[] = {SIZE_MAX, 1, 7};
+    u_char              a_run[128];
+    char                hex[33];
+    const u_char       *data;
+    size_t              len;
+
+    memset(a_run, 'a', sizeof(a_run));
+    for (size_t i = 0; i < sizeof(vectors) / sizeof(vectors[0]); i++) {
+        if (vectors[i].data != NULL) {
+            data = (const u_char *)vectors[i].data;
+            len = strlen(vectors[i].data);
+
+        } else {
+            data = a_run;
+            len = vectors[i].a_len;
+        }
+        for (size_t j = 0; j < sizeof(steps) / sizeof(steps[0]); j++) {
+            xqc_test_md5_hex(data, len, steps[j], hex);
+            CU_ASSERT_STRING_EQUAL(hex, vectors[i].md5);
+        }
+    }
+}
+
 /*
  * "%*s" takes a length and a pointer, and an empty string may come with a
  * NULL pointer, which must not reach memcpy().

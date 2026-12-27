@@ -19,6 +19,19 @@ typedef enum {
     XQC_MOQT_VERSION_DRAFT_22 = 22,
 } xqc_moqt_version_t;
 
+/*
+ * Independent Native QUIC startup flags. Zero keeps the 1-RTT handshake.
+ * Use EARLY_DATA only for replay-safe operations with a same-peer cache.
+ */
+typedef enum {
+    /* Allow initial SUBSCRIBE and PUBLISH before peer SETUP. */
+    XQC_MOQT_PIPELINE = 1u << 0,
+    /* Allow SETUP in 0-RTT and early processing on the server. */
+    XQC_MOQT_EARLY_DATA = 1u << 1,
+    /* Send Objects on a local PUBLISH before REQUEST_OK. */
+    XQC_MOQT_PUBLISH_EARLY = 1u << 2,
+} xqc_moqt_startup_flag_t;
+
 typedef struct xqc_moqt_kv_s xqc_moqt_kv_t;
 typedef struct xqc_moqt_session_s xqc_moqt_session_t;
 typedef struct xqc_moqt_request_s xqc_moqt_request_t;
@@ -34,6 +47,7 @@ typedef struct {
     size_t                  max_streams;
     size_t                  max_buffered_bytes;
     xqc_usec_t              timeout; /* SETUP/partial message timeout in us. */
+    uint8_t                 startup_flags;
 } xqc_moqt_config_t;
 
 /* Unsupported versions return -XQC_EPARAM without changing config. */
@@ -51,9 +65,13 @@ xqc_int_t xqc_moqt_init_alpn(xqc_engine_t *engine,
     const xqc_moqt_config_t *config, const xqc_conn_callbacks_t *conn_cbs);
 
 /*
- * Requires local DATAGRAM support. Until explicit MoQT resumption is added,
- * ticket/transport-parameter cache input is rejected. Other arguments and
- * the engine-owned returned CID follow xqc_connect(); failure returns NULL.
+ * Requires local DATAGRAM support. Without XQC_MOQT_EARLY_DATA, ticket and
+ * transport-parameter cache inputs are rejected. With XQC_MOQT_EARLY_DATA
+ * (usable standalone or with XQC_MOQT_PIPELINE / XQC_MOQT_PUBLISH_EARLY),
+ * a valid same-ALPN cache enables QUIC 0-RTT and an invalid or missing cache
+ * falls back to an ordinary handshake without changing ssl_config. Other
+ * arguments and the engine-owned returned CID follow xqc_connect(); failure
+ * returns NULL.
  */
 XQC_EXPORT_PUBLIC_API
 const xqc_cid_t *xqc_moqt_connect(xqc_engine_t *engine,
@@ -396,10 +414,12 @@ typedef struct {
 } xqc_moqt_callbacks_t;
 
 /*
- * Create in conn_create_notify, start in conn_handshake_finished, destroy in
- * conn_close_notify. Config, callbacks and SETUP bytes are copied. The session
- * owns protocol/datagram user data; transport user data remains application-
- * owned. Callbacks may close/send, but must not destroy the session.
+ * Create in conn_create_notify, start in conn_handshake_finished (or also
+ * right after creation when XQC_MOQT_PIPELINE or XQC_MOQT_EARLY_DATA is set),
+ * and destroy in conn_close_notify. Config, callbacks and SETUP bytes are
+ * copied. The session owns protocol/datagram user data; transport user data
+ * remains application-owned. Callbacks may close/send, but must not destroy
+ * the session.
  */
 XQC_EXPORT_PUBLIC_API
 xqc_moqt_session_t *xqc_moqt_session_create(xqc_connection_t *conn,

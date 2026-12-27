@@ -1343,3 +1343,36 @@ xqc_test_quic_v2_cvn_saved_other_version(void)
     xqc_test_clock_stop();
     xqc_free(store);
 }
+
+/*
+ * RFC 9369 Section 5: xqc_tls_can_resume_early(), which the MoQT client
+ * asks before it starts with 0-RTT data, answers for the version that the
+ * connection starts in. The session of a version 2 connection sends 0-RTT
+ * data in a connection that starts in version 2, not in one that starts in
+ * version 1, and that of a version 1 connection the other way round.
+ */
+void
+xqc_test_quic_v2_cvn_resume_early_version(void)
+{
+    xqc_test_v2_store_t *store = xqc_calloc(1, sizeof(xqc_test_v2_store_t));
+    xqc_test_v2_saved_t *v1, *v2;
+
+    CU_ASSERT_FATAL(store != NULL);
+    xqc_test_clock_start();
+    xqc_test_quic_v2_cvn_fill(store);
+    v1 = &store->saved[XQC_VERSION_V1][XQC_TEST_SAVED_SESSION];
+    v2 = &store->saved[XQC_VERSION_V2][XQC_TEST_SAVED_SESSION];
+    CU_ASSERT_FATAL(v1->len > 0 && v2->len > 0);
+
+    CU_ASSERT(xqc_tls_can_resume_early(v1->data, v1->len, "transport", NULL,
+                                       XQC_VERSION_V1));
+    CU_ASSERT(!xqc_tls_can_resume_early(v1->data, v1->len, "transport", NULL,
+                                        XQC_VERSION_V2));
+    CU_ASSERT(xqc_tls_can_resume_early(v2->data, v2->len, "transport", NULL,
+                                       XQC_VERSION_V2));
+    CU_ASSERT(!xqc_tls_can_resume_early(v2->data, v2->len, "transport", NULL,
+                                        XQC_VERSION_V1));
+
+    xqc_test_clock_stop();
+    xqc_free(store);
+}

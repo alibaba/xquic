@@ -288,9 +288,12 @@ static SSL_QUIC_METHOD xqc_0rtt_validation_quic_method = {
     .send_alert = xqc_0rtt_validation_send_alert,
 };
 
+static xqc_bool_t xqc_tls_session_in_version(const SSL_SESSION  *session,
+                                             xqc_proto_version_t version);
+
 xqc_bool_t
 xqc_tls_can_resume_early(const char *data, size_t len, const char *alpn,
-                         const char *sni)
+                         const char *sni, xqc_proto_version_t version)
 {
     if (data == NULL || len == 0 || len > INT_MAX || alpn == NULL) {
         return XQC_FALSE;
@@ -305,7 +308,12 @@ xqc_tls_can_resume_early(const char *data, size_t len, const char *alpn,
     }
     SSL_SESSION *session = PEM_read_bio_SSL_SESSION(bio, NULL, 0, NULL);
     BIO_free(bio);
-    if (session == NULL || !xqc_tls_check_session_ticket_timeout(session)
+    /*
+     * RFC 9369 Section 5: a client offers a session only in a connection
+     * that it starts in the version of the session (xqc_tls_init).
+     */
+    if (session == NULL || !xqc_tls_session_in_version(session, version)
+        || !xqc_tls_check_session_ticket_timeout(session)
         || !SSL_SESSION_is_resumable(session)
         || !SSL_SESSION_has_ticket(session)
         || !xqc_ssl_session_is_early_data_enabled(session))

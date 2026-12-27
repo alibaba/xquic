@@ -186,8 +186,13 @@ xqc_encrypt_level_t xqc_tls_get_read_level(xqc_tls_t *tls);
  */
 xqc_bool_t xqc_tls_is_ready_to_send_early_data(xqc_tls_t *tls);
 
+/**
+ * @brief whether a client that starts a connection in version would send
+ * 0-RTT data with the saved session data
+ */
 xqc_bool_t xqc_tls_can_resume_early(const char *data, size_t len,
-                                    const char *alpn, const char *sni);
+                                    const char *alpn, const char *sni,
+                                    xqc_proto_version_t version);
 
 /**
  * @brief check if early data is accepted

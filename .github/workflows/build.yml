@@ -537,6 +537,22 @@ jobs:
       with:
         fetch-depth: 2
 
+    # The packages of the toolchain, as the last push to main installed them:
+    # the Linux Setup step then fetches only those whose version changed since,
+    # not all 144 MB of them from a mirror that has delivered less than
+    # 100 kB/s. The key is that of no cache, its prefix that of all of them.
+    - name: Restore the MinGW-w64 packages
+      id: mingw-debs
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/mingw-debs
+        key: mingw-w64-debs-${{ runner.os }}
+        restore-keys: mingw-w64-debs-${{ runner.os }}-
+
+    - name: Use the restored MinGW-w64 packages
+      if: steps.mingw-debs.outputs.cache-matched-key != ''
+      run: sudo cp ~/mingw-debs/*.deb /var/cache/apt/archives/
+
     - name: Linux Setup
       timeout-minutes: 5
       run: |
@@ -551,6 +567,35 @@ jobs:
         git clone --depth 1 https://github.com/google/boringssl.git ./third_party/boringssl
         mkdir -p third_party/boringssl/build
         touch third_party/boringssl/build/libssl.a third_party/boringssl/build/libcrypto.a
+
+    # A push to main keeps the packages at the versions that it installed, under
+    # a key of their file names: a new version saves them again.
+    - name: Keep the MinGW-w64 packages
+      id: mingw-debs-keep
+      if: github.event_name == 'push'
+      env:
+        RESTORED_KEY: ${{ steps.mingw-debs.outputs.cache-matched-key }}
+      run: |
+        dpkg-query -W -f '${Package}_${Version}_${Architecture}.deb\n' \
+          | sed 's/:/%3a/g' > "$RUNNER_TEMP/installed-debs"
+        rm -rf ~/mingw-debs
+        mkdir ~/mingw-debs
+        for deb in /var/cache/apt/archives/*.deb; do
+          if grep -qFx "${deb##*/}" "$RUNNER_TEMP/installed-debs"; then
+            cp "$deb" ~/mingw-debs/
+          fi
+        done
+        key=mingw-w64-debs-$RUNNER_OS-$(ls ~/mingw-debs | sha256sum | cut -c1-16)
+        if [ -n "$(ls ~/mingw-debs)" ] && [ "$key" != "$RESTORED_KEY" ]; then
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Save the MinGW-w64 packages
+      if: steps.mingw-debs-keep.outputs.key != ''
+      uses: actions/cache/save@v6
+      with:
+        path: ~/mingw-debs
+        key: ${{ steps.mingw-debs-keep.outputs.key }}
 
     - name: Build XQUIC
       run: |

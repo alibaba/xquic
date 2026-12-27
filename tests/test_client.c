@@ -3555,6 +3555,27 @@ xqc_client_is_hq_case(void)
            || g_test_case == XQC_TEST_CASE_HQ_REQUEST_DELAYED_FIN;
 }
 
+/*
+ * A transport stream of the connection of cid for user_stream, or NULL.
+ * The stream gets user_stream once it is created: a creation that fails
+ * after the stream was made, when the stream cannot be added to the
+ * stream hash of the connection, calls the close callback of the stream
+ * before xqc_stream_create() returns NULL, which then has no user_stream
+ * to release, and the caller releases user_stream once.
+ */
+static xqc_stream_t *
+xqc_client_create_stream(xqc_engine_t *engine, const xqc_cid_t *cid,
+                         user_stream_t *user_stream)
+{
+    xqc_stream_t *stream = xqc_stream_create(engine, cid, NULL, NULL);
+
+    if (stream != NULL) {
+        xqc_stream_set_user_data(stream, user_stream);
+        user_stream->stream = stream;
+    }
+    return stream;
+}
+
 int
 xqc_client_stream_send(xqc_stream_t *stream, void *user_data)
 {
@@ -3816,6 +3837,10 @@ xqc_client_stream_close_notify(xqc_stream_t *stream, void *user_data)
 {
     DEBUG;
     user_stream_t *user_stream = (user_stream_t*)user_data;
+    if (user_stream == NULL) {
+        /* a stream whose creation failed, before it had a user_stream */
+        return 0;
+    }
     user_conn_t *user_conn = user_stream->user_conn;
     if (g_echo_check) {
         int pass = 0;
@@ -3861,10 +3886,10 @@ xqc_client_stream_close_notify(xqc_stream_t *stream, void *user_data)
             return -1;
         }
         user_stream->user_conn = user_conn;
-        user_stream->stream = xqc_stream_create(user_conn->ctx->engine,
-                                              &user_conn->cid, NULL,
-                                              user_stream);
-        if (user_stream->stream == NULL) {
+        if (xqc_client_create_stream(user_conn->ctx->engine, &user_conn->cid,
+                                     user_stream)
+            == NULL)
+        {
             free(user_stream);
             return -1;
         }
@@ -5500,8 +5525,9 @@ xqc_client_timeout_callback(int fd, short what, void *arg)
         memset(user_stream, 0, sizeof(user_stream_t));
         user_stream->user_conn = user_conn;
         printf("gtest 15: restart from idle!\n");
-        user_stream->stream = xqc_stream_create(ctx.engine, &(user_conn->cid), NULL, user_stream);
-        if (user_stream->stream == NULL) {
+        if (xqc_client_create_stream(ctx.engine, &user_conn->cid, user_stream)
+            == NULL)
+        {
             printf("xqc_stream_create error\n");
             free(user_stream);
             goto conn_close;
@@ -5626,8 +5652,10 @@ xqc_client_epoch_callback(int fd, short what, void *arg)
                 }
                 xqc_client_request_send(user_stream->h3_request, user_stream);
             } else {
-                user_stream->stream = xqc_stream_create(ctx.engine, &user_conn->cid, NULL, user_stream);
-                if (user_stream->stream == NULL) {
+                if (xqc_client_create_stream(ctx.engine, &user_conn->cid,
+                                             user_stream)
+                    == NULL)
+                {
                     printf("xqc_stream_create error\n");
                     free(user_stream);
                     continue;
@@ -7503,8 +7531,9 @@ int main(int argc, char *argv[]) {
 
                 } else {
                     g_req_cnt++;
-                    user_stream->stream = xqc_stream_create(ctx.engine, cid, NULL, user_stream);
-                    if (user_stream->stream == NULL) {
+                    if (xqc_client_create_stream(ctx.engine, cid, user_stream)
+                        == NULL)
+                    {
                         printf("xqc_stream_create error\n");
                         continue;
                     }

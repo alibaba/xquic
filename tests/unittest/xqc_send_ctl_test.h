@@ -158,4 +158,11 @@ void xqc_test_ack_only_packet_no_ping(void);
 void xqc_test_ack_mp_rerouted_no_ping(void);
 void xqc_test_ack_mp_own_path_one_ping(void);
 
+/*
+ * RFC 9002 Appendix A.9: a PTO re-arms the loss detection timer, also when
+ * the deadline it computes has already passed.
+ */
+void xqc_test_send_ctl_pto_rearm(void);
+void xqc_test_send_ctl_pto_rearm_past_deadline(void);
+
 #endif

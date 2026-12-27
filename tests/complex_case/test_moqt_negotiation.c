@@ -2,6 +2,7 @@
  * @copyright Copyright (c) 2026, Alibaba Group Holding Limited
  */
 #include <stdio.h>
+#include <poll.h>
 #include <netinet/in.h>
 #include "complex_case_common.h"
 #include "include/moq/xqc_moq.h"
@@ -9,6 +10,7 @@
 #include "src/common/xqc_str.h"
 #include "src/transport/xqc_conn.h"
 #include "src/transport/xqc_engine.h"
+#include "src/transport/xqc_packet_out.h"
 #include "src/transport/xqc_stream.h"
 #include "moq/moq_transport/xqc_moq_session.h"
 #include "moq/moqt/xqc_moqt_session.h"
@@ -2055,6 +2057,925 @@ done:
     return result;
 }
 
+typedef enum {
+    MOQT_0RTT_WARMUP,
+    MOQT_0RTT_SETUP_AND_1RTT_PUB,
+    MOQT_0RTT_FULL_UPLINK,
+    MOQT_0RTT_FULL_DOWNLINK,
+    MOQT_0RTT_REJECT_RECOVERY,
+    MOQT_0RTT_REJECT_REDUCED_FC,
+    MOQT_0RTT_REJECT_REDUCED_STREAMS,
+    MOQT_0RTT_INVALID_CACHE,
+    MOQT_0RTT_DENIED_PUBLISH,
+    MOQT_0RTT_COMPAT_SUB_ON_READY,
+    MOQT_0RTT_COMPAT_PUB_AFTER_OK,
+    MOQT_0RTT_COMPAT_EARLY_SUB,
+    MOQT_0RTT_COMPAT_PUB_EARLY_1RTT,
+    MOQT_0RTT_COMPAT_EARLY_PUB_VS_ZERO,
+} moqt_0rtt_scenario_t;
+
+typedef struct {
+    xqc_complex_case_engine_t   base;
+    xqc_connection_t           *conn;
+    xqc_moqt_session_t         *session;
+    xqc_moqt_request_t         *request;
+    xqc_moqt_subscription_t    *sub;
+    moqt_0rtt_scenario_t        scenario;
+    uint8_t                     startup_flags;
+    xqc_int_t                   is_server;
+    xqc_int_t                   error;
+    unsigned                    handshakes;
+    unsigned                    setup;
+    unsigned                    ready;
+    unsigned                    messages;
+    unsigned                    responses;
+    unsigned                    request_errors;
+    uint64_t                    last_error;
+    unsigned                    objects;
+    unsigned                    complete_objects;
+    unsigned                    datagram_objects;
+    unsigned                    data_closed;
+    unsigned                    closed;
+    unsigned                    invalid;
+    char                        payload[256];
+    size_t                      payload_len;
+    char                        ticket[4096];
+    size_t                      ticket_len;
+    char                        tp[1024];
+    size_t                      tp_len;
+} moqt_0rtt_ep_t;
+
+static xqc_int_t
+moqt_0rtt_accept(xqc_engine_t *engine, xqc_connection_t *conn,
+                 const xqc_cid_t *cid, void *data)
+{
+    moqt_0rtt_ep_t *ep = data;
+    xqc_conn_set_transport_user_data(conn, ep);
+    return XQC_OK;
+}
+
+static ssize_t
+moqt_0rtt_write(const unsigned char *buf, size_t size,
+                const struct sockaddr *peer_addr, socklen_t peer_addrlen,
+                void *data)
+{
+    moqt_0rtt_ep_t *ep = data;
+    return xqc_complex_case_write_socket(buf, size, peer_addr, peer_addrlen,
+                                         &ep->base);
+}
+
+static void
+moqt_0rtt_save_session(const char *data, size_t data_len, void *user_data)
+{
+    moqt_0rtt_ep_t *ep = user_data;
+    if (data != NULL && data_len <= sizeof(ep->ticket)) {
+        xqc_memcpy(ep->ticket, data, data_len);
+        ep->ticket_len = data_len;
+    }
+}
+
+static void
+moqt_0rtt_save_tp(const char *data, size_t data_len, void *user_data)
+{
+    moqt_0rtt_ep_t *ep = user_data;
+    if (data != NULL && data_len <= sizeof(ep->tp)) {
+        xqc_memcpy(ep->tp, data, data_len);
+        ep->tp_len = data_len;
+    }
+}
+
+static xqc_int_t
+moqt_0rtt_send_subgroup_group(xqc_moqt_subscription_t *sub, uint64_t group_id,
+                              const char *text)
+{
+    xqc_moqt_stream_t *sg = xqc_moqt_subgroup_open(sub, group_id, 0, 7, 1, 1);
+    if (sg == NULL) {
+        return XQC_ERROR;
+    }
+    xqc_moqt_object_t obj = {0};
+    obj.group_id = group_id;
+    obj.object_id = 0;
+    obj.subgroup_id = 0;
+    obj.priority = 7;
+    obj.first_in_subgroup = 1;
+    obj.payload = (struct iovec){(void *)text, strlen(text)};
+    obj.payload_length = obj.payload.iov_len;
+    if (xqc_moqt_stream_send_object(sg, &obj) != XQC_OK) {
+        return XQC_ERROR;
+    }
+    return xqc_moqt_stream_finish(sg);
+}
+
+static xqc_int_t
+moqt_0rtt_send_subgroup_object(xqc_moqt_subscription_t *sub, const char *text)
+{
+    return moqt_0rtt_send_subgroup_group(sub, 1, text);
+}
+
+static void
+moqt_0rtt_open_subscribe(moqt_0rtt_ep_t *ep)
+{
+    xqc_moqt_message_t sub = {0};
+    sub.type = XQC_MOQT_MSG_SUBSCRIBE;
+    sub.track_namespace.count = 1;
+    sub.track_namespace.fields[0] = (struct iovec){"live", 4};
+    sub.track_name = (struct iovec){"v", 1};
+    ep->request = xqc_moqt_request_open(ep->session, &sub);
+    if (ep->request == NULL) {
+        ep->invalid++;
+    }
+}
+
+static void
+moqt_0rtt_open_publish_only(moqt_0rtt_ep_t *ep, const char *ns)
+{
+    xqc_moqt_message_t pub = {0};
+    pub.type = XQC_MOQT_MSG_PUBLISH;
+    pub.track_namespace.count = 1;
+    pub.track_namespace.fields[0] = (struct iovec){(void *)ns, strlen(ns)};
+    pub.track_name = (struct iovec){"v", 1};
+    ep->request = xqc_moqt_request_open(ep->session, &pub);
+    if (ep->request == NULL) {
+        ep->invalid++;
+        return;
+    }
+    ep->sub = xqc_moqt_request_subscription(ep->request);
+    if (ep->sub == NULL) {
+        ep->invalid++;
+    }
+}
+
+static void
+moqt_0rtt_open_publish_and_object(moqt_0rtt_ep_t *ep, const char *ns,
+                                  const char *text)
+{
+    moqt_0rtt_open_publish_only(ep, ns);
+    if (ep->sub != NULL
+        && moqt_0rtt_send_subgroup_object(ep->sub, text) != XQC_OK)
+    {
+        ep->invalid++;
+    }
+}
+
+static uint64_t
+moqt_0rtt_on_setup(xqc_moqt_session_t *s, const xqc_moqt_setup_t *setup,
+                   void *data)
+{
+    moqt_0rtt_ep_t *ep = data;
+    ep->setup++;
+    return XQC_MOQT_NO_ERROR;
+}
+
+static void
+moqt_0rtt_on_ready(xqc_moqt_session_t *s, void *data)
+{
+    moqt_0rtt_ep_t *ep = data;
+    ep->ready++;
+    if (ep->is_server) {
+        return;
+    }
+    if (ep->scenario == MOQT_0RTT_SETUP_AND_1RTT_PUB
+        || ep->scenario == MOQT_0RTT_COMPAT_PUB_EARLY_1RTT)
+    {
+        moqt_0rtt_open_publish_and_object(ep, "live", "first-obj");
+    } else if (ep->scenario == MOQT_0RTT_COMPAT_SUB_ON_READY) {
+        moqt_0rtt_open_subscribe(ep);
+    } else if (ep->scenario == MOQT_0RTT_COMPAT_PUB_AFTER_OK) {
+        moqt_0rtt_open_publish_only(ep, "live");
+    }
+}
+
+static xqc_int_t
+moqt_0rtt_on_authorize(xqc_moqt_request_t *r, const xqc_moqt_message_t *m,
+                       const xqc_moqt_message_t *candidate, uint64_t *error,
+                       void *data)
+{
+    if (candidate->track_namespace.count
+        && *(char *)candidate->track_namespace.fields[0].iov_base == '!')
+    {
+        *error = XQC_MOQT_REQUEST_UNAUTHORIZED;
+        return XQC_ERROR;
+    }
+    return XQC_OK;
+}
+
+static void
+moqt_0rtt_on_message(xqc_moqt_request_t *r, const xqc_moqt_message_t *m,
+                     void *data)
+{
+    moqt_0rtt_ep_t *ep = data;
+    if (m->type == XQC_MOQT_MSG_REQUEST_OK
+        || m->type == XQC_MOQT_MSG_SUBSCRIBE_OK)
+    {
+        ep->responses++;
+        if (!ep->is_server && m->type == XQC_MOQT_MSG_REQUEST_OK
+            && ep->sub != NULL)
+        {
+            if (ep->scenario == MOQT_0RTT_COMPAT_PUB_AFTER_OK
+                && moqt_0rtt_send_subgroup_object(ep->sub, "compat-pub")
+                       != XQC_OK)
+            {
+                ep->invalid++;
+            } else if (ep->scenario == MOQT_0RTT_COMPAT_EARLY_PUB_VS_ZERO
+                       && moqt_0rtt_send_subgroup_group(ep->sub, 2, "after-ok")
+                              != XQC_OK)
+            {
+                ep->invalid++;
+            }
+        }
+        return;
+    }
+    if (m->type == XQC_MOQT_MSG_REQUEST_ERROR) {
+        ep->request_errors++;
+        ep->last_error = m->error.code;
+        return;
+    }
+    if (m->type == XQC_MOQT_MSG_PUBLISH || m->type == XQC_MOQT_MSG_SUBSCRIBE) {
+        ep->messages++;
+        ep->request = r;
+        xqc_moqt_message_t reply = {0};
+        reply.type = m->type == XQC_MOQT_MSG_SUBSCRIBE
+                         ? XQC_MOQT_MSG_SUBSCRIBE_OK
+                         : XQC_MOQT_MSG_REQUEST_OK;
+        if (xqc_moqt_request_send(r, &reply) != XQC_OK) {
+            ep->invalid++;
+            return;
+        }
+        if (m->type == XQC_MOQT_MSG_SUBSCRIBE) {
+            xqc_moqt_subscription_t *sub = xqc_moqt_request_subscription(r);
+            if (sub == NULL
+                || moqt_0rtt_send_subgroup_object(sub, "0rtt-downlink")
+                       != XQC_OK)
+            {
+                ep->invalid++;
+            }
+        }
+    }
+}
+
+static void
+moqt_0rtt_on_object(xqc_moqt_subscription_t *sub, xqc_moqt_stream_t *stream,
+                    const xqc_moqt_object_t *o, void *data)
+{
+    moqt_0rtt_ep_t *ep = data;
+    if (stream == NULL) {
+        ep->datagram_objects++;
+        return;
+    }
+    ep->objects++;
+    if (o->payload_offset + o->payload.iov_len == o->payload_length) {
+        ep->complete_objects++;
+    }
+    if (o->payload.iov_len <= sizeof(ep->payload) - ep->payload_len) {
+        xqc_memcpy(ep->payload + ep->payload_len, o->payload.iov_base,
+                   o->payload.iov_len);
+        ep->payload_len += o->payload.iov_len;
+    }
+}
+
+static void
+moqt_0rtt_on_stream_closed(xqc_moqt_stream_t       *stream,
+                           const xqc_moqt_object_t *last,
+                           const xqc_moqt_error_t *error, void *data)
+{
+    moqt_0rtt_ep_t *ep = data;
+    if (error == NULL) {
+        ep->data_closed++;
+    }
+}
+
+static xqc_int_t
+moqt_0rtt_conn_created(xqc_connection_t *conn, const xqc_cid_t *cid, void *data,
+                       void *proto_data)
+{
+    moqt_0rtt_ep_t *ep = data;
+    ep->conn = conn;
+    xqc_moqt_config_t config;
+    xqc_moqt_config_init(&config, XQC_MOQT_VERSION_DRAFT_22);
+    config.startup_flags = ep->startup_flags;
+    xqc_moqt_callbacks_t cbs = {
+        .on_setup = moqt_0rtt_on_setup,
+        .on_ready = moqt_0rtt_on_ready,
+        .on_authorize = moqt_0rtt_on_authorize,
+        .on_message = moqt_0rtt_on_message,
+        .on_object = moqt_0rtt_on_object,
+        .on_stream_closed = moqt_0rtt_on_stream_closed,
+    };
+    ep->session = xqc_moqt_session_create(conn, &config, &cbs, ep);
+    if (ep->session == NULL) {
+        return -XQC_EPARAM;
+    }
+    if (ep->is_server && ep->scenario == MOQT_0RTT_REJECT_REDUCED_FC) {
+        /* Advertise tight 1-RTT windows below the client's 0-RTT payload. */
+        conn->local_settings.max_data = 64;
+        conn->local_settings.max_stream_data_uni = 32;
+        conn->conn_flow_ctl.fc_max_data_can_recv = 64;
+        conn->conn_flow_ctl.fc_recv_windows_size = 64;
+        conn->conn_flag |= XQC_CONN_FLAG_LOCAL_TP_UPDATED;
+    } else if (ep->is_server
+               && ep->scenario == MOQT_0RTT_REJECT_REDUCED_STREAMS)
+    {
+        /* RFC 9000 4.6: keep byte windows but lower max_streams_uni to 1. */
+        conn->local_settings.max_streams_uni = 1;
+        conn->conn_flow_ctl.fc_max_streams_uni_can_recv = 1;
+        conn->conn_flow_ctl.fc_max_streams_uni_recv_wind = 1;
+        conn->conn_flag |= XQC_CONN_FLAG_LOCAL_TP_UPDATED;
+    }
+    if (ep->startup_flags & (XQC_MOQT_PIPELINE | XQC_MOQT_EARLY_DATA)) {
+        if (xqc_moqt_session_start(ep->session) != XQC_OK) {
+            return -XQC_EPARAM;
+        }
+        if (!ep->is_server) {
+            if (ep->scenario == MOQT_0RTT_FULL_UPLINK) {
+                moqt_0rtt_open_publish_and_object(ep, "live", "0rtt-uplink");
+            } else if (ep->scenario == MOQT_0RTT_REJECT_RECOVERY) {
+                moqt_0rtt_open_publish_and_object(ep, "live", "rej-obj");
+            } else if (ep->scenario == MOQT_0RTT_REJECT_REDUCED_FC) {
+                char big[129];
+                xqc_memset(big, 'R', 128);
+                big[128] = '\0';
+                moqt_0rtt_open_publish_and_object(ep, "live", big);
+            } else if (ep->scenario == MOQT_0RTT_REJECT_REDUCED_STREAMS) {
+                moqt_0rtt_open_publish_and_object(ep, "live",
+                                                  "stream-limit-obj");
+            } else if (ep->scenario == MOQT_0RTT_DENIED_PUBLISH) {
+                moqt_0rtt_open_publish_and_object(ep, "!deny", "blocked");
+            } else if (ep->scenario == MOQT_0RTT_FULL_DOWNLINK) {
+                moqt_0rtt_open_subscribe(ep);
+            } else if (ep->scenario == MOQT_0RTT_COMPAT_EARLY_PUB_VS_ZERO) {
+                moqt_0rtt_open_publish_and_object(ep, "live", "early-drop");
+            } else if (ep->scenario == MOQT_0RTT_COMPAT_PUB_AFTER_OK
+                       && !(ep->startup_flags & XQC_MOQT_PIPELINE))
+            {
+                /* Standalone EARLY_DATA must not allow pre-ready requests. */
+                xqc_moqt_message_t blocked = {0};
+                blocked.type = XQC_MOQT_MSG_SUBSCRIBE;
+                blocked.track_namespace.count = 1;
+                blocked.track_namespace.fields[0] = (struct iovec){"live", 4};
+                blocked.track_name = (struct iovec){"v", 1};
+                if (xqc_moqt_request_open(ep->session, &blocked) != NULL) {
+                    ep->invalid++;
+                }
+            }
+        }
+    }
+    return XQC_OK;
+}
+
+static void
+moqt_0rtt_conn_handshake(xqc_connection_t *conn, void *data, void *proto_data)
+{
+    moqt_0rtt_ep_t *ep = data;
+    ep->handshakes++;
+    if (ep->session != NULL && xqc_moqt_session_start(ep->session) != XQC_OK) {
+        ep->invalid++;
+        return;
+    }
+    if (!ep->is_server && ep->scenario == MOQT_0RTT_COMPAT_EARLY_SUB) {
+        /* 1-RTT SETUP + SUBSCRIBE pipelining before peer SETUP arrives. */
+        if (ep->ready != 0) {
+            ep->invalid++;
+        }
+        moqt_0rtt_open_subscribe(ep);
+    }
+}
+
+static xqc_int_t
+moqt_0rtt_conn_closed(xqc_connection_t *conn, const xqc_cid_t *cid, void *data,
+                      void *proto_data)
+{
+    moqt_0rtt_ep_t *ep = data;
+    ep->closed++;
+    if (ep->session != NULL) {
+        xqc_moqt_session_destroy(ep->session);
+        ep->session = NULL;
+    }
+    return XQC_OK;
+}
+
+static xqc_int_t
+moqt_0rtt_conn_closing(xqc_connection_t *conn, const xqc_cid_t *cid,
+                       xqc_int_t error, void *data)
+{
+    moqt_0rtt_ep_t *ep = data;
+    ep->error = error;
+    return XQC_OK;
+}
+
+static xqc_int_t
+moqt_0rtt_engine_init(moqt_0rtt_ep_t *ep, xqc_engine_type_t type,
+                      const char *ticket_key, size_t ticket_key_len)
+{
+    xqc_config_t              config;
+    xqc_engine_ssl_config_t   ssl = {0};
+    xqc_engine_callback_t     engine_cbs;
+    xqc_transport_callbacks_t transport_cbs;
+    xqc_conn_callbacks_t      cbs = {
+             .conn_create_notify = moqt_0rtt_conn_created,
+             .conn_close_notify = moqt_0rtt_conn_closed,
+             .conn_handshake_finished = moqt_0rtt_conn_handshake,
+    };
+    xqc_moqt_config_t   moqt;
+    xqc_conn_settings_t settings = {
+        .max_datagram_frame_size = XQC_MAX_PACKET_OUT_SIZE,
+    };
+    struct sockaddr_in addr = {0};
+
+    ep->base.socket.fd = -1;
+    ep->base.user_data = ep;
+    ep->is_server = type == XQC_ENGINE_SERVER;
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (xqc_complex_case_make_socket(&ep->base, (struct sockaddr *)&addr,
+                                     sizeof(addr))
+        != 0)
+    {
+        return -1;
+    }
+    xqc_engine_get_default_config(&config, type);
+    config.cfg_log_level = XQC_LOG_ERROR;
+    ssl.ciphers = XQC_TLS_CIPHERS;
+    ssl.groups = XQC_TLS_GROUPS;
+    if (type == XQC_ENGINE_SERVER) {
+        ssl.private_key_file = "./server.key";
+        ssl.cert_file = "./server.crt";
+        ssl.session_ticket_key_data = (char *)ticket_key;
+        ssl.session_ticket_key_len = ticket_key_len;
+    }
+    xqc_complex_case_init_engine_callbacks(&engine_cbs);
+    engine_cbs.log_callbacks.xqc_log_write_err = moqt_error_log;
+    xqc_complex_case_init_transport_callbacks(&transport_cbs);
+    transport_cbs.server_accept = moqt_0rtt_accept;
+    transport_cbs.write_socket = moqt_0rtt_write;
+    transport_cbs.write_socket_ex = NULL;
+    transport_cbs.conn_closing = moqt_0rtt_conn_closing;
+    transport_cbs.save_session_cb = moqt_0rtt_save_session;
+    transport_cbs.save_tp_cb = moqt_0rtt_save_tp;
+    ep->base.engine = xqc_engine_create(type, &config, &ssl, &engine_cbs,
+                                        &transport_cbs, ep);
+    if (ep->base.engine == NULL) {
+        return -1;
+    }
+    if (type == XQC_ENGINE_SERVER) {
+        xqc_server_set_conn_settings(ep->base.engine, &settings);
+    }
+    xqc_moqt_config_init(&moqt, XQC_MOQT_VERSION_DRAFT_22);
+    return xqc_moqt_init_alpn(ep->base.engine, &moqt, &cbs);
+}
+
+static size_t
+moqt_0rtt_drain(xqc_complex_case_engine_t *dst)
+{
+    unsigned char buf[65536];
+    size_t        count = 0;
+    struct pollfd pfd;
+    pfd.fd = dst->socket.fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    poll(&pfd, 1, 50);
+    for (;;) {
+        struct sockaddr_storage from;
+        socklen_t               fromlen = sizeof(from);
+        ssize_t n = recvfrom(dst->socket.fd, buf, sizeof(buf), 0,
+                             (struct sockaddr *)&from, &fromlen);
+        if (n <= 0) {
+            break;
+        }
+        xqc_engine_packet_process(dst->engine, buf, (size_t)n,
+                                  (struct sockaddr *)&dst->local, dst->locallen,
+                                  (struct sockaddr *)&from, fromlen,
+                                  xqc_complex_case_now_us(), dst->user_data);
+        count++;
+    }
+    if (count > 0) {
+        xqc_engine_finish_recv(dst->engine);
+        xqc_engine_main_logic(dst->engine);
+    }
+    return count;
+}
+
+static xqc_int_t
+moqt_0rtt_run_one(moqt_0rtt_scenario_t scenario, uint8_t client_flags,
+                  uint8_t server_flags, const char *server_key,
+                  const char *ticket, size_t ticket_len, const char *tp,
+                  size_t tp_len, moqt_0rtt_ep_t *out_cache)
+{
+    moqt_0rtt_ep_t             client;
+    moqt_0rtt_ep_t             server;
+    xqc_complex_case_engine_t *peers[] = {&client.base, &server.base};
+    xqc_moqt_config_t          config;
+    xqc_conn_settings_t        settings
+        = {.proto_version = XQC_VERSION_V1,
+           .max_datagram_frame_size = XQC_MAX_PACKET_OUT_SIZE};
+    xqc_conn_ssl_config_t ssl = {0};
+    xqc_int_t             result = -1;
+
+    xqc_memzero(&client, sizeof(client));
+    xqc_memzero(&server, sizeof(server));
+    client.base.socket.fd = -1;
+    client.scenario = scenario;
+    client.startup_flags = client_flags;
+    server.base.socket.fd = -1;
+    server.scenario = scenario;
+    server.startup_flags = server_flags;
+
+    xqc_moqt_config_init(&config, XQC_MOQT_VERSION_DRAFT_22);
+    config.startup_flags = client_flags;
+    ssl.session_ticket_data = (char *)ticket;
+    ssl.session_ticket_len = ticket_len;
+    ssl.transport_parameter_data = (char *)tp;
+    ssl.transport_parameter_data_len = tp_len;
+
+    xqc_moqt_check(moqt_0rtt_engine_init(&client, XQC_ENGINE_CLIENT, NULL, 0)
+                   == XQC_OK);
+    xqc_moqt_check(moqt_0rtt_engine_init(&server, XQC_ENGINE_SERVER, server_key,
+                                         server_key != NULL ? 48 : 0)
+                   == XQC_OK);
+    const xqc_cid_t *cid = xqc_moqt_connect(
+        client.base.engine, &config, &settings, NULL, 0, "localhost", &ssl,
+        (struct sockaddr *)&server.base.local, server.base.locallen, &client);
+    xqc_moqt_check(cid != NULL);
+    client.base.cid = *cid;
+
+    if (scenario == MOQT_0RTT_WARMUP) {
+        xqc_complex_case_pump(peers, 2, 200);
+        xqc_moqt_check(client.ready == 1 && server.ready == 1);
+        xqc_moqt_check(client.ticket_len > 0 && client.tp_len > 0);
+        xqc_memcpy(out_cache->ticket, client.ticket, client.ticket_len);
+        out_cache->ticket_len = client.ticket_len;
+        xqc_memcpy(out_cache->tp, client.tp, client.tp_len);
+        out_cache->tp_len = client.tp_len;
+        result = 0;
+        goto done;
+    }
+
+    if (scenario == MOQT_0RTT_REJECT_RECOVERY) {
+        /* Early Datagram delegates directly to xqc_datagram_send(). */
+        xqc_moqt_object_t dg = {0};
+        dg.group_id = 2;
+        dg.object_id = 0;
+        dg.priority = 7;
+        dg.datagram = 1;
+        dg.payload = (struct iovec){"dg", 2};
+        dg.payload_length = 2;
+        xqc_moqt_check(client.sub != NULL);
+        xqc_moqt_check(xqc_moqt_datagram_send(client.sub, &dg) == XQC_OK);
+        xqc_complex_case_pump(peers, 2, 200);
+        xqc_conn_stats_t stats
+            = xqc_conn_get_stats(client.base.engine, &client.base.cid);
+        xqc_moqt_check(stats.early_data_flag == XQC_0RTT_REJECT);
+        xqc_moqt_check(client.ready == 1 && server.ready == 1);
+        xqc_moqt_check(server.setup == 1 && server.messages == 1);
+        xqc_moqt_check(client.responses == 1);
+        xqc_moqt_check(server.complete_objects == 1 && server.data_closed == 1);
+        xqc_moqt_check(server.payload_len == 7
+                       && !xqc_memcmp(server.payload, "rej-obj", 7));
+        xqc_moqt_check(server.datagram_objects <= 1);
+        xqc_moqt_check(client.invalid == 0 && server.invalid == 0);
+        result = 0;
+        goto done;
+    }
+
+    if (scenario == MOQT_0RTT_REJECT_REDUCED_FC) {
+        xqc_complex_case_pump(peers, 2, 300);
+        xqc_conn_stats_t stats
+            = xqc_conn_get_stats(client.base.engine, &client.base.cid);
+        xqc_moqt_check(stats.early_data_flag == XQC_0RTT_REJECT);
+        xqc_moqt_check(client.ready == 1 && server.ready == 1);
+        xqc_moqt_check(server.setup == 1 && server.messages == 1);
+        xqc_moqt_check(client.responses == 1);
+        xqc_moqt_check(server.complete_objects == 1 && server.data_closed == 1);
+        xqc_moqt_check(server.objects > 1);
+        xqc_moqt_check(server.payload_len == 128);
+        char expected[128];
+        xqc_memset(expected, 'R', sizeof(expected));
+        xqc_moqt_check(!xqc_memcmp(server.payload, expected, sizeof(expected)));
+        xqc_moqt_check(client.error == 0 && server.error == 0);
+        xqc_moqt_check(client.invalid == 0 && server.invalid == 0);
+        result = 0;
+        goto done;
+    }
+
+    if (scenario == MOQT_0RTT_REJECT_REDUCED_STREAMS) {
+        /* Phase 1: SETUP (stream 2) replays; Subgroup (stream 6) must wait. */
+        xqc_complex_case_pump(peers, 2, 120);
+        xqc_conn_stats_t stats
+            = xqc_conn_get_stats(client.base.engine, &client.base.cid);
+        xqc_moqt_check(stats.early_data_flag == XQC_0RTT_REJECT);
+        xqc_moqt_check(client.ready == 1 && server.ready == 1);
+        xqc_moqt_check(server.setup == 1 && server.messages == 1);
+        xqc_moqt_check(client.responses == 1);
+        xqc_moqt_check(server.objects == 0 && server.data_closed == 0);
+        xqc_moqt_check(client.error == 0 && server.error == 0);
+
+        /* Phase 2: Grant MAX_STREAMS(UNI, 4) so Subgroup replays once. */
+        xqc_moqt_check(server.conn != NULL);
+        server.conn->conn_flow_ctl.fc_max_streams_uni_can_recv = 4;
+        server.conn->conn_flow_ctl.fc_max_streams_uni_recv_wind = 4;
+        xqc_moqt_check(xqc_write_max_streams_to_packet(server.conn, 4, 0)
+                       == XQC_OK);
+        xqc_engine_remove_wakeup_queue(server.base.engine, server.conn);
+        xqc_engine_add_active_queue(server.base.engine, server.conn);
+        xqc_engine_main_logic(server.base.engine);
+        xqc_complex_case_pump(peers, 2, 150);
+        xqc_moqt_check(server.complete_objects == 1 && server.data_closed == 1);
+        xqc_moqt_check(server.payload_len == 16
+                       && !xqc_memcmp(server.payload, "stream-limit-obj", 16));
+        xqc_moqt_check(client.error == 0 && server.error == 0);
+        xqc_moqt_check(client.invalid == 0 && server.invalid == 0);
+        result = 0;
+        goto done;
+    }
+
+    if (scenario == MOQT_0RTT_INVALID_CACHE) {
+        xqc_complex_case_pump(peers, 2, 200);
+        xqc_conn_stats_t stats
+            = xqc_conn_get_stats(client.base.engine, &client.base.cid);
+        xqc_moqt_check(stats.early_data_flag == XQC_0RTT_NONE);
+        xqc_moqt_check(client.ready == 1 && server.ready == 1);
+        xqc_moqt_check(client.invalid == 0 && server.invalid == 0);
+        result = 0;
+        goto done;
+    }
+
+    if (scenario == MOQT_0RTT_DENIED_PUBLISH) {
+        xqc_complex_case_pump(peers, 2, 200);
+        xqc_conn_stats_t stats
+            = xqc_conn_get_stats(client.base.engine, &client.base.cid);
+        xqc_moqt_check(stats.early_data_flag == XQC_0RTT_ACCEPT);
+        xqc_moqt_check(client.ready == 1 && server.ready == 1);
+        xqc_moqt_check(client.request_errors == 1);
+        xqc_moqt_check(client.last_error == XQC_MOQT_REQUEST_UNAUTHORIZED);
+        xqc_moqt_check(server.objects == 0);
+        xqc_moqt_check(client.error == 0 && server.error == 0);
+        result = 0;
+        goto done;
+    }
+
+    if (scenario == MOQT_0RTT_COMPAT_SUB_ON_READY
+        || scenario == MOQT_0RTT_COMPAT_EARLY_SUB)
+    {
+        xqc_complex_case_pump(peers, 2, 200);
+        xqc_moqt_check(client.ready == 1 && server.ready == 1);
+        xqc_moqt_check(client.responses == 1);
+        xqc_moqt_check(client.objects == 1 && client.data_closed == 1);
+        xqc_moqt_check(client.payload_len == 13
+                       && !xqc_memcmp(client.payload, "0rtt-downlink", 13));
+        xqc_moqt_check(client.invalid == 0 && server.invalid == 0);
+        xqc_moqt_check(client.error == 0 && server.error == 0);
+        result = 0;
+        goto done;
+    }
+
+    if (scenario == MOQT_0RTT_COMPAT_PUB_AFTER_OK) {
+        if ((client_flags & XQC_MOQT_EARLY_DATA)
+            && (server_flags & XQC_MOQT_EARLY_DATA))
+        {
+            /* Standalone EARLY_DATA: 0-RTT SETUP yields 1-RTT on_ready. */
+            xqc_moqt_check(client.session != NULL
+                           && client.session->control_tx != NULL);
+            xqc_moqt_check(moqt_0rtt_drain(&server.base) > 0);
+            xqc_moqt_check(server.setup == 1 && server.session != NULL
+                           && server.session->setup_sent);
+            xqc_moqt_check(moqt_0rtt_drain(&client.base) > 0);
+            xqc_conn_stats_t s0
+                = xqc_conn_get_stats(client.base.engine, &client.base.cid);
+            xqc_moqt_check(s0.early_data_flag == XQC_0RTT_ACCEPT);
+            xqc_moqt_check(client.ready == 1);
+        }
+        xqc_complex_case_pump(peers, 2, 200);
+        xqc_moqt_check(client.ready == 1 && server.ready == 1);
+        xqc_moqt_check(client.responses == 1);
+        xqc_moqt_check(server.objects == 1 && server.data_closed == 1);
+        xqc_moqt_check(server.payload_len == 10
+                       && !xqc_memcmp(server.payload, "compat-pub", 10));
+        xqc_moqt_check(client.invalid == 0 && server.invalid == 0);
+        xqc_moqt_check(client.error == 0 && server.error == 0);
+        result = 0;
+        goto done;
+    }
+
+    if (scenario == MOQT_0RTT_COMPAT_PUB_EARLY_1RTT) {
+        xqc_complex_case_pump(peers, 2, 200);
+        xqc_conn_stats_t s0
+            = xqc_conn_get_stats(client.base.engine, &client.base.cid);
+        xqc_moqt_check(s0.early_data_flag == XQC_0RTT_NONE);
+        xqc_moqt_check(client.ready == 1 && server.ready == 1);
+        xqc_moqt_check(client.responses == 1);
+        xqc_moqt_check(server.objects == 1 && server.data_closed == 1);
+        xqc_moqt_check(server.payload_len == 9
+                       && !xqc_memcmp(server.payload, "first-obj", 9));
+        xqc_moqt_check(client.invalid == 0 && server.invalid == 0);
+        xqc_moqt_check(client.error == 0 && server.error == 0);
+        result = 0;
+        goto done;
+    }
+
+    if (scenario == MOQT_0RTT_COMPAT_EARLY_PUB_VS_ZERO) {
+        /* Server=0 resets pre-ready Subgroup; post-OK delivers cleanly. */
+        xqc_complex_case_pump(peers, 2, 200);
+        xqc_moqt_check(client.ready == 1 && server.ready == 1);
+        xqc_moqt_check(client.responses == 1);
+        xqc_moqt_check(server.objects == 1 && server.data_closed == 1);
+        xqc_moqt_check(server.payload_len == 8
+                       && !xqc_memcmp(server.payload, "after-ok", 8));
+        xqc_moqt_check(client.invalid == 0 && server.invalid == 0);
+        xqc_moqt_check(client.error == 0 && server.error == 0);
+        result = 0;
+        goto done;
+    }
+
+    /* Flight-by-flight proof for 0-RTT SETUP, 1-RTT ready, 0/1-RTT object. */
+    xqc_moqt_check(client.session != NULL
+                   && client.session->control_tx != NULL);
+    xqc_moqt_check(client.session->control_tx->transport_stream->stream_flag
+                   & XQC_STREAM_FLAG_HAS_0RTT);
+
+    /* Flight 1 (t = 0.5 RTT): Server receives Client Initial + 0-RTT. */
+    xqc_moqt_check(moqt_0rtt_drain(&server.base) > 0);
+    xqc_moqt_check(server.setup == 1);
+    xqc_moqt_check(server.session != NULL && server.session->setup_sent);
+    xqc_moqt_check(server.handshakes == 0 && server.ready == 0);
+    if (scenario == MOQT_0RTT_FULL_UPLINK) {
+        xqc_moqt_check(server.messages == 1);
+        xqc_moqt_check(server.objects == 1 && server.data_closed == 1);
+        xqc_moqt_check(server.payload_len == 11
+                       && !xqc_memcmp(server.payload, "0rtt-uplink", 11));
+    }
+
+    /* Flight 2 (t = 1.0 RTT): Client receives Server Handshake + 1-RTT. */
+    xqc_moqt_check(moqt_0rtt_drain(&client.base) > 0);
+    xqc_conn_stats_t stats
+        = xqc_conn_get_stats(client.base.engine, &client.base.cid);
+    xqc_moqt_check(stats.early_data_flag == XQC_0RTT_ACCEPT);
+    xqc_moqt_check(client.handshakes == 1 && client.setup == 1);
+    xqc_moqt_check(client.ready == 1);
+    if (scenario == MOQT_0RTT_FULL_UPLINK) {
+        xqc_moqt_check(client.responses == 1);
+    } else if (scenario == MOQT_0RTT_FULL_DOWNLINK) {
+        xqc_moqt_check(client.responses == 1);
+        xqc_moqt_check(client.objects == 1 && client.data_closed == 1);
+        xqc_moqt_check(client.payload_len == 13
+                       && !xqc_memcmp(client.payload, "0rtt-downlink", 13));
+    } else if (scenario == MOQT_0RTT_SETUP_AND_1RTT_PUB) {
+        /* Client sent PUBLISH + Subgroup Object in parallel inside on_ready. */
+        xqc_moqt_check(client.responses == 0);
+        /* Flight 3 (t = 1.5 RTT): Server gets Finished + PUBLISH + Object. */
+        xqc_moqt_check(moqt_0rtt_drain(&server.base) > 0);
+        xqc_moqt_check(server.ready == 1 && server.messages == 1);
+        xqc_moqt_check(server.objects == 1 && server.data_closed == 1);
+        xqc_moqt_check(server.payload_len == 9
+                       && !xqc_memcmp(server.payload, "first-obj", 9));
+    }
+
+    /* Finish remaining handshake/ACK flights cleanly. */
+    xqc_complex_case_pump(peers, 2, 100);
+    xqc_moqt_check(client.ready == 1 && server.ready == 1);
+    xqc_moqt_check(client.responses == 1);
+    xqc_moqt_check(client.invalid == 0 && server.invalid == 0);
+    xqc_moqt_check(client.error == 0 && server.error == 0);
+    result = 0;
+
+done:
+    xqc_complex_case_engine_release(&client.base);
+    xqc_complex_case_engine_release(&server.base);
+    return result;
+}
+
+static xqc_int_t
+moqt_0rtt(xqc_int_t mode)
+{
+    static const char key_a[48]
+        = "0123456789abcdef0123456789abcdef0123456789abcdef";
+    const uint8_t full_flags
+        = XQC_MOQT_PIPELINE | XQC_MOQT_EARLY_DATA | XQC_MOQT_PUBLISH_EARLY;
+    const uint8_t  pipe_early = XQC_MOQT_PIPELINE | XQC_MOQT_EARLY_DATA;
+    const uint8_t  early_pub = XQC_MOQT_EARLY_DATA | XQC_MOQT_PUBLISH_EARLY;
+    moqt_0rtt_ep_t cache;
+
+    xqc_memzero(&cache, sizeof(cache));
+
+    if (moqt_0rtt_run_one(MOQT_0RTT_WARMUP, 0, 0, key_a, NULL, 0, NULL, 0,
+                          &cache)
+        != 0)
+    {
+        return -1;
+    }
+    if (mode == 0) {
+        if (moqt_0rtt_run_one(MOQT_0RTT_SETUP_AND_1RTT_PUB, full_flags,
+                              full_flags, key_a, cache.ticket, cache.ticket_len,
+                              cache.tp, cache.tp_len, NULL)
+            != 0)
+        {
+            return -1;
+        }
+        if (moqt_0rtt_run_one(MOQT_0RTT_FULL_UPLINK, full_flags, full_flags,
+                              key_a, cache.ticket, cache.ticket_len, cache.tp,
+                              cache.tp_len, NULL)
+            != 0)
+        {
+            return -1;
+        }
+        if (moqt_0rtt_run_one(MOQT_0RTT_FULL_DOWNLINK, pipe_early, pipe_early,
+                              key_a, cache.ticket, cache.ticket_len, cache.tp,
+                              cache.tp_len, NULL)
+            != 0)
+        {
+            return -1;
+        }
+        printf("0rtt setup-1rtt-pub=ok full-uplink=ok full-downlink=ok\n");
+        return 0;
+    }
+    if (mode == 2) {
+        /* Cross-flag and standalone startup_flags compatibility matrix. */
+        const struct {
+            moqt_0rtt_scenario_t    scenario;
+            uint8_t                 client_flags;
+            uint8_t                 server_flags;
+            xqc_int_t               use_cache;
+        } matrix[] = {
+            {MOQT_0RTT_COMPAT_SUB_ON_READY, 0, XQC_MOQT_PIPELINE, 0},
+            {MOQT_0RTT_COMPAT_PUB_AFTER_OK, 0, XQC_MOQT_EARLY_DATA, 0},
+            {MOQT_0RTT_COMPAT_SUB_ON_READY, 0, pipe_early, 0},
+            {MOQT_0RTT_COMPAT_PUB_AFTER_OK, 0, full_flags, 0},
+            {MOQT_0RTT_COMPAT_EARLY_SUB, XQC_MOQT_PIPELINE, 0, 0},
+            {MOQT_0RTT_COMPAT_PUB_AFTER_OK, XQC_MOQT_EARLY_DATA,
+             XQC_MOQT_EARLY_DATA, 1},
+            {MOQT_0RTT_COMPAT_PUB_AFTER_OK, XQC_MOQT_EARLY_DATA, 0, 1},
+            {MOQT_0RTT_SETUP_AND_1RTT_PUB, early_pub, early_pub, 1},
+            {MOQT_0RTT_COMPAT_PUB_EARLY_1RTT, XQC_MOQT_PUBLISH_EARLY,
+             XQC_MOQT_PUBLISH_EARLY, 0},
+            {MOQT_0RTT_COMPAT_EARLY_PUB_VS_ZERO, full_flags, 0, 1},
+        };
+        for (size_t i = 0; i < sizeof(matrix) / sizeof(matrix[0]); i++) {
+            const char *t = matrix[i].use_cache ? cache.ticket : NULL;
+            size_t      tlen = matrix[i].use_cache ? cache.ticket_len : 0;
+            const char *p = matrix[i].use_cache ? cache.tp : NULL;
+            size_t      plen = matrix[i].use_cache ? cache.tp_len : 0;
+            if (moqt_0rtt_run_one(matrix[i].scenario, matrix[i].client_flags,
+                                  matrix[i].server_flags, key_a, t, tlen, p,
+                                  plen, NULL)
+                != 0)
+            {
+                fprintf(stderr,
+                        "0rtt-compat matrix[%zu] failed "
+                        "(c=%u s=%u)\n",
+                        i, matrix[i].client_flags, matrix[i].server_flags);
+                return -1;
+            }
+        }
+        printf("0rtt-compat cases=%zu ok\n",
+               sizeof(matrix) / sizeof(matrix[0]));
+        return 0;
+    }
+    /* Fresh default server ticket key rejects 0-RTT and falls back to 1-RTT. */
+    if (moqt_0rtt_run_one(MOQT_0RTT_REJECT_RECOVERY, full_flags, full_flags,
+                          NULL, cache.ticket, cache.ticket_len, cache.tp,
+                          cache.tp_len, NULL)
+        != 0)
+    {
+        return -1;
+    }
+    if (moqt_0rtt_run_one(MOQT_0RTT_REJECT_REDUCED_FC, full_flags, full_flags,
+                          NULL, cache.ticket, cache.ticket_len, cache.tp,
+                          cache.tp_len, NULL)
+        != 0)
+    {
+        return -1;
+    }
+    if (moqt_0rtt_run_one(MOQT_0RTT_REJECT_REDUCED_STREAMS, full_flags,
+                          full_flags, NULL, cache.ticket, cache.ticket_len,
+                          cache.tp, cache.tp_len, NULL)
+        != 0)
+    {
+        return -1;
+    }
+    /* Check each cache component with a valid counterpart. */
+    if (moqt_0rtt_run_one(MOQT_0RTT_INVALID_CACHE, XQC_MOQT_EARLY_DATA,
+                          XQC_MOQT_EARLY_DATA, key_a, "bad-ticket", 10,
+                          cache.tp, cache.tp_len, NULL)
+        != 0)
+    {
+        return -1;
+    }
+    if (moqt_0rtt_run_one(MOQT_0RTT_INVALID_CACHE, XQC_MOQT_EARLY_DATA,
+                          XQC_MOQT_EARLY_DATA, key_a, cache.ticket,
+                          cache.ticket_len, "bad-tp", 6, NULL)
+        != 0)
+    {
+        return -1;
+    }
+    if (moqt_0rtt_run_one(MOQT_0RTT_DENIED_PUBLISH, full_flags, full_flags,
+                          key_a, cache.ticket, cache.ticket_len, cache.tp,
+                          cache.tp_len, NULL)
+        != 0)
+    {
+        return -1;
+    }
+    printf("0rtt-errors reject-recovery=ok invalid-cache=ok denied-pub=ok\n");
+    return 0;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2063,6 +2984,15 @@ main(int argc, char **argv)
     }
     if (argc == 2 && strcmp(argv[1], "tracks-errors") == 0) {
         return moqt_requests(1, XQC_MOQT_TEST_TRACKS);
+    }
+    if (argc == 2 && strcmp(argv[1], "0rtt") == 0) {
+        return moqt_0rtt(0);
+    }
+    if (argc == 2 && strcmp(argv[1], "0rtt-errors") == 0) {
+        return moqt_0rtt(1);
+    }
+    if (argc == 2 && strcmp(argv[1], "0rtt-compat") == 0) {
+        return moqt_0rtt(2);
     }
     if (argc == 2 && strcmp(argv[1], "namespaces") == 0) {
         return moqt_requests(0, XQC_MOQT_TEST_NAMESPACES);

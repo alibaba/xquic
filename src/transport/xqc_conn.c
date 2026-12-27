@@ -443,6 +443,7 @@ static const char * const xqc_conn_flag_to_str[XQC_CONN_FLAG_SHIFT_NUM] = {
     [XQC_CONN_FLAG_HANDSHAKE_DONE_SENT_SHIFT]   = "HANDSHAKE_DONE_SENT",
     [XQC_CONN_FLAG_SERVER_ACCEPT_SHIFT]         = "SERVER_ACCEPT",
     [XQC_CONN_FLAG_RETRY_SENT_SHIFT]            = "RETRY_PACKET_SENT",
+    [XQC_CONN_FLAG_DESTROYING_SHIFT] = "DESTROYING",
 };
 
 
@@ -708,6 +709,10 @@ xqc_connection_t *
 xqc_conn_create(xqc_engine_t *engine, xqc_cid_t *dcid, xqc_cid_t *scid,
     const xqc_conn_settings_t *settings, void *user_data, xqc_conn_type_t type)
 {
+    if (engine == NULL || (engine->eng_flag & XQC_ENG_FLAG_DESTROYING)) {
+        return NULL;
+    }
+
     xqc_connection_t *xc = NULL;
 #ifdef XQC_PROTECT_POOL_MEM
     xqc_memory_pool_t *pool = xqc_create_pool(engine->config->conn_pool_size, settings->protect_pool_mem);
@@ -733,6 +738,7 @@ xqc_conn_create(xqc_engine_t *engine, xqc_cid_t *dcid, xqc_cid_t *scid,
      * and dereferences before anything else can fail. */
     xc->conn_pool = pool;
     xc->engine = engine;
+    xc->dgram_probe_timer = -1;
     xc->log = xqc_log_init(engine->log->log_level, engine->log->log_event,
                            engine->log->qlog_importance, engine->log->log_timestamp,
                            engine->log->log_level_name, engine,
@@ -1152,6 +1158,16 @@ xqc_conn_encode_local_tp(xqc_connection_t *conn, uint8_t *dst, size_t dst_cap, s
         return ret;
     }
 
+#ifdef XQC_ENABLE_EVENT_LOG
+    /* TLS may replace the server's initial parameters before sending. */
+    if (conn->log->log_event && !conn->log->tp_sent) {
+        conn->log->encoded_max_path_id
+            = params.enable_multipath
+                      && params.multipath_version == XQC_MULTIPATH_10
+                  ? params.init_max_path_id
+                  : XQC_UNKNOWN_PATH_ID;
+    }
+#endif
     return XQC_OK;
 }
 
@@ -1540,8 +1556,12 @@ xqc_conn_destroy(xqc_connection_t *xc)
     const char         *out_alpn        = NULL;
     size_t              out_alpn_len    = 0;
 
-    if (!xc) {
+    if (xc == NULL || (xc->conn_flag & XQC_CONN_FLAG_DESTROYING)) {
         return;
+    }
+
+    if (xc->log == NULL) {
+        xc->log = xc->engine->log;
     }
 
     if (xc->conn_flag & XQC_CONN_FLAG_TICKING) {
@@ -1552,12 +1572,11 @@ xqc_conn_destroy(xqc_connection_t *xc)
     }
 
     /*
-     * Enter the closed state before the streams and the application learn
-     * below that the connection is destroyed. Their callbacks may close the
-     * connection or send on it, which queues an open connection in the
-     * engine again: the engine would keep it once it is freed, and
-     * xqc_engine_destroy() would destroy it a second time.
+     * A CLOSED connection may still be queued for its first destruction.
+     * Only block reentry and scheduling once teardown actually starts.
      */
+    xc->conn_flag |= XQC_CONN_FLAG_DESTROYING;
+    xqc_engine_remove_wakeup_queue(xc->engine, xc);
     if (xc->conn_state != XQC_CONN_STATE_CLOSED) {
         xc->conn_state = XQC_CONN_STATE_CLOSED;
         xqc_log_event(xc->log, CON_CONNECTION_STATE_UPDATED, xc);
@@ -1637,8 +1656,6 @@ xqc_conn_destroy(xqc_connection_t *xc)
             );
     xqc_log_event(xc->log, CON_CONNECTION_CLOSED, xc);
 
-    xqc_engine_remove_wakeup_queue(xc->engine, xc);
-
     xqc_list_head_t *pos, *next;
     xqc_stream_t    *stream;
     xqc_packet_in_t *packet_in;
@@ -1703,10 +1720,12 @@ xqc_conn_destroy(xqc_connection_t *xc)
 
     if (xc->conn_send_queue) {
         xqc_send_queue_destroy(xc->conn_send_queue);
+        xc->conn_send_queue = NULL;
     }
 #ifdef XQC_ENABLE_FEC
     if (xc->fec_ctl) {
         xqc_fec_ctl_destroy(xc->fec_ctl);
+        xc->fec_ctl = NULL;
     }
 #endif
     /* free streams hash */
@@ -1745,6 +1764,7 @@ xqc_conn_destroy(xqc_connection_t *xc)
 
     if (xc->tls) {
         xqc_tls_destroy(xc->tls);
+        xc->tls = NULL;
     }
 
     xqc_conn_destroy_crypto_data_list(&xc->initial_crypto_data_list);
@@ -1753,12 +1773,17 @@ xqc_conn_destroy(xqc_connection_t *xc)
 
     if (xc->enc_pkt) {
         xqc_free(xc->enc_pkt);
+        xc->enc_pkt = NULL;
     }
 
-    xqc_log_release(xc->log);
+    if (xc->log != xc->engine->log) {
+        xqc_log_release(xc->log);
+    }
+    xc->log = NULL;
 
     if (xc->alpn) {
         xqc_free(xc->alpn);
+        xc->alpn = NULL;
     }
 
     /* free pool, must be the last thing to do */
@@ -1821,6 +1846,9 @@ xqc_conn_encode_transport_state(xqc_connection_t *conn, char *buf, size_t buf_sz
     xqc_list_for_each_safe(pos, next, &conn->conn_paths_list) {
         path = xqc_list_entry(pos, xqc_path_ctx_t, path_list);
         send_ctl = path->path_send_ctl;
+        if (send_ctl == NULL || send_ctl->ctl_cong_callback == NULL) {
+            continue;
+        }
         if (path->path_state == XQC_PATH_STATE_ACTIVE) {
             //KB
             cwnd = send_ctl->ctl_cong_callback->xqc_cong_ctl_get_cwnd(send_ctl->ctl_cong) >> 10;
@@ -2098,22 +2126,24 @@ xqc_check_acked_or_dropped_pkt(xqc_connection_t *conn,
     return XQC_FALSE;
 }
 
+static void xqc_conn_schedule_packets(xqc_connection_t *conn,
+                                      xqc_list_head_t *head, xqc_usec_t now,
+                                      xqc_bool_t cc, xqc_send_type_t send_type);
 
-void
-xqc_conn_schedule_packets(xqc_connection_t *conn,  xqc_list_head_t *head, 
-    xqc_bool_t  packets_are_limited_by_cc, xqc_send_type_t send_type)
+static void
+xqc_conn_schedule_packets(xqc_connection_t *conn, xqc_list_head_t *head,
+                          xqc_usec_t now, xqc_bool_t packets_are_limited_by_cc,
+                          xqc_send_type_t send_type)
 {
     ssize_t ret;
     uint32_t send_repair_num, src_syb_num;
     uint64_t stream_id;
     xqc_bool_t cc_blocked, reset_rpr_timer;
-    xqc_usec_t now, cq_fin_timeout;
     xqc_path_ctx_t *path;
     xqc_list_head_t *pos, *next;
     xqc_packet_out_t *packet_out;
     xqc_stream_t *stream;
 
-    now = xqc_monotonic_timestamp();
     reset_rpr_timer = 0;
 
     xqc_list_for_each_safe(pos, next, head) {
@@ -2184,7 +2214,7 @@ xqc_conn_schedule_packets(xqc_connection_t *conn,  xqc_list_head_t *head,
         && send_type == XQC_SEND_TYPE_NORMAL
         && reset_rpr_timer)
     {
-        cq_fin_timeout = xqc_conn_get_queue_fin_timeout(conn);
+        xqc_usec_t cq_fin_timeout = xqc_conn_get_queue_fin_timeout(conn);
         if (cq_fin_timeout) {
             xqc_timer_set(&conn->conn_timer_manager, XQC_TIMER_QUEUE_FIN, now, cq_fin_timeout * 1000);
         }
@@ -2195,6 +2225,12 @@ static inline void
 xqc_conn_log_sent_packet(xqc_connection_t *c, xqc_packet_out_t *po, 
     xqc_usec_t timestamp)
 {
+#ifdef XQC_ENABLE_EVENT_LOG
+    if (po->po_flag & XQC_POF_QLOG_PARAMS_ON_SEND) {
+        xqc_log_event(c->log, TRA_PARAMETERS_ADVERTISED, c,
+                      XQC_LOG_LOCAL_EVENT);
+    }
+#endif
     int index = c->snd_pkt_stats.curr_index;
     c->snd_pkt_stats.pkt_frames[index] = po->po_frame_types;
     c->snd_pkt_stats.pkt_size[index] = po->po_used_size;
@@ -2225,6 +2261,8 @@ xqc_on_packets_send_burst(xqc_connection_t *conn, xqc_path_ctx_t *path, ssize_t 
 
         packet_out = xqc_list_entry(pos, xqc_packet_out_t, po_list);
 
+        xqc_log_event(conn->log, TRA_PACKET_SENT, conn, packet_out, path, now,
+                      (ssize_t)packet_out->po_enc_size, XQC_TRUE);
         xqc_conn_log_sent_packet(conn, packet_out, now);
 
         if (xqc_has_packet_number(&packet_out->po_pkt)) {
@@ -2718,7 +2756,8 @@ xqc_process_packet_without_pn(xqc_connection_t *conn, xqc_path_ctx_t *path, xqc_
     ssize_t sent = xqc_send(conn, path, packet_out->po_buf, packet_out->po_used_size);
     xqc_log(conn->log, XQC_LOG_INFO, "|<==|conn:%p|size:%ud|sent:%z|pkt_type:%s|",
             conn, packet_out->po_used_size, sent, xqc_pkt_type_2_str(packet_out->po_pkt.pkt_type));
-    xqc_log_event(conn->log, TRA_PACKET_SENT, conn, packet_out, path, 0, sent, 0);
+    xqc_log_event(conn->log, TRA_PACKET_SENT, conn, packet_out, path, 0, sent,
+                  XQC_FALSE);
     if (sent > 0) {
         xqc_conn_log_sent_packet(conn, packet_out, xqc_monotonic_timestamp());
     }
@@ -2750,7 +2789,8 @@ xqc_send_packet_with_pn(xqc_connection_t *conn, xqc_path_ctx_t *path, xqc_packet
                 conn, path->path_id, packet_out->po_pkt.pkt_num, packet_out->po_used_size, sent,
                 xqc_pkt_type_2_str(packet_out->po_pkt.pkt_type),
                 xqc_frame_type_2_str(conn->engine, packet_out->po_frame_types), path->path_send_ctl->ctl_bytes_in_flight, now, packet_out->po_stream_id, packet_out->po_stream_offset);
-        xqc_log_event(conn->log, TRA_PACKET_SENT, conn, packet_out, path, now, sent, 1);
+        xqc_log_event(conn->log, TRA_PACKET_SENT, conn, packet_out, path, now,
+                      sent, XQC_FALSE);
     }
 
     /* deliver packet to send control */
@@ -2937,21 +2977,36 @@ xqc_conn_drop_obsolete_scheduled_packets(xqc_connection_t *conn)
 void
 xqc_conn_schedule_packets_to_paths(xqc_connection_t *conn)
 {
+    xqc_usec_t       now;
+    xqc_list_head_t *head;
+
     xqc_conn_drop_obsolete_scheduled_packets(conn);
     xqc_conn_schedule_start(conn);
 
-    /* do neither CC nor Pacing */
-    xqc_list_head_t *head = &conn->conn_send_queue->sndq_pto_probe_packets;
-
-    xqc_conn_schedule_packets(conn, head, XQC_FALSE, XQC_SEND_TYPE_PTO_PROBE);
+    /*
+     * Read the application clock once per queue, including empty queues.
+     * PTO probes bypass congestion control and pacing.
+     */
+    head = &conn->conn_send_queue->sndq_pto_probe_packets;
+    now = xqc_monotonic_timestamp();
+    if (!xqc_list_empty(head)) {
+        xqc_conn_schedule_packets(conn, head, now, XQC_FALSE,
+                                  XQC_SEND_TYPE_PTO_PROBE);
+    }
 
     head = &conn->conn_send_queue->sndq_lost_packets;
-    
-    xqc_conn_schedule_packets(conn, head, XQC_TRUE, XQC_SEND_TYPE_RETRANS);
+    now = xqc_monotonic_timestamp();
+    if (!xqc_list_empty(head)) {
+        xqc_conn_schedule_packets(conn, head, now, XQC_TRUE,
+                                  XQC_SEND_TYPE_RETRANS);
+    }
 
     head = &conn->conn_send_queue->sndq_send_packets_high_pri;
-    xqc_conn_schedule_packets(conn, head, XQC_FALSE, 
-                              XQC_SEND_TYPE_NORMAL_HIGH_PRI);
+    now = xqc_monotonic_timestamp();
+    if (!xqc_list_empty(head)) {
+        xqc_conn_schedule_packets(conn, head, now, XQC_FALSE,
+                                  XQC_SEND_TYPE_NORMAL_HIGH_PRI);
+    }
 
     /* try to reinject unacked packets if paths still have cwnd */
     if (conn->conn_settings.mp_enable_reinjection & XQC_REINJ_UNACK_BEFORE_SCHED) {
@@ -2959,7 +3014,11 @@ xqc_conn_schedule_packets_to_paths(xqc_connection_t *conn)
     }
 
     head = &conn->conn_send_queue->sndq_send_packets;
-    xqc_conn_schedule_packets(conn, head, XQC_TRUE, XQC_SEND_TYPE_NORMAL);
+    now = xqc_monotonic_timestamp();
+    if (!xqc_list_empty(head)) {
+        xqc_conn_schedule_packets(conn, head, now, XQC_TRUE,
+                                  XQC_SEND_TYPE_NORMAL);
+    }
 
     /* all packets are scheduled, we need to check if there are paths not fully utilized */
     xqc_conn_check_path_utilization(conn);
@@ -2968,9 +3027,7 @@ xqc_conn_schedule_packets_to_paths(xqc_connection_t *conn)
     if (conn->conn_settings.mp_enable_reinjection & XQC_REINJ_UNACK_AFTER_SCHED) {
         xqc_conn_reinject_unack_packets(conn, XQC_REINJ_UNACK_AFTER_SCHED);
     }
-
 }
-
 
 void 
 xqc_conn_transmit_pto_probe_packets(xqc_connection_t *conn)
@@ -3320,7 +3377,9 @@ xqc_conn_close(xqc_engine_t *engine, const xqc_cid_t *cid)
 
     XQC_CONN_CLOSE_MSG(conn, "local close");
 
-    if (conn->conn_state >= XQC_CONN_STATE_DRAINING) {
+    if ((conn->conn_flag & XQC_CONN_FLAG_DESTROYING)
+        || conn->conn_state >= XQC_CONN_STATE_DRAINING)
+    {
         return XQC_OK;
     }
 
@@ -3438,7 +3497,9 @@ xqc_conn_immediate_close(xqc_connection_t *conn)
 {
     int ret;
 
-    if (conn->conn_state >= XQC_CONN_STATE_DRAINING) {
+    if ((conn->conn_flag & XQC_CONN_FLAG_DESTROYING)
+        || conn->conn_state >= XQC_CONN_STATE_DRAINING)
+    {
         return XQC_OK;
     }
 
@@ -3623,10 +3684,10 @@ xqc_conn_send_version_negotiation(xqc_connection_t *c)
 }
 
 
-void 
+void
 xqc_conn_continue_send_by_conn(xqc_connection_t *conn)
 {
-    if (!conn) {
+    if (conn == NULL || (conn->conn_flag & XQC_CONN_FLAG_DESTROYING)) {
         return;
     }
 
@@ -3842,13 +3903,15 @@ xqc_conn_get_stats_internal(xqc_connection_t *conn, xqc_conn_stats_t *conn_stats
     const char         *out_alpn     = NULL;
     size_t              out_alpn_len = 0;
 
-    if (conn->tls) {
-        xqc_tls_get_selected_alpn(conn->tls, &out_alpn, &out_alpn_len);
+    if (conn == NULL || conn_stats == NULL) {
+        return;
     }
 
+    xqc_tls_get_selected_alpn(conn->tls, &out_alpn, &out_alpn_len);
     xqc_memset(conn_stats->alpn, 0, XQC_MAX_ALPN_BUF_LEN);
-    if (out_alpn) {
-        strncpy(conn_stats->alpn, out_alpn, xqc_min(out_alpn_len, XQC_MAX_ALPN_BUF_LEN));
+    if (out_alpn != NULL && out_alpn_len > 0) {
+        size_t len = xqc_min(out_alpn_len, sizeof(conn_stats->alpn) - 1);
+        xqc_memcpy(conn_stats->alpn, out_alpn, len);
 
     } else {
         conn_stats->alpn[0] = '-';
@@ -4366,6 +4429,7 @@ xqc_conn_early_data_reject(xqc_connection_t *conn)
      * against the peer's MAX_DATA limit.
      */
     conn->conn_flow_ctl.fc_data_sent = 0;
+    conn->conn_flag &= ~XQC_CONN_FLAG_DATA_BLOCKED;
 
     xqc_list_for_each_safe(pos, next, &conn->conn_all_streams) {
         stream = xqc_list_entry(pos, xqc_stream_t, all_stream_list);
@@ -4386,6 +4450,8 @@ xqc_conn_early_data_reject(xqc_connection_t *conn)
                 xqc_destroy_write_buff_list(&stream->stream_write_buff_list.write_buff_list);
                 continue;
             }
+            stream->stream_flag
+                &= ~(XQC_STREAM_FLAG_DATA_BLOCKED | XQC_STREAM_FLAG_FIN_WRITE);
             xqc_stream_send_state_update(stream, XQC_SEND_STREAM_ST_READY);
             xqc_stream_recv_state_update(stream, XQC_RECV_STREAM_ST_RECV);
             xqc_stream_write_buffed_data_to_packets(stream);
@@ -4510,6 +4576,99 @@ xqc_conn_handshake_confirmed(xqc_connection_t *conn)
 
 
 void
+xqc_conn_mark_streams_blocked(xqc_connection_t *conn, int bidirectional)
+{
+    uint8_t *state = bidirectional
+                         ? &conn->conn_flow_ctl.fc_bidi_streams_blocked
+                         : &conn->conn_flow_ctl.fc_uni_streams_blocked;
+    uint64_t limit = bidirectional
+                         ? conn->conn_flow_ctl.fc_max_streams_bidi_can_send
+                         : conn->conn_flow_ctl.fc_max_streams_uni_can_send;
+
+    if (*state == XQC_STREAMS_BLOCKED_SENT) {
+        return;
+    }
+    if (!(conn->conn_flag & XQC_CONN_FLAG_CAN_SEND_1RTT)) {
+        *state = XQC_STREAMS_BLOCKED_PENDING;
+        return;
+    }
+    if (xqc_write_streams_blocked_to_packet(conn, limit, bidirectional)
+        == XQC_OK)
+    {
+        *state = XQC_STREAMS_BLOCKED_SENT;
+    } else {
+        *state = XQC_STREAMS_BLOCKED_PENDING;
+    }
+}
+
+void
+xqc_conn_set_stream_credit_notify(xqc_connection_t                *conn,
+                                  xqc_conn_stream_credit_notify_pt cb,
+                                  void                            *user_data)
+{
+    conn->stream_credit_notify = cb;
+    conn->stream_credit_user_data = user_data;
+}
+
+void
+xqc_conn_request_stream_credit_notify(xqc_connection_t      *conn,
+                                      xqc_stream_direction_t direction)
+{
+    conn->stream_credit_notify_mask |= direction == XQC_STREAM_BIDI
+                                           ? XQC_STREAM_CREDIT_NOTIFY_BIDI
+                                           : XQC_STREAM_CREDIT_NOTIFY_UNI;
+}
+
+void
+xqc_conn_process_stream_credit(xqc_connection_t *conn)
+{
+    if (conn->conn_flow_ctl.fc_bidi_streams_blocked
+        == XQC_STREAMS_BLOCKED_PENDING)
+    {
+        if (conn->cur_stream_id_bidi_local
+            >= conn->conn_flow_ctl.fc_max_streams_bidi_can_send)
+        {
+            xqc_conn_mark_streams_blocked(conn, 1);
+        } else {
+            conn->conn_flow_ctl.fc_bidi_streams_blocked
+                = XQC_STREAMS_BLOCKED_NONE;
+            conn->stream_credit_notify_mask |= XQC_STREAM_CREDIT_NOTIFY_BIDI;
+        }
+    }
+    if (conn->conn_flow_ctl.fc_uni_streams_blocked
+        == XQC_STREAMS_BLOCKED_PENDING)
+    {
+        if (conn->cur_stream_id_uni_local
+            >= conn->conn_flow_ctl.fc_max_streams_uni_can_send)
+        {
+            xqc_conn_mark_streams_blocked(conn, 0);
+        } else {
+            conn->conn_flow_ctl.fc_uni_streams_blocked
+                = XQC_STREAMS_BLOCKED_NONE;
+            conn->stream_credit_notify_mask |= XQC_STREAM_CREDIT_NOTIFY_UNI;
+        }
+    }
+
+    uint8_t mask = conn->stream_credit_notify_mask;
+    conn->stream_credit_notify_mask = 0;
+    if (conn->stream_credit_notify == NULL || mask == 0) {
+        return;
+    }
+    if ((mask & XQC_STREAM_CREDIT_NOTIFY_UNI)
+        && conn->conn_state < XQC_CONN_STATE_CLOSING)
+    {
+        conn->stream_credit_notify(conn, XQC_STREAM_UNI,
+                                   conn->stream_credit_user_data);
+    }
+    if ((mask & XQC_STREAM_CREDIT_NOTIFY_BIDI)
+        && conn->conn_state < XQC_CONN_STATE_CLOSING)
+    {
+        conn->stream_credit_notify(conn, XQC_STREAM_BIDI,
+                                   conn->stream_credit_user_data);
+    }
+}
+
+void
 xqc_conn_update_flow_ctl_settings(xqc_connection_t *conn)
 {
     xqc_conn_flow_ctl_t *flow_ctl = &conn->conn_flow_ctl;
@@ -4518,6 +4677,21 @@ xqc_conn_update_flow_ctl_settings(xqc_connection_t *conn)
     flow_ctl->fc_max_data_can_send = remote_settings->max_data;
     flow_ctl->fc_max_streams_bidi_can_send = remote_settings->max_streams_bidi;
     flow_ctl->fc_max_streams_uni_can_send = remote_settings->max_streams_uni;
+    flow_ctl->fc_remote_tp_applied = 1;
+    if (flow_ctl->fc_bidi_streams_blocked != XQC_STREAMS_BLOCKED_NONE
+        && conn->cur_stream_id_bidi_local
+               < flow_ctl->fc_max_streams_bidi_can_send)
+    {
+        flow_ctl->fc_bidi_streams_blocked = XQC_STREAMS_BLOCKED_NONE;
+        conn->stream_credit_notify_mask |= XQC_STREAM_CREDIT_NOTIFY_BIDI;
+    }
+    if (flow_ctl->fc_uni_streams_blocked != XQC_STREAMS_BLOCKED_NONE
+        && conn->cur_stream_id_uni_local
+               < flow_ctl->fc_max_streams_uni_can_send)
+    {
+        flow_ctl->fc_uni_streams_blocked = XQC_STREAMS_BLOCKED_NONE;
+        conn->stream_credit_notify_mask |= XQC_STREAM_CREDIT_NOTIFY_UNI;
+    }
 }
 
 xqc_int_t
@@ -4668,6 +4842,9 @@ xqc_conn_handshake_complete(xqc_connection_t *conn)
 
     xqc_conn_try_to_enable_pmtud(conn);
 
+    if (conn->enable_multipath) {
+        xqc_log_event(conn->log, CON_PATH_CREATED, conn->conn_initial_path);
+    }
     return XQC_OK;
 }
 
@@ -4716,7 +4893,7 @@ xqc_conn_buff_undecrypt_packet_in(xqc_packet_in_t *packet_in,
     xqc_list_add_tail(&new_packet->pi_list, &conn->undecrypt_packet_in[encrypt_level]);
     conn->undecrypt_count[encrypt_level]++;
 
-    xqc_log_event(conn->log, TRA_PACKET_BUFFERED, new_packet);
+    xqc_log_event(conn->log, TRA_PACKET_BUFFERED, packet_in);
     xqc_log(conn->log, XQC_LOG_DEBUG, "|====>|delay|undecrypt_count:%ud|encrypt_level:%d|",
             conn->undecrypt_count[encrypt_level], encrypt_level);
     return XQC_OK;
@@ -6728,6 +6905,12 @@ xqc_conn_tls_transport_params_cb(const uint8_t *tp, size_t len, void *user_data)
             XQC_CONN_ERR(conn, TRA_INTERNAL_ERROR);
             return;
         }
+    }
+
+    /* The peer can advertise multipath even when we did not offer it. */
+    if (params.enable_multipath) {
+        xqc_log_event(conn->log, TRA_PARAMETERS_ADVERTISED, conn,
+                      XQC_LOG_REMOTE_EVENT);
     }
 
     /* notify application layer to save transport parameter */

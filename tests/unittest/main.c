@@ -985,6 +985,12 @@ main(int argc, char *argv[])
                         xqc_test_bbr_min_rtt_delayed_ack)
         || !CU_add_test(pSuite, "xqc_test_bbr_min_rtt_rise_ack_delay",
                         xqc_test_bbr_min_rtt_rise_ack_delay)
+        || !CU_add_test(pSuite, "xqc_test_bbr_min_rtt_ack_only_largest",
+                        xqc_test_bbr_min_rtt_ack_only_largest)
+        || !CU_add_test(pSuite, "xqc_test_bbr_min_rtt_fall_ack_delay",
+                        xqc_test_bbr_min_rtt_fall_ack_delay)
+        || !CU_add_test(pSuite, "xqc_test_bbr_min_rtt_steady_ack_delay",
+                        xqc_test_bbr_min_rtt_steady_ack_delay)
         || !CU_add_test(pSuite, "xqc_test_bbr_init_cwnd_override",
                         xqc_test_bbr_init_cwnd_override)
         || !CU_add_test(pSuite, "xqc_test_bbr2_probe_wait_fast_convergence",
@@ -993,6 +999,12 @@ main(int argc, char *argv[])
                         xqc_test_bbr2_min_rtt_delayed_ack)
         || !CU_add_test(pSuite, "xqc_test_bbr2_min_rtt_rise_ack_delay",
                         xqc_test_bbr2_min_rtt_rise_ack_delay)
+        || !CU_add_test(pSuite, "xqc_test_bbr2_min_rtt_ack_only_largest",
+                        xqc_test_bbr2_min_rtt_ack_only_largest)
+        || !CU_add_test(pSuite, "xqc_test_bbr2_min_rtt_fall_ack_delay",
+                        xqc_test_bbr2_min_rtt_fall_ack_delay)
+        || !CU_add_test(pSuite, "xqc_test_bbr2_min_rtt_steady_ack_delay",
+                        xqc_test_bbr2_min_rtt_steady_ack_delay)
         || !CU_add_test(pSuite, "xqc_test_bbr2_probe_wait_bounds",
                         xqc_test_bbr2_probe_wait_bounds)
         || !CU_add_test(pSuite, "xqc_test_bbr2_probe_up_log",
@@ -1719,9 +1731,10 @@ main(int argc, char *argv[])
                         xqc_test_send_ctl_pto_rearm_past_deadline)
         || !CU_add_test(pSuite, "xqc_test_send_ctl_rtt_sample_ack_delay",
                         xqc_test_send_ctl_rtt_sample_ack_delay)
-        || !CU_add_test(pSuite,
-                        "xqc_test_send_ctl_rtt_sample_ack_delay_not_lone",
-                        xqc_test_send_ctl_rtt_sample_ack_delay_not_lone)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_rtt_sample_ack_delay_bounds",
+                        xqc_test_send_ctl_rtt_sample_ack_delay_bounds)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_rtt_ack_delay_ack_only",
+                        xqc_test_send_ctl_rtt_ack_delay_ack_only)
         /* RFC 9000 §6.2 Version Negotiation abort suite */
         || !CU_add_test(pSuite, "xqc_test_vn_abort_on_unsupported_version",
                         xqc_test_vn_abort_on_unsupported_version)

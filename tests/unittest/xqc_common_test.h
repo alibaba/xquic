@@ -101,6 +101,8 @@ typedef struct xqc_test_cc_path_s {
     xqc_path_ctx_t      *path;
     xqc_send_ctl_t      *ctl;
     xqc_packet_number_t  next_pn;
+    /* bit 1 << mode for each mode of the congestion controller after an ACK */
+    uint32_t             modes;
 } xqc_test_cc_path_t;
 
 /*
@@ -113,6 +115,12 @@ void      xqc_test_cc_path_free(xqc_test_cc_path_t *p);
 
 /* send a packet now; return its packet number */
 xqc_packet_number_t xqc_test_cc_path_send(xqc_test_cc_path_t *p);
+
+/*
+ * send a packet of an ACK frame alone now, which, as it is not
+ * ack-eliciting, the send controller does not keep; return its number
+ */
+xqc_packet_number_t xqc_test_cc_path_send_ack_only(xqc_test_cc_path_t *p);
 
 /* an ACK frame of every packet up to largest arrives now */
 xqc_int_t xqc_test_cc_path_ack(xqc_test_cc_path_t *p,
@@ -128,6 +136,18 @@ xqc_int_t xqc_test_cc_path_ack(xqc_test_cc_path_t *p,
 void xqc_test_cc_path_bursts(xqc_test_cc_path_t *p, xqc_usec_t duration,
                              xqc_usec_t period, unsigned burst, xqc_usec_t rtt,
                              xqc_usec_t ack_delay);
+
+/*
+ * For duration from now, every period, an application-limited sender sends
+ * a packet, and ack_only_after later an ACK-only packet, as it acknowledges
+ * a packet of the peer; one ACK frame of both, with an ACK Delay of 0,
+ * arrives rtt after the latter left, as from a peer whose ACK timer for the
+ * first fires as the second comes. Each period must hold that exchange.
+ */
+void xqc_test_cc_path_lone_and_ack_only(xqc_test_cc_path_t *p,
+                                        xqc_usec_t duration, xqc_usec_t period,
+                                        xqc_usec_t rtt,
+                                        xqc_usec_t ack_only_after);
 
 /* the min_rtt of the congestion controller of the path */
 uint64_t xqc_test_cc_path_min_rtt(xqc_test_cc_path_t *p);

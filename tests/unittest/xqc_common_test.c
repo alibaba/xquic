@@ -1408,8 +1408,9 @@ xqc_test_cc_path_free(xqc_test_cc_path_t *p)
     xqc_test_clock_stop();
 }
 
-xqc_packet_number_t
-xqc_test_cc_path_send(xqc_test_cc_path_t *p)
+static xqc_packet_number_t
+xqc_test_cc_path_send_frames(xqc_test_cc_path_t *p, uint64_t frame_types,
+                             uint32_t size)
 {
     xqc_send_queue_t *sq = p->conn->conn_send_queue;
     xqc_packet_out_t *po;
@@ -1422,19 +1423,40 @@ xqc_test_cc_path_send(xqc_test_cc_path_t *p)
     po->po_pkt.pkt_num = p->next_pn;
     po->po_path_id = p->path->path_id;
     po->po_sent_time = now;
-    po->po_frame_types = XQC_FRAME_BIT_PING;
-    po->po_used_size = XQC_TEST_CC_PATH_PKT_SIZE;
+    po->po_frame_types = frame_types;
+    po->po_used_size = size;
     xqc_send_ctl_on_packet_sent(p->ctl, p->path->path_pn_ctl, po, now);
-    xqc_send_queue_insert_unacked(
-        po, &sq->sndq_unacked_packets[XQC_PNS_APP_DATA], sq);
+    if (XQC_IS_ACK_ELICITING(frame_types)) {
+        xqc_send_queue_insert_unacked(
+            po, &sq->sndq_unacked_packets[XQC_PNS_APP_DATA], sq);
+
+    } else {
+        /* as xqc_conn_send_packet(), which keeps no such packet */
+        xqc_send_queue_insert_free(po, &sq->sndq_free_packets, sq);
+    }
     return p->next_pn++;
+}
+
+xqc_packet_number_t
+xqc_test_cc_path_send(xqc_test_cc_path_t *p)
+{
+    return xqc_test_cc_path_send_frames(p, XQC_FRAME_BIT_PING,
+                                        XQC_TEST_CC_PATH_PKT_SIZE);
+}
+
+xqc_packet_number_t
+xqc_test_cc_path_send_ack_only(xqc_test_cc_path_t *p)
+{
+    return xqc_test_cc_path_send_frames(p, XQC_FRAME_BIT_ACK, 50);
 }
 
 xqc_int_t
 xqc_test_cc_path_ack(xqc_test_cc_path_t *p, xqc_packet_number_t largest,
                      xqc_usec_t ack_delay)
 {
-    xqc_ack_info_t ack_info;
+    const xqc_cong_ctrl_callback_t *cc = p->ctl->ctl_cong_callback;
+    xqc_ack_info_t                  ack_info;
+    xqc_int_t                       ret;
 
     memset(&ack_info, 0, sizeof(ack_info));
     ack_info.pns = XQC_PNS_APP_DATA;
@@ -1444,9 +1466,13 @@ xqc_test_cc_path_ack(xqc_test_cc_path_t *p, xqc_packet_number_t largest,
     ack_info.ranges[0].high = largest;
     ack_info.largest_acked = largest;
     ack_info.ack_delay = ack_delay;
-    return xqc_send_ctl_on_ack_received(p->ctl, p->path->path_pn_ctl,
-                                        p->conn->conn_send_queue, &ack_info,
-                                        xqc_test_clock_now(), XQC_TRUE);
+    ret = xqc_send_ctl_on_ack_received(p->ctl, p->path->path_pn_ctl,
+                                       p->conn->conn_send_queue, &ack_info,
+                                       xqc_test_clock_now(), XQC_TRUE);
+    if (cc->xqc_cong_ctl_info_cb != NULL) {
+        p->modes |= 1u << cc->xqc_cong_ctl_info_cb->mode(p->ctl->ctl_cong);
+    }
+    return ret;
 }
 
 void
@@ -1488,6 +1514,27 @@ xqc_test_cc_path_bursts(xqc_test_cc_path_t *p, xqc_usec_t duration,
         due[tail % XQC_TEST_CC_PATH_ACKS] = next + rtt + ack_delay;
         tail++;
         next += period;
+    }
+}
+
+void
+xqc_test_cc_path_lone_and_ack_only(xqc_test_cc_path_t *p, xqc_usec_t duration,
+                                   xqc_usec_t period, xqc_usec_t rtt,
+                                   xqc_usec_t ack_only_after)
+{
+    xqc_usec_t          next = xqc_test_clock_now();
+    xqc_usec_t          end = next + duration;
+    xqc_packet_number_t ack_only;
+
+    for (; next < end; next += period) {
+        xqc_test_clock_set(next);
+        xqc_sample_check_app_limited(&p->ctl->sampler, p->ctl,
+                                     p->conn->conn_send_queue);
+        xqc_test_cc_path_send(p);
+        xqc_test_clock_set(next + ack_only_after);
+        ack_only = xqc_test_cc_path_send_ack_only(p);
+        xqc_test_clock_set(next + ack_only_after + rtt);
+        CU_ASSERT_EQUAL(xqc_test_cc_path_ack(p, ack_only, 0), XQC_OK);
     }
 }
 

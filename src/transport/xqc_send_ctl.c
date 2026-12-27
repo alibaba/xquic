@@ -694,6 +694,11 @@ xqc_send_ctl_on_packet_sent(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc_
         xqc_ack_sent_record_add(&pn_ctl->ack_sent_record[pns], packet_out, send_ctl->ctl_srtt, now);
     }
 
+    if (!XQC_IS_ACK_ELICITING(packet_out->po_frame_types)) {
+        send_ctl->ctl_ack_only_pkt_num[pns] = packet_out->po_pkt.pkt_num;
+        send_ctl->ctl_ack_only_sent_time[pns] = packet_out->po_sent_time;
+    }
+
     if (XQC_CAN_IN_FLIGHT(packet_out->po_frame_types)) {
 
         if (XQC_IS_ACK_ELICITING(packet_out->po_frame_types)) {
@@ -870,8 +875,6 @@ xqc_send_ctl_on_ack_received(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc
     /* 标记ack info里是否有这条路径发出的包 */
     unsigned char has_acked = 0, update_largest_ack = 0, ignore_rtt = 0;
     unsigned char has_ack_eliciting = 0, spurious_loss_detected = 0;
-    /* the packets of this path that the frame acknowledges */
-    uint32_t            acked_pkts = 0;
     xqc_packet_number_t frame_largest_ack = ack_info->ranges[0].high;
     xqc_packet_number_t spurious_loss_pktnum = 0;
     xqc_usec_t spurious_loss_sent_time = 0;
@@ -930,7 +933,6 @@ xqc_send_ctl_on_ack_received(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc
 
                 has_acked = 1;
             }
-            acked_pkts++;
 
             path_largest_pkt_num = packet_out->po_pkt.pkt_num;
 
@@ -1022,21 +1024,25 @@ xqc_send_ctl_on_ack_received(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc
         } else if (!ignore_rtt) {
             /* 更新 ctl_latest_rtt */
             send_ctl->ctl_latest_rtt = ack_recv_time - send_ctl->ctl_largest_acked_sent_time[pns];
-            /*
-             * The peer held the ACK of a lone packet, the delayed ACK that
-             * Linux marks FLAG_ACK_MAYBE_DELAYED: the frame acknowledges
-             * one packet of the path, nothing else was delivered while it
-             * was in flight, and its ACK Delay (RFC 9000 Section 13.2.5)
-             * is at least the timer granularity (RFC 9002 Section 6.1.2).
-             * An ACK of more packets is not marked, whatever its delay.
-             */
-            send_ctl->ctl_latest_rtt_ack_delayed
-                = acked_pkts == 1
-                  && send_ctl->sampler.prior_delivered
-                         == send_ctl->ctl_prior_delivered
-                  && ack_info->ack_delay >= XQC_kGranularity * 1000;
             /* 更新rtt */
             xqc_send_ctl_update_rtt(send_ctl, &send_ctl->ctl_latest_rtt, ack_info->ack_delay);
+
+            /*
+             * The ACK Delay field reports the hold of the frame's largest
+             * acknowledged packet (RFC 9000 Section 19.3), the packet that
+             * RFC 9002 Section 5.1 times. Where that is the last ACK-only
+             * packet, sent after the packet that the sample timed, the peer
+             * held the latter also for the time between the two.
+             */
+            xqc_usec_t sent_time = ack_recv_time - send_ctl->ctl_latest_rtt;
+            if (frame_largest_ack == send_ctl->ctl_ack_only_pkt_num[pns]
+                && send_ctl->ctl_ack_only_sent_time[pns] > sent_time)
+            {
+                send_ctl->ctl_latest_rtt_ack_delay = xqc_min(
+                    send_ctl->ctl_latest_rtt_ack_delay
+                        + send_ctl->ctl_ack_only_sent_time[pns] - sent_time,
+                    send_ctl->ctl_latest_rtt - send_ctl->ctl_minrtt);
+            }
 
         } else {
             xqc_log(conn->log, XQC_LOG_DEBUG, "|ignore_rtt:%ui|", ack_recv_time - send_ctl->ctl_largest_acked_sent_time[pns]);
@@ -1229,6 +1235,7 @@ xqc_send_ctl_update_rtt(xqc_send_ctl_t *send_ctl, xqc_usec_t *latest_rtt, xqc_us
         send_ctl->ctl_srtt = *latest_rtt;
         send_ctl->ctl_rttvar = *latest_rtt >> 1;
         send_ctl->ctl_first_rtt_sample_time = xqc_monotonic_timestamp();
+        send_ctl->ctl_latest_rtt_ack_delay = 0;
 
     } else {
         send_ctl->ctl_minrtt = xqc_min(*latest_rtt, send_ctl->ctl_minrtt);
@@ -1256,6 +1263,17 @@ xqc_send_ctl_update_rtt(xqc_send_ctl_t *send_ctl, xqc_usec_t *latest_rtt, xqc_us
         if (ack_delay <= adjusted_rtt - send_ctl->ctl_minrtt) {
             adjusted_rtt -= ack_delay;
         }
+
+        /*
+         * For BBR's min_rtt filter (xqc_bbr_update_min_rtt()): ack_delay as
+         * above, but where it is larger than the sample's excess over
+         * min_rtt, that excess rather than nothing. An ACK held for the
+         * peer's whole ACK timer reports about all of the excess, a little
+         * more or less as the two clocks go, and nothing would put the
+         * timer back into min_rtt.
+         */
+        send_ctl->ctl_latest_rtt_ack_delay
+            = xqc_min(ack_delay, *latest_rtt - send_ctl->ctl_minrtt);
 
         uint64_t srtt = send_ctl->ctl_srtt;
         uint64_t rttvar = send_ctl->ctl_rttvar;

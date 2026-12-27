@@ -969,21 +969,21 @@ static void
 xqc_bbr2_update_min_rtt(xqc_bbr2_t *bbr2, xqc_sample_t *sampler)
 {
     bool probe_rtt_expired, min_rtt_expired;
+    /*
+     * The filter compares and keeps the sample less the time that the peer
+     * held its ACK, as the ACK Delay field reports it (RFC 9000 Section
+     * 13.2.5): that delay, up to the peer's max_ack_delay for a lone packet,
+     * would otherwise stay in min_rtt for a whole window. A path whose RTT
+     * rose gives samples that still show it.
+     */
+    xqc_usec_t rtt = sampler->rtt - sampler->rtt_ack_delay;
+
     probe_rtt_expired = sampler->now > (bbr2->probe_rtt_min_us_stamp +  
         xqc_bbr2_probe_minrtt_win_size_us);
-    /*
-     * An expired window takes the next RTT sample, but not that of the
-     * delayed ACK of a lone packet, which Google's BBRv2 skips there
-     * (is_ack_delayed): such a sample also holds the peer's ACK timer, up
-     * to its max_ack_delay, which would stay in min_rtt for a whole window.
-     * Sparse traffic, one packet at a time, would raise min_rtt to the
-     * path's RTT plus max_ack_delay.
-     */
     if (sampler->rtt >= 0
-        && (sampler->rtt <= bbr2->probe_rtt_min_us
-            || (probe_rtt_expired && !sampler->is_ack_delayed)))
+        && (rtt <= bbr2->probe_rtt_min_us || probe_rtt_expired))
     {
-        bbr2->probe_rtt_min_us = sampler->rtt;
+        bbr2->probe_rtt_min_us = rtt;
         bbr2->probe_rtt_min_us_stamp = sampler->now;
     }
     min_rtt_expired = sampler->now > 

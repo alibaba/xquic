@@ -6143,17 +6143,27 @@ xqc_client_register_alpns(client_ctx_t *ctx)
             = xqc_client_stream_create_notify;
     }
 
-    xqc_engine_register_alpn(ctx->engine, XQC_ALPN_TRANSPORT, 9, &ap_cbs, NULL);
+    ret = xqc_engine_register_alpn(ctx->engine, XQC_ALPN_TRANSPORT, 9, &ap_cbs,
+                                   NULL);
+    if (ret != XQC_OK) {
+        printf("register transport alpn error, ret: %d\n", ret);
+        return -1;
+    }
 
     return 0;
 }
+
+static void client_destroy_ctx(client_ctx_t *ctx);
 
 client_ctx_t * client_create_ctx(xqc_engine_ssl_config_t *engine_ssl_config,
     xqc_transport_callbacks_t *tcbs, xqc_config_t *config)
 {
     client_ctx_t * ctx = malloc(sizeof(client_ctx_t));
+    if (ctx == NULL) {
+        return NULL;
+    }
     memset(ctx, 0, sizeof(client_ctx_t));
-    
+
     xqc_client_open_keylog_file(ctx);
     xqc_client_open_log_file(ctx);
 
@@ -6168,18 +6178,23 @@ client_ctx_t * client_create_ctx(xqc_engine_ssl_config_t *engine_ssl_config,
         .cid_generate_cb = xqc_qch_ddos_cid_generate, /* 设置cid 生产的回调函数 */
     };
 
+    /*
+     * Any step that fails releases what the steps before it made: the
+     * engine, its ALPNs and connections, the events, the event base and the
+     * files, as at the end of the multi-process mode.
+     */
     ctx->eb = event_base_new();
 
     if(ctx->eb == NULL){
-        return NULL;
+        goto fail;
     }
     ctx->ev_engine = event_new(ctx->eb, -1, 0, xqc_client_engine_callback, ctx);
     if(ctx->ev_engine == NULL){
-        return NULL;
+        goto fail;
     }
     ctx->ev_conc = event_new(ctx->eb, -1, 0, xqc_client_concurrent_callback, ctx);
     if(ctx->ev_conc == NULL){
-        return NULL;
+        goto fail;
     }
     struct timeval tv;
     tv.tv_sec = 1;
@@ -6190,13 +6205,17 @@ client_ctx_t * client_create_ctx(xqc_engine_ssl_config_t *engine_ssl_config,
                                    &callback, tcbs, ctx);
 
     if(ctx->engine == NULL){
-        return NULL;
+        goto fail;
     }
 
     if (xqc_client_register_alpns(ctx) != 0) {
-        return NULL;
+        goto fail;
     }
     return ctx;
+
+fail:
+    client_destroy_ctx(ctx);
+    return NULL;
 }
 
 /*
@@ -6209,7 +6228,9 @@ client_destroy_ctx(client_ctx_t *ctx)
 {
     user_conn_t *user_conn, *next;
 
-    xqc_engine_destroy(ctx->engine);
+    if (ctx->engine != NULL) {
+        xqc_engine_destroy(ctx->engine);
+    }
 
     for (user_conn = ctx->conns; user_conn != NULL; user_conn = next) {
         next = user_conn->next;
@@ -6230,12 +6251,18 @@ client_destroy_ctx(client_ctx_t *ctx)
         free(user_conn);
     }
 
-    event_free(ctx->ev_engine);
-    event_free(ctx->ev_conc);
+    if (ctx->ev_engine != NULL) {
+        event_free(ctx->ev_engine);
+    }
+    if (ctx->ev_conc != NULL) {
+        event_free(ctx->ev_conc);
+    }
     if (ctx->ev_delay != NULL) {
         event_free(ctx->ev_delay);
     }
-    event_base_free(ctx->eb);
+    if (ctx->eb != NULL) {
+        event_base_free(ctx->eb);
+    }
     xqc_client_close_keylog_file(ctx);
     xqc_client_close_log_file(ctx);
     free(ctx);
@@ -7049,7 +7076,7 @@ int main(int argc, char *argv[]) {
 
         if(ctx == NULL){
             printf("ctx create error\n");
-            exit(0);
+            exit(1);
         }
 
         event_base_dispatch(ctx->eb);

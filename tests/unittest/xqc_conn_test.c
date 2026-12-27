@@ -31,6 +31,7 @@
 #include "src/transport/xqc_packet_out.h"
 #include "src/transport/xqc_send_queue.h"
 #include "src/transport/xqc_recv_record.h"
+#include "src/transport/xqc_fec.h"
 #include "src/common/utils/vint/xqc_variable_len_int.h"
 
 extern void xqc_conn_tls_error_cb(xqc_int_t tls_err, void *user_data);
@@ -311,6 +312,77 @@ xqc_test_conn_destroy_stats_null_safety(void)
     CU_ASSERT_EQUAL(ctx.stream_closes, 1);
     CU_ASSERT_EQUAL(ctx.conn_closes, 1);
 }
+
+#ifdef XQC_ENABLE_FEC
+/*
+ * The extern info of a connection's stats holds its FEC and common parts
+ * whole when they fit.
+ */
+void
+xqc_test_conn_stats_extern_info(void)
+{
+    size_t            len;
+    xqc_connection_t *conn;
+    xqc_conn_stats_t  stats;
+
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    if (conn->fec_ctl == NULL) {
+        conn->fec_ctl = xqc_fec_ctl_create(conn);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(conn->fec_ctl);
+    }
+    conn->fec_ctl->fec_send_repair_num_total = 0x1ff;
+
+    stats = xqc_conn_get_stats(conn->engine, &conn->scid_set.user_scid);
+
+    len = strlen(stats.extern_conn_info);
+    CU_ASSERT(len < XQC_EXTERN_CONN_INFO_LEN - 1);
+    CU_ASSERT(strncmp(stats.extern_conn_info, "{\"fec\": \"", 9) == 0);
+    CU_ASSERT(len >= 3
+              && strcmp(stats.extern_conn_info + len - 3, "\",}") == 0);
+    CU_ASSERT(stats.send_fec_cnt == 0x1ff);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+/*
+ * The FEC and common parts of the extern info of a connection's stats can
+ * take more room than the info has: the info is then cut at its last byte,
+ * and the stats field after it keeps its value.
+ */
+void
+xqc_test_conn_stats_extern_info_truncated(void)
+{
+    xqc_connection_t *conn;
+    xqc_conn_stats_t  stats;
+
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    if (conn->fec_ctl == NULL) {
+        conn->fec_ctl = xqc_fec_ctl_create(conn);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(conn->fec_ctl);
+    }
+
+    /* an FEC part of 62 characters, cut at the comma after 1234567 */
+    conn->conn_settings.fec_params.fec_encoder_scheme = XQC_REED_SOLOMON_CODE;
+    conn->conn_settings.fec_params.fec_decoder_scheme = XQC_REED_SOLOMON_CODE;
+    conn->fec_ctl->fec_enable_stream_num = INT32_MAX;
+    conn->fec_ctl->conn_avg_recv_delay = 1234567000;
+    /* a common part of 62 characters, cut at the comma after the last delay */
+    conn->conn_calculated_frames = INT32_MAX;
+    conn->conn_avg_close_delay = 18446744073709551000ULL;
+    conn->conn_avg_recv_delay = 18446744073709551000ULL;
+    conn->conn_latest_close_delay = 123456789012345000ULL;
+    conn->fec_ctl->fec_send_repair_num_total = 0x1ff;
+
+    stats = xqc_conn_get_stats(conn->engine, &conn->scid_set.user_scid);
+
+    CU_ASSERT(strlen(stats.extern_conn_info) == XQC_EXTERN_CONN_INFO_LEN - 1);
+    CU_ASSERT(stats.send_fec_cnt == 0x1ff);
+
+    xqc_engine_destroy(conn->engine);
+}
+#endif
 
 void
 xqc_test_engine_destroy_live_conn_requeue_guard(void)

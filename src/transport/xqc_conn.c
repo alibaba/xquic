@@ -1531,7 +1531,7 @@ xqc_extern_conn_info_print(xqc_connection_t *conn, xqc_conn_stats_t *conn_stats)
     }
 
 full:
-    curr_size = xqc_min(curr_size, buff_size);
+    curr_size = xqc_min(curr_size, buff_size - 1);
     buff[curr_size] = '\0';
 }
 

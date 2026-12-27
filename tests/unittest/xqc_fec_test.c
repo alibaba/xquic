@@ -514,6 +514,48 @@ xqc_test_fec_wrap_recovered(xqc_connection_t *conn)
         .fec_recover_pkt_cnt;
 }
 
+#ifdef XQC_ENABLE_PKM
+
+/* the Repair Key of a packet mask block that covers its three source symbols */
+#define XQC_TEST_FEC_WRAP_PM_KEY 0xe0
+
+/* a receiver that decodes with packet masks */
+static xqc_connection_t *
+xqc_test_fec_wrap_pm_receiver(void)
+{
+    xqc_connection_t *conn = test_engine_connect_fec();
+
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn->fec_ctl);
+    conn->conn_settings.fec_params.fec_decoder_scheme = XQC_PACKET_MASK_CODE;
+    conn->conn_settings.fec_callback = xqc_packet_mask_code_cb;
+    conn->conn_settings.fec_params.fec_max_window_size = XQC_SYMBOL_CACHE_LEN;
+    return conn;
+}
+
+/* a packet mask block that arrives whole, then its repair symbol */
+static void
+xqc_test_fec_wrap_recv_pm_block(xqc_connection_t *conn, uint64_t block_id)
+{
+    xqc_test_fec_wrap_recv_block(conn, block_id);
+    CU_ASSERT_EQUAL(
+        xqc_test_fec_wrap_repair(conn, block_id, XQC_TEST_FEC_WRAP_PM_KEY, 0),
+        XQC_OK);
+}
+
+/* a packet mask block that loses its second source symbol */
+static void
+xqc_test_fec_wrap_recv_pm_lossy_block(xqc_connection_t *conn, uint64_t block_id)
+{
+    xqc_test_fec_wrap_recv_source(conn, block_id, 0);
+    xqc_test_fec_wrap_recv_source(conn, block_id, 2);
+    CU_ASSERT_EQUAL(
+        xqc_test_fec_wrap_repair(conn, block_id, XQC_TEST_FEC_WRAP_PM_KEY, 0),
+        XQC_OK);
+}
+
+#endif
+
 #endif
 
 /*
@@ -715,5 +757,94 @@ xqc_test_fec_block_number_out_of_range(void)
     CU_ASSERT_EQUAL(xqc_test_fec_wrap_recovered(receiver), recovered + 1);
 
     xqc_engine_destroy(receiver->engine);
+#endif
+}
+
+/*
+ * With packet masks too, the blocks numbered after the restart are new blocks
+ * to the receiver: each one that lost a source symbol gets it back from its
+ * repair symbol.
+ */
+void
+xqc_test_fec_block_number_wrap_pm(void)
+{
+#if defined(XQC_ENABLE_XOR) && defined(XQC_ENABLE_PKM)
+    xqc_connection_t *sender = xqc_test_fec_wrap_sender(XQC_TEST_FEC_WRAP_LAST);
+    xqc_connection_t *receiver = xqc_test_fec_wrap_pm_receiver();
+    uint64_t          last, block_id;
+    uint32_t          recovered;
+    int               i;
+
+    last = xqc_test_fec_wrap_next_block(sender);
+    xqc_test_fec_wrap_recv_pm_block(receiver, last);
+    recovered = xqc_test_fec_wrap_recovered(receiver);
+
+    for (i = 0; i < 3; i++) {
+        block_id = xqc_test_fec_wrap_next_block(sender);
+        CU_ASSERT(block_id < last);
+        xqc_test_fec_wrap_recv_pm_lossy_block(receiver, block_id);
+        CU_ASSERT_EQUAL(xqc_test_fec_wrap_recovered(receiver),
+                        recovered + i + 1);
+    }
+
+    xqc_engine_destroy(receiver->engine);
+    xqc_engine_destroy(sender->engine);
+#endif
+}
+
+/*
+ * A packet mask block is finished once one of its repair symbols has nothing
+ * left to recover or has recovered its symbol. A repair symbol left waiting
+ * for the symbols that its block lost is gone before the sender numbers a
+ * block like that one again, once it has used all the other numbers: it
+ * recovers nothing in the new block, which loses no symbol. Made of PING
+ * frames, what it would recover would make a packet.
+ */
+void
+xqc_test_fec_block_number_wrap_pm_stale_repair(void)
+{
+#if defined(XQC_ENABLE_XOR) && defined(XQC_ENABLE_PKM)
+    xqc_connection_t *sender = xqc_test_fec_wrap_sender(0);
+    xqc_connection_t *receiver = xqc_test_fec_wrap_pm_receiver();
+    /* an eighth of the number space, in numbers of the default mode */
+    uint32_t eighth = (XQC_FEC_MAX_BLOCK_NUM + 1) / 8 / XQC_BLOCK_MODE_LEN
+                      * XQC_BLOCK_MODE_LEN;
+    uint64_t block_id, stale;
+    uint32_t recovered;
+    int      i;
+
+    block_id = xqc_test_fec_wrap_next_block(sender);
+    xqc_test_fec_wrap_recv_pm_block(receiver, block_id);
+
+    /* the second block loses its three source symbols */
+    stale = xqc_test_fec_wrap_next_block(sender);
+    CU_ASSERT_EQUAL(xqc_test_fec_wrap_repair(receiver, stale,
+                                             XQC_TEST_FEC_WRAP_PM_KEY, 0x01),
+                    XQC_OK);
+
+    /*
+     * the sender goes through all its numbers, and the receiver finishes a
+     * block every eighth of them, then the last block before the restart and
+     * the first block after it
+     */
+    for (i = 1; i < 8; i++) {
+        xqc_test_fec_wrap_sender_at(sender, i * eighth);
+        block_id = xqc_test_fec_wrap_next_block(sender);
+        xqc_test_fec_wrap_recv_pm_block(receiver, block_id);
+    }
+    xqc_test_fec_wrap_sender_at(sender, XQC_TEST_FEC_WRAP_LAST);
+    for (i = 0; i < 2; i++) {
+        block_id = xqc_test_fec_wrap_next_block(sender);
+        xqc_test_fec_wrap_recv_pm_block(receiver, block_id);
+    }
+
+    block_id = xqc_test_fec_wrap_next_block(sender);
+    CU_ASSERT_EQUAL(block_id, stale);
+    recovered = xqc_test_fec_wrap_recovered(receiver);
+    xqc_test_fec_wrap_recv_block(receiver, block_id);
+    CU_ASSERT_EQUAL(xqc_test_fec_wrap_recovered(receiver), recovered);
+
+    xqc_engine_destroy(receiver->engine);
+    xqc_engine_destroy(sender->engine);
 #endif
 }

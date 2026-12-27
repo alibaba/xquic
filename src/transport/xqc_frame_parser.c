@@ -715,6 +715,7 @@ xqc_try_process_fec_decode(xqc_connection_t *conn, xqc_int_t block_id)
     xqc_usec_t rpr_time;
     xqc_list_head_t *pos, *next;
     xqc_fec_schemes_e fec_scheme;
+    xqc_bool_t        finished = XQC_FALSE;
 
     max_src_symbol_num = conn->remote_settings.fec_max_symbols_num;
     fec_scheme = conn->conn_settings.fec_params.fec_decoder_scheme;
@@ -748,7 +749,11 @@ xqc_try_process_fec_decode(xqc_connection_t *conn, xqc_int_t block_id)
         }
         return;
     case XQC_PACKET_MASK_CODE:
-        // check each recv mask in rpr symbol, if only lack one src symbol
+        /*
+         * check each recv mask in rpr symbol, if only lack one src symbol;
+         * a repair symbol that leaves nothing to recover or recovers its
+         * symbol finishes its block, as a decoded block of the other schemes
+         */
         xqc_list_for_each_safe(pos, next, &conn->fec_ctl->fec_recv_rpr_syb_list) {
             xqc_fec_rpr_syb_t *symbol = xqc_list_entry(pos, xqc_fec_rpr_syb_t, fec_list);
             uint8_t lack_syb_num, fst_lack_syb_id;
@@ -764,6 +769,7 @@ xqc_try_process_fec_decode(xqc_connection_t *conn, xqc_int_t block_id)
                                  &fst_lack_syb_id, &lack_syb_num);
             if (lack_syb_num == 0) {
                 xqc_remove_rpr_symbol_from_list(conn->fec_ctl, symbol);
+                finished = XQC_TRUE;
 
             } else if (lack_syb_num == 1) {
                 // current repair packet satisfy the conditions of decoding
@@ -778,7 +784,11 @@ xqc_try_process_fec_decode(xqc_connection_t *conn, xqc_int_t block_id)
                     }
                 }
                 xqc_remove_rpr_symbol_from_list(conn->fec_ctl, symbol);
+                finished = XQC_TRUE;
             }
+        }
+        if (finished) {
+            goto after_decoder;
         }
         return;
     default:

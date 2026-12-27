@@ -88,6 +88,7 @@ xqc_conn_try_reinject_packet(xqc_connection_t *conn, xqc_packet_out_t *packet_ou
 
     xqc_packet_out_replicate(po_copy, packet_out);
     xqc_packet_out_remove_ack_frame(po_copy);
+    xqc_log_mp_frame(conn, po_copy, NULL, .source = packet_out);
 
     /* update path_flag */
     if (po_copy->po_path_flag & XQC_PATH_SPECIFIED_BY_PTO) {

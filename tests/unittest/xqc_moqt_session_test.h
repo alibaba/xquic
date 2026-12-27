@@ -70,5 +70,9 @@ void xqc_test_moqt_tracks_exclusion(void);
 void xqc_test_moqt_tracks_budget(void);
 void xqc_test_moqt_early_request(void);
 void xqc_test_moqt_early_request_errors(void);
+void xqc_test_moqt_startup_pipeline(void);
+void xqc_test_moqt_startup_pipeline_errors(void);
+void xqc_test_moqt_publish_early(void);
+void xqc_test_moqt_publish_early_errors(void);
 
 #endif

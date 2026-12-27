@@ -418,35 +418,46 @@ xqc_test_fec_wrap_next_block(xqc_connection_t *sender)
     return block_id;
 }
 
-/* a protected packet: PADDING as its source symbol, then its SID frame */
-static void
-xqc_test_fec_wrap_recv_source(xqc_connection_t *conn, uint64_t block_id,
-                              uint64_t symbol_idx)
+/*
+ * a protected packet: PADDING as its source symbol, then its SID frame with
+ * the given Explicit Source Payload ID; the status of its processing
+ */
+static xqc_int_t
+xqc_test_fec_wrap_sid(xqc_connection_t *conn, uint64_t payload_id)
 {
     unsigned char   payload[XQC_TEST_FEC_WRAP_SYMBOL_LEN + 16];
     unsigned char  *p = payload + XQC_TEST_FEC_WRAP_SYMBOL_LEN;
     xqc_packet_in_t packet_in;
 
     memset(payload, 0, sizeof(payload));
-    p = xqc_put_varint(p, 0xfec5);                     /* SID */
-    p = xqc_put_varint(p, 0);                          /* flow ID */
-    p = xqc_put_varint(p, block_id << 8 | symbol_idx); /* payload ID */
+    p = xqc_put_varint(p, 0xfec5);     /* SID */
+    p = xqc_put_varint(p, 0);          /* flow ID */
+    p = xqc_put_varint(p, payload_id); /* payload ID */
 
     memset(&packet_in, 0, sizeof(packet_in));
     packet_in.decode_payload = payload;
     packet_in.decode_payload_len = p - payload;
     packet_in.pos = payload + XQC_TEST_FEC_WRAP_SYMBOL_LEN;
     packet_in.last = p;
-    CU_ASSERT_EQUAL(xqc_process_sid_frame(conn, &packet_in), XQC_OK);
+    return xqc_process_sid_frame(conn, &packet_in);
+}
+
+static void
+xqc_test_fec_wrap_recv_source(xqc_connection_t *conn, uint64_t block_id,
+                              uint64_t symbol_idx)
+{
+    CU_ASSERT_EQUAL(xqc_test_fec_wrap_sid(conn, block_id << 8 | symbol_idx),
+                    XQC_OK);
 }
 
 /*
- * the REPAIR frame of a block, whose repair symbol is made of the given byte:
- * 0 is the XOR of PADDING source symbols
+ * the REPAIR frame of a block, with a one-byte Repair Key, whose repair symbol
+ * is made of the given byte: 0 is the XOR of PADDING source symbols; the
+ * status of its processing
  */
-static void
-xqc_test_fec_wrap_recv_repair(xqc_connection_t *conn, uint64_t block_id,
-                              unsigned char byte)
+static xqc_int_t
+xqc_test_fec_wrap_repair(xqc_connection_t *conn, uint64_t block_id,
+                         unsigned char key, unsigned char byte)
 {
     unsigned char   frame[XQC_TEST_FEC_WRAP_SYMBOL_LEN + 32];
     unsigned char  *p = frame;
@@ -457,7 +468,7 @@ xqc_test_fec_wrap_recv_repair(xqc_connection_t *conn, uint64_t block_id,
     p = xqc_put_varint(p, block_id); /* block ID */
     p = xqc_put_varint(p, 0);        /* repair payload ID */
     p = xqc_put_varint(p, 1);        /* Repair Key Size */
-    *p++ = 0x01;                     /* Repair Key */
+    *p++ = key;                      /* Repair Key */
     p = xqc_put_varint(p, XQC_TEST_FEC_WRAP_SYMBOL_LEN);
     memset(p, byte, XQC_TEST_FEC_WRAP_SYMBOL_LEN);
     p += XQC_TEST_FEC_WRAP_SYMBOL_LEN;
@@ -465,7 +476,15 @@ xqc_test_fec_wrap_recv_repair(xqc_connection_t *conn, uint64_t block_id,
     memset(&packet_in, 0, sizeof(packet_in));
     packet_in.pos = frame;
     packet_in.last = p;
-    CU_ASSERT_EQUAL(xqc_process_repair_frame(conn, &packet_in), XQC_OK);
+    return xqc_process_repair_frame(conn, &packet_in);
+}
+
+static void
+xqc_test_fec_wrap_recv_repair(xqc_connection_t *conn, uint64_t block_id,
+                              unsigned char byte)
+{
+    CU_ASSERT_EQUAL(xqc_test_fec_wrap_repair(conn, block_id, 0x01, byte),
+                    XQC_OK);
 }
 
 /* a block that arrives whole */
@@ -657,5 +676,44 @@ xqc_test_fec_block_number_wrap_stale_block(void)
 
     xqc_engine_destroy(receiver->engine);
     xqc_engine_destroy(sender->engine);
+#endif
+}
+
+/*
+ * draft-zheng-quic-fec-extension-01 Section 5.1: the Explicit Source Payload
+ * ID holds a 3-byte block number and a 1-byte symbol index, and the receiver
+ * orders block numbers in those 24 bits. A SID or a REPAIR frame with a block
+ * number beyond them is refused and leaves the receiver as it was: a REPAIR
+ * frame numbered 2^32 above a block does not repair it. The largest block
+ * number is taken.
+ */
+void
+xqc_test_fec_block_number_out_of_range(void)
+{
+#ifdef XQC_ENABLE_XOR
+    xqc_connection_t *receiver
+        = xqc_test_fec_wrap_receiver(XQC_SYMBOL_CACHE_LEN);
+    uint64_t  largest = XQC_FEC_MAX_BLOCK_NUM;
+    xqc_int_t symbols;
+    uint32_t  recovered;
+
+    CU_ASSERT_EQUAL(xqc_test_fec_wrap_sid(receiver, largest << 8), XQC_OK);
+    symbols = receiver->fec_ctl->fec_src_syb_num;
+    CU_ASSERT_EQUAL(xqc_test_fec_wrap_sid(receiver, (largest + 1) << 8),
+                    -XQC_EFEC_SYMBOL_ERROR);
+    CU_ASSERT_EQUAL(receiver->fec_ctl->fec_src_syb_num, symbols);
+
+    /* block 3 loses its second source symbol */
+    xqc_test_fec_wrap_recv_source(receiver, 3, 0);
+    xqc_test_fec_wrap_recv_source(receiver, 3, 2);
+    recovered = xqc_test_fec_wrap_recovered(receiver);
+    CU_ASSERT_EQUAL(
+        xqc_test_fec_wrap_repair(receiver, (1ULL << 32) + 3, 0x01, 0),
+        -XQC_EFEC_SYMBOL_ERROR);
+    CU_ASSERT_EQUAL(xqc_test_fec_wrap_recovered(receiver), recovered);
+    xqc_test_fec_wrap_recv_repair(receiver, 3, 0);
+    CU_ASSERT_EQUAL(xqc_test_fec_wrap_recovered(receiver), recovered + 1);
+
+    xqc_engine_destroy(receiver->engine);
 #endif
 }

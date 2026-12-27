@@ -10,6 +10,7 @@ void xqc_test_fec_block_number_wrap(void);
 void xqc_test_fec_block_number_wrap_late_block(void);
 void xqc_test_fec_block_number_wrap_window(void);
 void xqc_test_fec_block_number_wrap_stale_block(void);
+void xqc_test_fec_block_number_out_of_range(void);
 void xqc_test_fec_final_scheme(void);
 void xqc_test_fec_final_scheme_out_of_range(void);
 

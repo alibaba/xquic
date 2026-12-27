@@ -1040,6 +1040,13 @@ xqc_parse_repair_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in,
         return -XQC_EVINTREAD;
     }
     p += vlen;
+    /* a block number has the 24 bits of those of the SID frames */
+    if (fss_esi > XQC_FEC_MAX_BLOCK_NUM) {
+        xqc_log(conn->log, XQC_LOG_ERROR,
+                "|quic_fec|repair block number beyond 24 bits|block:%ui|",
+                fss_esi);
+        return -XQC_EFEC_SYMBOL_ERROR;
+    }
     rpr_symbol->block_id = fss_esi;
 
     vlen = xqc_vint_read(p, end, &repair_payload_id);

@@ -2760,6 +2760,18 @@ xqc_process_sid_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
         xqc_log(conn->log, XQC_LOG_ERROR, "|quic_fec|received source symbol size is too large");
         return XQC_OK;
     }
+    /*
+     * draft-zheng-quic-fec-extension-01 Section 5.1: the Explicit Source
+     * Payload ID holds a 3-byte block number and a 1-byte symbol index. The
+     * receiver orders block numbers in those 24 bits (xqc_fec_blk_precedes()),
+     * and a larger ID would lose its high bits in the block number.
+     */
+    if (src_payload_id > ((uint64_t)XQC_FEC_MAX_BLOCK_NUM << 8 | 0xff)) {
+        xqc_log(conn->log, XQC_LOG_ERROR,
+                "|quic_fec|source payload id beyond 32 bits|id:%ui|",
+                src_payload_id);
+        return -XQC_EFEC_SYMBOL_ERROR;
+    }
 
     block_id = xqc_parse_block_number(src_payload_id);
     symbol_idx = xqc_parse_symbol_number(src_payload_id);

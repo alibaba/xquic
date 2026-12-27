@@ -141,4 +141,11 @@ void xqc_test_send_ctl_persistent_congestion_clock_backwards(void);
 void xqc_test_ack_delay(void);
 void xqc_test_ack_delay_clock_backwards(void);
 
+/*
+ * RFC 9002 Appendix A.9: a PTO re-arms the loss detection timer, also when
+ * the deadline it computes has already passed.
+ */
+void xqc_test_send_ctl_pto_rearm(void);
+void xqc_test_send_ctl_pto_rearm_past_deadline(void);
+
 #endif

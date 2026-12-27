@@ -392,6 +392,12 @@ main(int argc, char *argv[])
                         xqc_test_hq_request_send_rsp_fin)
         || !CU_add_test(pSuite, "xqc_test_hq_request_send_rsp_pending",
                         xqc_test_hq_request_send_rsp_pending)
+        || !CU_add_test(pSuite,
+                        "xqc_test_hq_request_write_notify_sends_request",
+                        xqc_test_hq_request_write_notify_sends_request)
+        || !CU_add_test(pSuite,
+                        "xqc_test_hq_request_write_notify_without_request",
+                        xqc_test_hq_request_write_notify_without_request)
         || !CU_add_test(pSuite, "xqc_test_cid_active_limit",
                         xqc_test_cid_active_limit)
         || !CU_add_test(pSuite, "xqc_test_cid_handshake_exclusion",
@@ -547,6 +553,13 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite, "xqc_test_server_preferred_addr_closing_idle",
                         xqc_test_server_preferred_addr_closing_idle)
         || !CU_add_test(pSuite, "xqc_test_conn_create", xqc_test_conn_create)
+        || !CU_add_test(pSuite, "xqc_test_conn_destroy_stats_null_safety",
+                        xqc_test_conn_destroy_stats_null_safety)
+        || !CU_add_test(pSuite,
+                        "xqc_test_engine_destroy_live_conn_requeue_guard",
+                        xqc_test_engine_destroy_live_conn_requeue_guard)
+        || !CU_add_test(pSuite, "xqc_test_conn_destroy_null_log_cleanup",
+                        xqc_test_conn_destroy_null_log_cleanup)
         || !CU_add_test(pSuite, "xqc_test_conn_client_peer_addr",
                         xqc_test_conn_client_peer_addr)
         || !CU_add_test(pSuite, "xqc_test_conn_client_peer_addr_too_long",
@@ -604,6 +617,10 @@ main(int argc, char *argv[])
                         xqc_test_conn_tls_error_cb_constructs_crypto_error)
         || !CU_add_test(pSuite, "xqc_test_conn_crypto_error_base_value",
                         xqc_test_conn_crypto_error_base_value)
+#ifdef XQC_ENABLE_EVENT_LOG
+        || !CU_add_test(pSuite, "xqc_test_burst_qlog_parameters",
+                        xqc_test_burst_qlog_parameters)
+#endif
         || !CU_add_test(pSuite, "xqc_test_burst_pacing_charges_in_flight_only",
                         xqc_test_burst_pacing_charges_in_flight_only)
         || !CU_add_test(pSuite, "xqc_test_transport_error_code_passthrough",
@@ -671,6 +688,8 @@ main(int argc, char *argv[])
                         xqc_test_alpn_information_log_negotiated)
         || !CU_add_test(pSuite, "xqc_test_alpn_information_log_truncated",
                         xqc_test_alpn_information_log_truncated)
+        || !CU_add_test(pSuite, "xqc_test_multipath_qlog",
+                        xqc_test_multipath_qlog)
         || !CU_add_test(pSuite, "xqc_test_packets_acked_log",
                         xqc_test_packets_acked_log)
         || !CU_add_test(pSuite, "xqc_test_stream_state_updated_log",
@@ -735,6 +754,14 @@ main(int argc, char *argv[])
                         xqc_test_moqt_early_request)
         || !CU_add_test(pSuite, "xqc_test_moqt_early_request_errors",
                         xqc_test_moqt_early_request_errors)
+        || !CU_add_test(pSuite, "xqc_test_moqt_startup_pipeline",
+                        xqc_test_moqt_startup_pipeline)
+        || !CU_add_test(pSuite, "xqc_test_moqt_startup_pipeline_errors",
+                        xqc_test_moqt_startup_pipeline_errors)
+        || !CU_add_test(pSuite, "xqc_test_moqt_publish_early",
+                        xqc_test_moqt_publish_early)
+        || !CU_add_test(pSuite, "xqc_test_moqt_publish_early_errors",
+                        xqc_test_moqt_publish_early_errors)
         || !CU_add_test(pSuite, "xqc_test_moqt_interop_fixture_errors",
                         xqc_test_moqt_interop_fixture_errors)
         || !CU_add_test(pSuite, "xqc_test_moqt_interop_validator",
@@ -1641,6 +1668,14 @@ main(int argc, char *argv[])
                         xqc_test_multipath_mark_at_round_end_unchanged)
         || !CU_add_test(pSuite, "xqc_test_multipath_mark_in_destroy_refused",
                         xqc_test_multipath_mark_in_destroy_refused)
+#ifdef XQC_ENABLE_EVENT_LOG
+        || !CU_add_test(pSuite, "xqc_test_multipath_qlog_frames",
+                        xqc_test_multipath_qlog_frames)
+        || !CU_add_test(pSuite, "xqc_test_multipath_qlog_loss",
+                        xqc_test_multipath_qlog_loss)
+        || !CU_add_test(pSuite, "xqc_test_multipath_path_events",
+                        xqc_test_multipath_path_events)
+#endif
         || !CU_add_test(pSuite, "xqc_test_multipath_challenge_retry",
                         xqc_test_multipath_challenge_retry)
         || !CU_add_test(pSuite,
@@ -1733,6 +1768,10 @@ main(int argc, char *argv[])
                         xqc_test_ack_delay_clock_backwards)
         || !CU_add_test(pSuite, "xqc_test_cubic_clock_backwards",
                         xqc_test_cubic_clock_backwards)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_pto_rearm",
+                        xqc_test_send_ctl_pto_rearm)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_pto_rearm_past_deadline",
+                        xqc_test_send_ctl_pto_rearm_past_deadline)
         /* RFC 9000 §6.2 Version Negotiation abort suite */
         || !CU_add_test(pSuite, "xqc_test_vn_abort_on_unsupported_version",
                         xqc_test_vn_abort_on_unsupported_version)

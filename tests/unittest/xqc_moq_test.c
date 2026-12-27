@@ -12,7 +12,10 @@
 #include "moq/moq_media/xqc_moq_container_loc.h"
 #include "moq/moq_transport/xqc_moq_message.h"
 #include "moq/moq_transport/xqc_moq_session.h"
+#include "moq/moq_transport/xqc_moq_stream_quic.h"
 #include "moq/moq_transport/xqc_moq_track.h"
+#include "src/transport/xqc_conn.h"
+#include "src/transport/xqc_stream.h"
 
 void
 xqc_test_moq_loc_video_timestamp(void)
@@ -547,4 +550,121 @@ xqc_test_moq_catalog_write_alloc_failures(void)
 #ifdef XQC_TEST_ALLOC_SWEEP
     xqc_test_moq_alloc_sweep(xqc_test_moq_catalog_write_op);
 #endif
+}
+
+/* the connection of the legacy MoQ session that the test opens */
+static xqc_connection_t *g_moq_early_conn;
+
+/* the application creates the session with its connection, as the demos */
+static int
+xqc_test_moq_early_conn_create_notify(xqc_connection_t *conn,
+                                      const xqc_cid_t *cid, void *user_data,
+                                      void *conn_proto_data)
+{
+    xqc_moq_user_session_t     *user_session = user_data;
+    xqc_moq_session_callbacks_t callbacks;
+
+    memset(&callbacks, 0, sizeof(callbacks));
+    g_moq_early_conn = conn;
+    if (xqc_moq_session_create(conn, user_session, XQC_MOQ_TRANSPORT_QUIC,
+                               XQC_MOQ_PUBSUB, callbacks, NULL)
+        == NULL)
+    {
+        return -XQC_EMALLOC;
+    }
+    return XQC_OK;
+}
+
+/* the application frees the session, unless it freed it already */
+static int
+xqc_test_moq_early_conn_close_notify(xqc_connection_t *conn,
+                                     const xqc_cid_t *cid, void *user_data,
+                                     void *conn_proto_data)
+{
+    xqc_moq_user_session_t *user_session = user_data;
+
+    if (user_session->session != NULL) {
+        xqc_moq_session_destroy(user_session->session);
+        user_session->session = NULL;
+    }
+    return XQC_OK;
+}
+
+/* the transport streams of the connection that hold a MoQ stream */
+static int
+xqc_test_moq_early_streams(void)
+{
+    xqc_list_head_t *pos;
+    xqc_stream_t    *stream;
+    int              n = 0;
+
+    xqc_list_for_each(pos, &g_moq_early_conn->conn_all_streams)
+    {
+        stream = xqc_list_entry(pos, xqc_stream_t, all_stream_list);
+        if (stream->stream_if->stream_close_notify
+            == xqc_moq_quic_stream_callbacks.stream_close_notify)
+        {
+            n += stream->user_data != NULL;
+        }
+    }
+    return n;
+}
+
+/*
+ * The application destroys the legacy MoQ session while its connection
+ * still has streams, the control stream and the stream of a frame, then
+ * closes the connection: the MoQ streams go with the session, and the
+ * transport streams that the connection destroys afterwards hold none.
+ */
+void
+xqc_test_moq_session_destroy_early(void)
+{
+    char                   track_namespace[] = "ns", video[] = "video";
+    uint8_t                data[] = {0x5a};
+    xqc_moq_user_session_t user_session;
+    xqc_conn_callbacks_t   conn_cbs;
+    xqc_conn_settings_t    settings;
+    xqc_conn_ssl_config_t  ssl_config;
+    xqc_engine_t          *engine;
+    const xqc_cid_t       *cid;
+    xqc_moq_track_t       *track;
+    xqc_moq_video_frame_t  frame;
+
+    memset(&user_session, 0, sizeof(user_session));
+    memset(&conn_cbs, 0, sizeof(conn_cbs));
+    conn_cbs.conn_create_notify = xqc_test_moq_early_conn_create_notify;
+    conn_cbs.conn_close_notify = xqc_test_moq_early_conn_close_notify;
+    memset(&settings, 0, sizeof(settings));
+    settings.proto_version = XQC_VERSION_V1;
+    memset(&ssl_config, 0, sizeof(ssl_config));
+
+    engine = test_create_engine();
+    CU_ASSERT_FATAL(engine != NULL);
+    xqc_moq_init_alpn(engine, &conn_cbs, XQC_MOQ_TRANSPORT_QUIC);
+    cid = xqc_connect(engine, &settings, NULL, 0, "", 0, &ssl_config, NULL, 0,
+                      XQC_ALPN_MOQ_QUIC, &user_session);
+    CU_ASSERT_FATAL(cid != NULL && user_session.session != NULL);
+
+    track = xqc_moq_track_create(user_session.session, track_namespace, video,
+                                 XQC_MOQ_TRACK_VIDEO, NULL,
+                                 XQC_MOQ_CONTAINER_LOC, XQC_MOQ_TRACK_FOR_PUB);
+    CU_ASSERT_FATAL(track != NULL);
+    /* the peer subscribed to it, as xqc_moq_on_subscribe() records it */
+    xqc_moq_track_set_subscribe_id(track, 0);
+    xqc_moq_track_set_alias(track, 0);
+    memset(&frame, 0, sizeof(frame));
+    frame.type = XQC_MOQ_VIDEO_KEY;
+    frame.video_data = data;
+    frame.video_len = sizeof(data);
+    CU_ASSERT_FATAL(
+        xqc_moq_write_video_frame(user_session.session, 0, track, &frame)
+        == XQC_OK);
+    CU_ASSERT_FATAL(xqc_test_moq_early_streams() == 2);
+
+    xqc_moq_session_destroy(user_session.session);
+    user_session.session = NULL;
+    CU_ASSERT(xqc_test_moq_early_streams() == 0);
+
+    CU_ASSERT(xqc_conn_close(engine, cid) == XQC_OK);
+    xqc_engine_destroy(engine);
 }

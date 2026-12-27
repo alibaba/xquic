@@ -16,5 +16,6 @@ void xqc_test_moq_track_create_alloc_failures(void);
 void xqc_test_moq_subscribe_alloc_failures(void);
 void xqc_test_moq_frame_write_alloc_failures(void);
 void xqc_test_moq_catalog_write_alloc_failures(void);
+void xqc_test_moq_session_destroy_early(void);
 
 #endif

@@ -26,6 +26,11 @@
 /* Retain a maximum Object header plus one transport read, never its payload. */
 #define XQC_MOQT_RX_LIMIT (XQC_MOQT_KV_MAX_VALUE + 4 * XQC_MOQT_VI64_MAX_LEN \
                           + XQC_MOQT_READ_CHUNK)
+/* Reserve one maximum control frame outside deferred non-control buffering. */
+#define XQC_MOQT_CONTROL_RESERVE                                               \
+    (XQC_MOQT_VI64_MAX_LEN + sizeof(uint16_t) + XQC_MOQT_MESSAGE_MAX_BODY)
+#define XQC_MOQT_STARTUP_FLAGS_MASK                                            \
+    (XQC_MOQT_PIPELINE | XQC_MOQT_EARLY_DATA | XQC_MOQT_PUBLISH_EARLY)
 
 typedef enum {
     XQC_MOQT_STREAM_UNCLASSIFIED,
@@ -186,6 +191,7 @@ typedef struct {
     xqc_moqt_subscription_t    *subscription; /* Sending side only. */
     xqc_moqt_subgroup_t        *subgroup;
     xqc_moqt_fetch_t           *fetch;
+    xqc_var_buf_t              *early_arrivals;
     xqc_moqt_fetch_history_t    history;
     xqc_moqt_object_t           object;
     uint64_t                    track_alias;
@@ -198,14 +204,15 @@ typedef struct {
     xqc_usec_t                  finish_time;
     uint64_t                    object_timeout;
     uint64_t                    subgroup_timeout;
-    unsigned                    has_object_timeout:1;
-    unsigned                    has_subgroup_timeout:1;
-    unsigned                    object_header:1;
-    unsigned                    has_object:1;
-    unsigned                    blocked:1;
-    unsigned                    notified:1;
-    unsigned                    has_error:1;
-    unsigned                    reset_pending:1;
+    unsigned                    has_object_timeout : 1;
+    unsigned                    has_subgroup_timeout : 1;
+    unsigned                    object_header : 1;
+    unsigned                    has_object : 1;
+    unsigned                    blocked : 1;
+    unsigned                    notified : 1;
+    unsigned                    has_error : 1;
+    unsigned                    reset_pending : 1;
+    unsigned                    has_alias : 1;
 } xqc_moqt_data_stream_t;
 
 struct xqc_moqt_stream_s {
@@ -225,14 +232,15 @@ struct xqc_moqt_stream_s {
         xqc_moqt_data_stream_t  data;
     } state;
     unsigned                    active;
-    unsigned                    tx_blocked:1;
-    unsigned                    tx_fin:1;
-    unsigned                    tx_fin_sent:1;
-    unsigned                    rx_fin:1;
-    unsigned                    session_cleanup:1;
-    unsigned                    discarded:1;
-    unsigned                    reading:1;
-    unsigned                    writing:1;
+    unsigned                    tx_blocked : 1;
+    unsigned                    tx_fin : 1;
+    unsigned                    tx_fin_sent : 1;
+    unsigned                    rx_fin : 1;
+    unsigned                    session_cleanup : 1;
+    unsigned                    discarded : 1;
+    unsigned                    reading : 1;
+    unsigned                    writing : 1;
+    unsigned                    deferred : 1;
 };
 
 struct xqc_moqt_session_s {
@@ -265,18 +273,19 @@ struct xqc_moqt_session_s {
     uint64_t                    next_track_alias;
     xqc_pktno_range_t           request_ids[XQC_MOQT_REQUEST_ID_RANGES];
     size_t                      request_id_ranges;
-    unsigned                    request_ids_exhausted:1;
-    unsigned                    track_aliases_exhausted:1;
-    unsigned                    datagram_blocked:1;
-    unsigned                    flushing:1;
-    unsigned                    started:1;
-    unsigned                    setup_sent:1;
-    unsigned                    setup_received:1;
-    unsigned                    ready:1;
-    unsigned                    closed:1;
-    unsigned                    goaway_sent:1;
-    unsigned                    goaway_received:1;
-    unsigned                    webtransport:1;
+    unsigned                    request_ids_exhausted : 1;
+    unsigned                    track_aliases_exhausted : 1;
+    unsigned                    datagram_blocked : 1;
+    unsigned                    flushing : 1;
+    unsigned                    started : 1;
+    unsigned                    handshake_checked : 1;
+    unsigned                    setup_sent : 1;
+    unsigned                    setup_received : 1;
+    unsigned                    ready : 1;
+    unsigned                    closed : 1;
+    unsigned                    goaway_sent : 1;
+    unsigned                    goaway_received : 1;
+    unsigned                    webtransport : 1;
 };
 
 xqc_moqt_session_t *xqc_moqt_session_create_transport(xqc_connection_t *conn,
@@ -285,6 +294,9 @@ xqc_moqt_session_t *xqc_moqt_session_create_transport(xqc_connection_t *conn,
 void xqc_moqt_notify_closed(xqc_moqt_session_t *s, uint64_t error);
 xqc_moqt_stream_t *xqc_moqt_stream_allocate(xqc_moqt_session_t *s,
     xqc_stream_t *transport);
+xqc_moqt_stream_t  *xqc_moqt_transport_open_ex(xqc_moqt_session_t    *s,
+                                               xqc_stream_direction_t direction,
+                                               xqc_int_t             *err);
 xqc_moqt_stream_t *xqc_moqt_transport_open(xqc_moqt_session_t *s,
     xqc_stream_direction_t direction);
 ssize_t xqc_moqt_transport_send(xqc_moqt_stream_t *st, const void *data,
@@ -347,6 +359,14 @@ void xqc_moqt_request_closed(xqc_moqt_request_t *r);
 void xqc_moqt_request_fin(xqc_moqt_request_t *r);
 
 xqc_int_t xqc_moqt_is_local_publisher(const xqc_moqt_request_t *request);
+xqc_int_t xqc_moqt_session_can_pipeline(const xqc_moqt_session_t *session);
+xqc_int_t xqc_moqt_session_early_established(const xqc_moqt_session_t *session);
+xqc_int_t xqc_moqt_session_can_dispatch_data(const xqc_moqt_session_t *session);
+xqc_int_t xqc_moqt_session_start_deferred(xqc_moqt_session_t *session);
+xqc_int_t
+     xqc_moqt_subscription_publish_early(const xqc_moqt_subscription_t *sub);
+void xqc_moqt_deferred_subgroups_resume(xqc_moqt_session_t *session,
+                                        uint64_t            alias);
 uint64_t xqc_moqt_subscription_create(xqc_moqt_request_t *request,
     const xqc_moqt_message_t *message);
 uint64_t xqc_moqt_subscription_apply(xqc_moqt_request_t *request,

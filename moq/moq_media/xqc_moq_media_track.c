@@ -93,6 +93,7 @@ xqc_moq_write_video_frame(xqc_moq_session_t *session, uint64_t subscribe_id,
     ret = xqc_moq_write_object_stream_msg(session, stream, &object);
     if (ret < 0) {
         xqc_log(session->log, XQC_LOG_ERROR, "|write_object_stream_msg error|ret:%d|", ret);
+        xqc_moq_stream_abandon(stream);
         goto error;
     }
 
@@ -156,6 +157,7 @@ xqc_moq_write_audio_frame(xqc_moq_session_t *session, uint64_t subscribe_id,
     ret = xqc_moq_write_object_stream_msg(session, stream, &object);
     if (ret < 0) {
         xqc_log(session->log, XQC_LOG_ERROR, "|write_object_stream_msg error|ret:%d|", ret);
+        xqc_moq_stream_abandon(stream);
         goto error;
     }
     

@@ -24,4 +24,10 @@ void xqc_test_ack_initial_before_discard(void);
 void xqc_test_ack_initial_after_discard(void);
 void xqc_test_ack_handshake_after_discard(void);
 
+/*
+ * RFC 9000 Section 10.2.3: before it confirms the handshake, an endpoint
+ * sends its CONNECTION_CLOSE in both Handshake and 1-RTT packets.
+ */
+void xqc_test_ack_close_before_confirmed(void);
+
 #endif /* _XQC_RECV_RECORD_TEST_H_INCLUDED_ */

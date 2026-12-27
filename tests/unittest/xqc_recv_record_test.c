@@ -390,3 +390,46 @@ xqc_test_ack_handshake_after_discard(void)
     xqc_test_pair_destroy(pair);
     xqc_test_clock_stop();
 }
+
+/*
+ * RFC 9000 Section 10.2.3: "Prior to confirming the handshake, a peer
+ * might be unable to process 1-RTT packets, so an endpoint SHOULD send a
+ * CONNECTION_CLOSE frame in both Handshake and 1-RTT packets." The client
+ * closes after it completed the handshake, the HANDSHAKE_DONE that would
+ * confirm it having been lost: it sends its CONNECTION_CLOSE in a
+ * Handshake and in a 1-RTT packet, and the server, which has discarded its
+ * Handshake keys, closes on them. Runs on the virtual clock.
+ */
+void
+xqc_test_ack_close_before_confirmed(void)
+{
+    xqc_test_pair_t  *pair;
+    xqc_connection_t *client;
+
+    xqc_test_clock_start();
+    pair = xqc_test_ack_pair();
+    client = pair->client.conn;
+    xqc_test_pair_deliver(&pair->server, &pair->client);
+    CU_ASSERT_FATAL(client->conn_flag & XQC_CONN_FLAG_HANDSHAKE_COMPLETED);
+
+    /* the client's Finished confirms the handshake at the server */
+    xqc_test_pair_deliver(&pair->client, &pair->server);
+    CU_ASSERT_FATAL(pair->server.conn->conn_flag
+                    & XQC_CONN_FLAG_HANDSHAKE_CONFIRMED);
+
+    /* the HANDSHAKE_DONE is lost, and the client closes */
+    pair->server.out_cnt = 0;
+    CU_ASSERT_FATAL(!(client->conn_flag & XQC_CONN_FLAG_HANDSHAKE_CONFIRMED));
+    CU_ASSERT_EQUAL_FATAL(
+        xqc_conn_close(pair->client.engine, &client->scid_set.user_scid),
+        XQC_OK);
+    xqc_engine_main_logic(pair->client.engine);
+    CU_ASSERT(xqc_test_ack_count(&pair->client, XQC_PTYPE_HSK) > 0);
+    CU_ASSERT(xqc_test_ack_count(&pair->client, XQC_PTYPE_SHORT_HEADER) > 0);
+
+    xqc_test_pair_deliver(&pair->client, &pair->server);
+    CU_ASSERT(pair->server.conn->conn_state >= XQC_CONN_STATE_DRAINING);
+
+    xqc_test_pair_destroy(pair);
+    xqc_test_clock_stop();
+}

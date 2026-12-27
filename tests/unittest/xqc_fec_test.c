@@ -11,6 +11,9 @@
 #include "src/transport/xqc_packet_out.h"
 #include "src/transport/fec_schemes/xqc_reed_solomon.h"
 #include "xqc_common_test.h"
+#include "src/transport/xqc_stream.h"
+#include "src/transport/xqc_timer.h"
+#include "xqc_test_clock.h"
 
 xqc_fec_schemes_e fec_schemes[XQC_FEC_MAX_SCHEME_NUM] = {0, XQC_XOR_CODE, XQC_REED_SOLOMON_CODE, XQC_PACKET_MASK_CODE};
 
@@ -314,6 +317,179 @@ xqc_test_fec()
     xqc_test_fec_symbol_index_bounds();
     xqc_test_reed_solomon_symbol_index_bound();
 }
+
+#ifdef XQC_ENABLE_PKM
+
+/* how the connection of the repair timer tests goes on */
+typedef enum {
+    XQC_TEST_FEC_OPEN,        /* it stays open */
+    XQC_TEST_FEC_LOCAL_CLOSE, /* the client closes it */
+    XQC_TEST_FEC_PEER_CLOSE,  /* the server closes it: the client drains */
+} xqc_test_fec_close_t;
+
+/* the stream callbacks of the repair timer tests: nothing to do */
+static xqc_int_t
+xqc_test_fec_stream_notify(xqc_stream_t *stream, void *user_data)
+{
+    return XQC_OK;
+}
+
+/*
+ * A client and a server on the virtual clock negotiate the packet mask
+ * scheme both ways, with blocks of 10 source symbols, 2 repair symbols a
+ * block and a repair timer of 20 ms. The client sends two packets of stream
+ * data, which the scheme protects: their block is not full, and the repair
+ * timer, which sends the repair symbols of such a block ahead, is pending.
+ * The connection then goes on as how says, and the client runs on its own
+ * until a millisecond after the timer expires, which comes before the end
+ * of the closing or draining period. Returns the number of datagrams that
+ * the client wrote then, and in ahead the number of repair packets that the
+ * timer made.
+ */
+static size_t
+xqc_test_fec_repair_timer_run(xqc_test_fec_close_t how, uint32_t *ahead)
+{
+    xqc_conn_settings_t settings;
+    xqc_test_pair_t    *pair;
+    xqc_connection_t   *client;
+    xqc_connection_t   *server;
+    xqc_stream_t       *stream;
+    xqc_timer_t        *timer;
+    xqc_usec_t          expire;
+    unsigned char       data[2000];
+    size_t              written = 0;
+
+    xqc_test_clock_start();
+    memset(&settings, 0, sizeof(settings));
+    settings.proto_version = XQC_VERSION_V1;
+    settings.enable_encode_fec = 1;
+    settings.enable_decode_fec = 1;
+    settings.fec_params.fec_encoder_schemes[0] = XQC_PACKET_MASK_CODE;
+    settings.fec_params.fec_encoder_schemes_num = 1;
+    settings.fec_params.fec_decoder_schemes[0] = XQC_PACKET_MASK_CODE;
+    settings.fec_params.fec_decoder_schemes_num = 1;
+    settings.fec_params.fec_code_rate = 0.2;
+    settings.fec_params.fec_max_symbol_num_per_block = 10;
+    settings.fec_conn_queue_rpr_timeout = 20;
+    pair = xqc_test_pair_connect(&settings);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(pair);
+    client = pair->client.conn;
+    server = pair->server.conn;
+    CU_ASSERT_EQUAL_FATAL(client->conn_settings.fec_params.fec_encoder_scheme,
+                          XQC_PACKET_MASK_CODE);
+    for (int i = 0; i < 2; i++) {
+        xqc_stream_callbacks_t *cbs
+            = &(i == 0 ? client : server)->app_proto_cbs.stream_cbs;
+
+        cbs->stream_read_notify = xqc_test_fec_stream_notify;
+        cbs->stream_write_notify = xqc_test_fec_stream_notify;
+    }
+
+    stream = xqc_stream_create_with_direction(client, XQC_STREAM_BIDI, NULL);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(stream);
+    memset(data, 'x', sizeof(data));
+    CU_ASSERT_EQUAL_FATAL(xqc_stream_send(stream, data, sizeof(data), 0),
+                          (ssize_t)sizeof(data));
+    xqc_test_pair_exchange(pair);
+    CU_ASSERT_EQUAL_FATAL(
+        client->fec_ctl->fec_send_symbol_num[XQC_DEFAULT_SIZE_REQ], 2);
+    timer = &client->conn_timer_manager.timer[XQC_TIMER_QUEUE_FIN];
+    CU_ASSERT_FATAL(timer->timer_is_set);
+    expire = timer->expire_time;
+
+    if (how == XQC_TEST_FEC_LOCAL_CLOSE) {
+        CU_ASSERT_FATAL(
+            xqc_conn_close(pair->client.engine, &client->scid_set.user_scid)
+            == XQC_OK);
+        xqc_engine_main_logic(pair->client.engine);
+        CU_ASSERT_FATAL(client->conn_state == XQC_CONN_STATE_CLOSING);
+        CU_ASSERT_EQUAL(pair->client.out_cnt, 1);
+
+    } else if (how == XQC_TEST_FEC_PEER_CLOSE) {
+        CU_ASSERT_FATAL(
+            xqc_conn_close(pair->server.engine, &server->scid_set.user_scid)
+            == XQC_OK);
+        xqc_engine_main_logic(pair->server.engine);
+        CU_ASSERT_FATAL(pair->server.out_cnt >= 1);
+        xqc_test_pair_deliver(&pair->server, &pair->client);
+        CU_ASSERT_FATAL(client->conn_state == XQC_CONN_STATE_DRAINING);
+        /*
+         * RFC 9000 Section 10.2.2: the single packet containing a
+         * CONNECTION_CLOSE that a draining endpoint may send first
+         */
+        xqc_engine_main_logic(pair->client.engine);
+        CU_ASSERT(pair->client.out_cnt <= 1);
+    }
+    pair->client.out_cnt = 0;
+    pair->server.out_cnt = 0;
+    if (how != XQC_TEST_FEC_OPEN) {
+        CU_ASSERT_FATAL(
+            client->conn_timer_manager.timer[XQC_TIMER_CONN_DRAINING]
+                .expire_time
+            > expire + 1000);
+    }
+
+    /* the client runs alone: the repair timer goes off */
+    while (xqc_test_clock_now() <= expire) {
+        xqc_test_clock_advance(1000);
+        xqc_engine_main_logic(pair->client.engine);
+        written += pair->client.out_cnt;
+        pair->client.out_cnt = 0;
+    }
+    CU_ASSERT_PTR_NOT_NULL_FATAL(pair->client.conn);
+    *ahead = client->fec_ctl->fec_send_ahead;
+
+    xqc_test_pair_destroy(pair);
+    xqc_test_clock_stop();
+    return written;
+}
+
+/*
+ * On an open connection, the repair timer of a block that is not full
+ * sends the repair symbols of the block ahead, in repair packets.
+ */
+void
+xqc_test_fec_repair_timer_sends_ahead(void)
+{
+    uint32_t ahead = 0;
+
+    CU_ASSERT(xqc_test_fec_repair_timer_run(XQC_TEST_FEC_OPEN, &ahead) > 0);
+    CU_ASSERT_EQUAL(ahead, 2);
+}
+
+/*
+ * RFC 9000 Section 10.2.1: a closing endpoint sends only CONNECTION_CLOSE.
+ * The client closes the connection while the repair timer of a block is
+ * pending: when it goes off, the client makes no repair packet and sends
+ * nothing.
+ */
+void
+xqc_test_fec_repair_timer_closing_sends_nothing(void)
+{
+    uint32_t ahead = 0;
+
+    CU_ASSERT_EQUAL(
+        xqc_test_fec_repair_timer_run(XQC_TEST_FEC_LOCAL_CLOSE, &ahead), 0);
+    CU_ASSERT_EQUAL(ahead, 0);
+}
+
+/*
+ * RFC 9000 Section 10.2.2: "an endpoint in the draining state MUST NOT send
+ * any packets." The server closes the connection while the repair timer of
+ * a block of the client is pending: when it goes off, the draining client
+ * makes no repair packet and sends nothing.
+ */
+void
+xqc_test_fec_repair_timer_draining_sends_nothing(void)
+{
+    uint32_t ahead = 0;
+
+    CU_ASSERT_EQUAL(
+        xqc_test_fec_repair_timer_run(XQC_TEST_FEC_PEER_CLOSE, &ahead), 0);
+    CU_ASSERT_EQUAL(ahead, 0);
+}
+
+#endif
 
 /* the first local scheme the peer supports too */
 void

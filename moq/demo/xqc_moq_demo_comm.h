@@ -69,6 +69,8 @@ typedef struct user_conn_s {
     int                 countdown;
     int                 request_keyframe;
     int                 closing_notified;
+    /* subscribed to the peer's video, whose last frame has not arrived */
+    int                 peer_video_pending;
 } user_conn_t;
 
 

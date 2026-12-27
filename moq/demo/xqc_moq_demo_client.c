@@ -63,6 +63,7 @@ extern long xqc_random(void);
 extern xqc_usec_t xqc_now();
 
 void xqc_app_send_callback(int fd, short what, void* arg);
+static void xqc_client_close_when_done(user_conn_t *user_conn);
 
 xqc_app_ctx_t ctx;
 struct event_base *eb;
@@ -570,6 +571,7 @@ void on_catalog(xqc_moq_user_session_t *user_session, xqc_moq_track_info_t **tra
 
     int ret;
     xqc_moq_session_t *session = user_session->session;
+    user_conn_t       *user_conn = (user_conn_t *)user_session->data;
 
     for (int i = 0; i < array_size; i++) {
         xqc_moq_track_info_t *track_info = track_info_array[i];
@@ -589,6 +591,8 @@ void on_catalog(xqc_moq_user_session_t *user_session, xqc_moq_track_info_t **tra
         ret = xqc_moq_subscribe_latest(session, track_info->track_namespace, track_info->track_name);
         if (ret < 0) {
             printf("xqc_moq_subscribe error\n");
+        } else if (track_info->track_type == XQC_MOQ_TRACK_VIDEO) {
+            user_conn->peer_video_pending = 1;
         }
     }
 }
@@ -605,6 +609,14 @@ void on_video_frame(xqc_moq_user_session_t *user_session, uint64_t subscribe_id,
     /* Test: Request a keyframe when the decoding fails */
     if (video_frame->seq_num == 3) {
         xqc_moq_request_keyframe(session, subscribe_id);
+    }
+
+    /* the peer sends as many frames as this endpoint */
+    if (user_conn->peer_video_pending
+        && video_frame->seq_num + 1 >= (uint64_t)g_frame_num)
+    {
+        user_conn->peer_video_pending = 0;
+        xqc_client_close_when_done(user_conn);
     }
 }
 
@@ -747,12 +759,27 @@ xqc_client_conn_handshake_finished(xqc_connection_t *conn, void *user_data, void
     }
 }
 
+/*
+ * Close the connection once this endpoint has sent its frames and, if it
+ * subscribed to the peer's video, has received the peer's last frame, so
+ * that the endpoint that finishes first does not cut off the frames of the
+ * other. The linger close then waits until the frames sent are
+ * acknowledged.
+ */
+static void
+xqc_client_close_when_done(user_conn_t *user_conn)
+{
+    if (user_conn->countdown < 0 && !user_conn->peer_video_pending) {
+        xqc_conn_close(ctx.engine, &user_conn->cid);
+    }
+}
+
 void
 xqc_app_send_callback(int fd, short what, void* arg)
 {
     user_conn_t *user_conn = (user_conn_t *)arg;
     if (user_conn->countdown-- <= 0) {
-        xqc_conn_close(ctx.engine, &user_conn->cid);
+        xqc_client_close_when_done(user_conn);
         return;
     }
 
@@ -1009,6 +1036,8 @@ int main(int argc, char *argv[])
             .fec_code_rate = 0.1
         },
         .max_datagram_frame_size = XQC_PACKET_TMP_BUF_LEN,
+        /* a close waits for the frames sent to be acknowledged */
+        .linger = {.linger_on = 1},
     };
     
 #ifdef XQC_ENABLE_PROXY

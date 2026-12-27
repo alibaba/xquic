@@ -6,6 +6,9 @@ xqc_moq_video_frame_buffer_create()
 {
     xqc_moq_video_frame_buffer_t *frame_buf =
         xqc_calloc(1, sizeof(xqc_moq_video_frame_buffer_t));
+    if (frame_buf == NULL) {
+        return NULL;
+    }
     xqc_init_list_head(&frame_buf->list);
     return frame_buf;
 }

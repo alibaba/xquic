@@ -11,7 +11,7 @@
 
 #define XQC_MOQ_MEDIA_MAX_SEND_DELAY 500000 /* 500ms */
 
-static void xqc_moq_media_on_create(xqc_moq_track_t *track);
+static xqc_int_t xqc_moq_media_on_create(xqc_moq_track_t *track);
 static void xqc_moq_media_on_destroy(xqc_moq_track_t *track);
 static void xqc_moq_media_on_subscribe(xqc_moq_session_t *session, uint64_t subscribe_id,
     xqc_moq_track_t *track, xqc_moq_subscribe_msg_t *msg);
@@ -55,6 +55,10 @@ xqc_moq_write_video_frame(xqc_moq_session_t *session, uint64_t subscribe_id,
     
     size_t buf_cap = video_frame->video_len + XQC_MOQ_MAX_CONTAINER_OVERHEAD;
     uint8_t *buf = xqc_malloc(buf_cap);
+    if (buf == NULL) {
+        xqc_log(session->log, XQC_LOG_ERROR, "|malloc video buf error|");
+        return -XQC_EMALLOC;
+    }
     ret = media_track->container_ops.encode_video(video_frame, buf, buf_cap, &encoded_len);
     if (ret < 0) {
         xqc_log(session->log, XQC_LOG_ERROR, "|encode video container error|ret:%d|", ret);
@@ -127,6 +131,10 @@ xqc_moq_write_audio_frame(xqc_moq_session_t *session, uint64_t subscribe_id,
     xqc_moq_media_track_t *media_track = (xqc_moq_media_track_t*)track;
     size_t buf_cap = audio_frame->audio_len + XQC_MOQ_MAX_CONTAINER_OVERHEAD;
     uint8_t *buf = xqc_malloc(buf_cap);
+    if (buf == NULL) {
+        xqc_log(session->log, XQC_LOG_ERROR, "|malloc audio buf error|");
+        return -XQC_EMALLOC;
+    }
     ret = media_track->container_ops.encode_audio(audio_frame, buf, buf_cap, &encoded_len);
     if (ret < 0) {
         xqc_log(session->log, XQC_LOG_ERROR, "|encode audio container error|ret:%d|", ret);
@@ -357,7 +365,7 @@ xqc_moq_on_dejitter_output_audio(xqc_moq_session_t *session, xqc_moq_track_t *tr
  * Media track ops
  */
 
-static void
+static xqc_int_t
 xqc_moq_media_on_create(xqc_moq_track_t *track)
 {
     xqc_moq_media_track_t *media_track = (xqc_moq_media_track_t*)track;
@@ -388,6 +396,10 @@ xqc_moq_media_on_create(xqc_moq_track_t *track)
         media_track->dejitter = xqc_moq_av_dejitter_create(
                                     is_video_track, session->timer_manager,
                                     audio_samplerate, session->log, media_track);
+        if (media_track->dejitter == NULL) {
+            xqc_log(session->log, XQC_LOG_ERROR, "|create dejitter error|");
+            return -XQC_EMALLOC;
+        }
         if (is_video_track) {
             media_track->dejitter->on_decodable_video_frame = 
                 xqc_moq_on_decodable_video_frame_callback;
@@ -398,6 +410,7 @@ xqc_moq_media_on_create(xqc_moq_track_t *track)
             //     xqc_moq_decodable_audio_frame_callback;
         }
     }
+    return XQC_OK;
 }
 
 static void

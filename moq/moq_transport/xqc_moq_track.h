@@ -19,7 +19,7 @@ typedef enum {
 } xqc_moq_object_status_t;
 
 typedef struct xqc_moq_track_ops_s {
-    void (*on_create)(xqc_moq_track_t *track);
+    xqc_int_t (*on_create)(xqc_moq_track_t *track);
     void (*on_destroy)(xqc_moq_track_t *track);
     void (*on_subscribe)(xqc_moq_session_t *session, uint64_t subscribe_id,
                          xqc_moq_track_t *track, xqc_moq_subscribe_msg_t *msg);
@@ -56,10 +56,12 @@ void xqc_moq_track_set_alias(xqc_moq_track_t *track, uint64_t track_alias);
 
 void xqc_moq_track_set_subscribe_id(xqc_moq_track_t *track, uint64_t subscribe_id);
 
-void xqc_moq_track_copy_params(xqc_moq_selection_params_t *dst, xqc_moq_selection_params_t *src);
+xqc_int_t xqc_moq_track_copy_params(xqc_moq_selection_params_t *dst,
+                                    xqc_moq_selection_params_t *src);
 
 void xqc_moq_track_free_params(xqc_moq_selection_params_t *params);
 
-void xqc_moq_track_set_params(xqc_moq_track_t *track, xqc_moq_selection_params_t *params);
+xqc_int_t xqc_moq_track_set_params(xqc_moq_track_t            *track,
+                                   xqc_moq_selection_params_t *params);
 
 #endif /* _XQC_MOQ_TRACK_H_INCLUDED_ */

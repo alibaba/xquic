@@ -5,7 +5,7 @@
 #include "moq/moq_transport/xqc_moq_stream.h"
 #include "src/transport/xqc_stream.h"
 
-static void xqc_moq_datachannel_on_create(xqc_moq_track_t *track);
+static xqc_int_t xqc_moq_datachannel_on_create(xqc_moq_track_t *track);
 static void xqc_moq_datachannel_on_destroy(xqc_moq_track_t *track);
 static void xqc_moq_datachannel_on_subscribe(xqc_moq_session_t *session, uint64_t subscribe_id,
     xqc_moq_track_t *track, xqc_moq_subscribe_msg_t *msg);
@@ -162,10 +162,10 @@ xqc_moq_subscribe_datachannel(xqc_moq_session_t *session)
  * Datachannel track ops
  */
 
-static void
+static xqc_int_t
 xqc_moq_datachannel_on_create(xqc_moq_track_t *track)
 {
-    return;
+    return XQC_OK;
 }
 
 static void

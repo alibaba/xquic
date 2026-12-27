@@ -39,16 +39,28 @@ xqc_moq_av_dejitter_create(xqc_bool_t is_video_track,
 {
     xqc_moq_av_dejitter_t *dejitter = 
         xqc_calloc(1, sizeof(xqc_moq_av_dejitter_t));
+    if (dejitter == NULL) {
+        return NULL;
+    }
     dejitter->timer_manager = time_manager;
     dejitter->log = log;
     dejitter->user_data = media_track;
     if (is_video_track) {
         dejitter->video_jitter_buffer = xqc_moq_jitter_buffer_create(log);
+        if (dejitter->video_jitter_buffer == NULL) {
+            xqc_free(dejitter);
+            return NULL;
+        }
         dejitter->timer_id = xqc_timer_register_gp_timer(
                                             dejitter->timer_manager,
                                             "key_frame_req_timer", 
                                             xqc_moq_video_dejitter_timer_timeout,
                                             dejitter);
+        if (dejitter->timer_id < 0) {
+            xqc_moq_jitter_buffer_destroy(dejitter->video_jitter_buffer);
+            xqc_free(dejitter);
+            return NULL;
+        }
     } else {
         xqc_log(dejitter->log, XQC_LOG_INFO, "|disable audio currently|");
         dejitter->audio_neteq = NULL;

@@ -1549,6 +1549,16 @@ main(int argc, char *argv[])
                         xqc_test_moq_msg_strings_split)
         || !CU_add_test(pSuite, "xqc_test_moq_msg_empty_string_split",
                         xqc_test_moq_msg_empty_string_split)
+        || !CU_add_test(pSuite, "xqc_test_moq_session_create_alloc_failures",
+                        xqc_test_moq_session_create_alloc_failures)
+        || !CU_add_test(pSuite, "xqc_test_moq_track_create_alloc_failures",
+                        xqc_test_moq_track_create_alloc_failures)
+        || !CU_add_test(pSuite, "xqc_test_moq_subscribe_alloc_failures",
+                        xqc_test_moq_subscribe_alloc_failures)
+        || !CU_add_test(pSuite, "xqc_test_moq_frame_write_alloc_failures",
+                        xqc_test_moq_frame_write_alloc_failures)
+        || !CU_add_test(pSuite, "xqc_test_moq_catalog_write_alloc_failures",
+                        xqc_test_moq_catalog_write_alloc_failures)
 #endif
 #ifdef XQC_ENABLE_FEC
         || !CU_add_test(pSuite, "xqc_test_galois_calculation",

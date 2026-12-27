@@ -32,13 +32,22 @@ xqc_moq_subscribe_create(xqc_moq_session_t *session, uint64_t subscribe_id,
     }
 
     msg = xqc_calloc(1, sizeof(xqc_moq_subscribe_msg_t));
+    if (msg == NULL) {
+        goto error;
+    }
     msg->subscribe_id = subscribe_id;
     msg->track_alias = track_alias;
     msg->track_namespace_len = track_namespace_len;
     msg->track_namespace = xqc_calloc(1, track_namespace_len + 1);
+    if (msg->track_namespace == NULL) {
+        goto error;
+    }
     xqc_memcpy(msg->track_namespace, track_namespace, track_namespace_len);
     msg->track_name_len = track_name_len;
     msg->track_name = xqc_calloc(1, track_name_len + 1);
+    if (msg->track_name == NULL) {
+        goto error;
+    }
     xqc_memcpy(msg->track_name, track_name, track_name_len);
     msg->filter_type = filter_type;
     msg->start_group_id = start_group_id;
@@ -48,15 +57,24 @@ xqc_moq_subscribe_create(xqc_moq_session_t *session, uint64_t subscribe_id,
     if (authinfo_len > 0) {
         msg->params_num = 1;
         msg->params = xqc_calloc(msg->params_num, sizeof(xqc_moq_message_parameter_t));
+        if (msg->params == NULL) {
+            goto error;
+        }
         msg->params[0].type = XQC_MOQ_PARAM_AUTH;
         msg->params[0].length = authinfo_len;
         msg->params[0].value = xqc_calloc(1, authinfo_len + 1);
+        if (msg->params[0].value == NULL) {
+            goto error;
+        }
         xqc_memcpy(msg->params[0].value, authinfo, authinfo_len);
     } else {
         msg->params_num = 0;
     }
 
     subscribe = xqc_calloc(1, sizeof(xqc_moq_subscribe_t));
+    if (subscribe == NULL) {
+        goto error;
+    }
     subscribe->subscribe_msg = msg;
 
     xqc_init_list_head(&subscribe->list_member);
@@ -67,6 +85,11 @@ xqc_moq_subscribe_create(xqc_moq_session_t *session, uint64_t subscribe_id,
     }
 
     return subscribe;
+
+error:
+    xqc_log(session->log, XQC_LOG_ERROR, "|malloc subscribe error|");
+    xqc_moq_msg_free_subscribe(msg);
+    return NULL;
 }
 
 void

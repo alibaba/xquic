@@ -11,6 +11,7 @@ apply to repository changes.
 
 - `include/xquic/`: public XQUIC and HTTP/3 API.
 - `src/common/`: shared data structures, memory helpers, logging, and utilities.
+  See the [multipath qlog contract](multipath-qlog.md) for event ownership and export.
 - `src/transport/`: QUIC engine, connections, streams, packets, recovery, and
   transport extensions.
 - `src/tls/`: TLS integration, with backend-specific adapters under

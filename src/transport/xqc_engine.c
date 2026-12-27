@@ -1175,7 +1175,8 @@ xqc_engine_packet_process(xqc_engine_t *engine,
     ret = xqc_packet_parse_cid(&scid, &dcid, engine->config->cid_len,
                                (unsigned char *)packet_in_buf, packet_in_size);
     if (XQC_UNLIKELY(ret != XQC_OK)) {
-        xqc_log_event(engine->log, TRA_PACKET_DROPPED, "fail to parse cid", ret, "unknown", 0);
+        xqc_log_event(engine->log, TRA_PACKET_DROPPED, "fail to parse cid", ret,
+                      "unknown", 0, XQC_UNKNOWN_PATH_ID);
         return -XQC_EILLPKT;
     }
 
@@ -1203,7 +1204,9 @@ xqc_engine_packet_process(xqc_engine_t *engine,
                             xqc_pkt_type_2_str(pkt_type), packet_in_size);
                     xqc_log_event(engine->log, TRA_PACKET_DROPPED,
                                   "datagram too small to create connection",
-                                  -XQC_EIGNORE_PKT, xqc_pkt_type_2_str(pkt_type), 0);
+                                  -XQC_EIGNORE_PKT,
+                                  xqc_pkt_type_2_str(pkt_type), 0,
+                                  XQC_UNKNOWN_PATH_ID);
                     return XQC_OK;
                 }
 

@@ -1158,6 +1158,16 @@ xqc_conn_encode_local_tp(xqc_connection_t *conn, uint8_t *dst, size_t dst_cap, s
         return ret;
     }
 
+#ifdef XQC_ENABLE_EVENT_LOG
+    /* TLS may replace the server's initial parameters before sending. */
+    if (conn->log->log_event && !conn->log->tp_sent) {
+        conn->log->encoded_max_path_id
+            = params.enable_multipath
+                      && params.multipath_version == XQC_MULTIPATH_10
+                  ? params.init_max_path_id
+                  : XQC_UNKNOWN_PATH_ID;
+    }
+#endif
     return XQC_OK;
 }
 
@@ -2116,22 +2126,24 @@ xqc_check_acked_or_dropped_pkt(xqc_connection_t *conn,
     return XQC_FALSE;
 }
 
+static void xqc_conn_schedule_packets(xqc_connection_t *conn,
+                                      xqc_list_head_t *head, xqc_usec_t now,
+                                      xqc_bool_t cc, xqc_send_type_t send_type);
 
-void
-xqc_conn_schedule_packets(xqc_connection_t *conn,  xqc_list_head_t *head, 
-    xqc_bool_t  packets_are_limited_by_cc, xqc_send_type_t send_type)
+static void
+xqc_conn_schedule_packets(xqc_connection_t *conn, xqc_list_head_t *head,
+                          xqc_usec_t now, xqc_bool_t packets_are_limited_by_cc,
+                          xqc_send_type_t send_type)
 {
     ssize_t ret;
     uint32_t send_repair_num, src_syb_num;
     uint64_t stream_id;
     xqc_bool_t cc_blocked, reset_rpr_timer;
-    xqc_usec_t now, cq_fin_timeout;
     xqc_path_ctx_t *path;
     xqc_list_head_t *pos, *next;
     xqc_packet_out_t *packet_out;
     xqc_stream_t *stream;
 
-    now = xqc_monotonic_timestamp();
     reset_rpr_timer = 0;
 
     xqc_list_for_each_safe(pos, next, head) {
@@ -2202,7 +2214,7 @@ xqc_conn_schedule_packets(xqc_connection_t *conn,  xqc_list_head_t *head,
         && send_type == XQC_SEND_TYPE_NORMAL
         && reset_rpr_timer)
     {
-        cq_fin_timeout = xqc_conn_get_queue_fin_timeout(conn);
+        xqc_usec_t cq_fin_timeout = xqc_conn_get_queue_fin_timeout(conn);
         if (cq_fin_timeout) {
             xqc_timer_set(&conn->conn_timer_manager, XQC_TIMER_QUEUE_FIN, now, cq_fin_timeout * 1000);
         }
@@ -2213,6 +2225,12 @@ static inline void
 xqc_conn_log_sent_packet(xqc_connection_t *c, xqc_packet_out_t *po, 
     xqc_usec_t timestamp)
 {
+#ifdef XQC_ENABLE_EVENT_LOG
+    if (po->po_flag & XQC_POF_QLOG_PARAMS_ON_SEND) {
+        xqc_log_event(c->log, TRA_PARAMETERS_ADVERTISED, c,
+                      XQC_LOG_LOCAL_EVENT);
+    }
+#endif
     int index = c->snd_pkt_stats.curr_index;
     c->snd_pkt_stats.pkt_frames[index] = po->po_frame_types;
     c->snd_pkt_stats.pkt_size[index] = po->po_used_size;
@@ -2243,6 +2261,8 @@ xqc_on_packets_send_burst(xqc_connection_t *conn, xqc_path_ctx_t *path, ssize_t 
 
         packet_out = xqc_list_entry(pos, xqc_packet_out_t, po_list);
 
+        xqc_log_event(conn->log, TRA_PACKET_SENT, conn, packet_out, path, now,
+                      (ssize_t)packet_out->po_enc_size, XQC_TRUE);
         xqc_conn_log_sent_packet(conn, packet_out, now);
 
         if (xqc_has_packet_number(&packet_out->po_pkt)) {
@@ -2736,7 +2756,8 @@ xqc_process_packet_without_pn(xqc_connection_t *conn, xqc_path_ctx_t *path, xqc_
     ssize_t sent = xqc_send(conn, path, packet_out->po_buf, packet_out->po_used_size);
     xqc_log(conn->log, XQC_LOG_INFO, "|<==|conn:%p|size:%ud|sent:%z|pkt_type:%s|",
             conn, packet_out->po_used_size, sent, xqc_pkt_type_2_str(packet_out->po_pkt.pkt_type));
-    xqc_log_event(conn->log, TRA_PACKET_SENT, conn, packet_out, path, 0, sent, 0);
+    xqc_log_event(conn->log, TRA_PACKET_SENT, conn, packet_out, path, 0, sent,
+                  XQC_FALSE);
     if (sent > 0) {
         xqc_conn_log_sent_packet(conn, packet_out, xqc_monotonic_timestamp());
     }
@@ -2768,7 +2789,8 @@ xqc_send_packet_with_pn(xqc_connection_t *conn, xqc_path_ctx_t *path, xqc_packet
                 conn, path->path_id, packet_out->po_pkt.pkt_num, packet_out->po_used_size, sent,
                 xqc_pkt_type_2_str(packet_out->po_pkt.pkt_type),
                 xqc_frame_type_2_str(conn->engine, packet_out->po_frame_types), path->path_send_ctl->ctl_bytes_in_flight, now, packet_out->po_stream_id, packet_out->po_stream_offset);
-        xqc_log_event(conn->log, TRA_PACKET_SENT, conn, packet_out, path, now, sent, 1);
+        xqc_log_event(conn->log, TRA_PACKET_SENT, conn, packet_out, path, now,
+                      sent, XQC_FALSE);
     }
 
     /* deliver packet to send control */
@@ -2955,21 +2977,36 @@ xqc_conn_drop_obsolete_scheduled_packets(xqc_connection_t *conn)
 void
 xqc_conn_schedule_packets_to_paths(xqc_connection_t *conn)
 {
+    xqc_usec_t       now;
+    xqc_list_head_t *head;
+
     xqc_conn_drop_obsolete_scheduled_packets(conn);
     xqc_conn_schedule_start(conn);
 
-    /* do neither CC nor Pacing */
-    xqc_list_head_t *head = &conn->conn_send_queue->sndq_pto_probe_packets;
-
-    xqc_conn_schedule_packets(conn, head, XQC_FALSE, XQC_SEND_TYPE_PTO_PROBE);
+    /*
+     * Read the application clock once per queue, including empty queues.
+     * PTO probes bypass congestion control and pacing.
+     */
+    head = &conn->conn_send_queue->sndq_pto_probe_packets;
+    now = xqc_monotonic_timestamp();
+    if (!xqc_list_empty(head)) {
+        xqc_conn_schedule_packets(conn, head, now, XQC_FALSE,
+                                  XQC_SEND_TYPE_PTO_PROBE);
+    }
 
     head = &conn->conn_send_queue->sndq_lost_packets;
-    
-    xqc_conn_schedule_packets(conn, head, XQC_TRUE, XQC_SEND_TYPE_RETRANS);
+    now = xqc_monotonic_timestamp();
+    if (!xqc_list_empty(head)) {
+        xqc_conn_schedule_packets(conn, head, now, XQC_TRUE,
+                                  XQC_SEND_TYPE_RETRANS);
+    }
 
     head = &conn->conn_send_queue->sndq_send_packets_high_pri;
-    xqc_conn_schedule_packets(conn, head, XQC_FALSE, 
-                              XQC_SEND_TYPE_NORMAL_HIGH_PRI);
+    now = xqc_monotonic_timestamp();
+    if (!xqc_list_empty(head)) {
+        xqc_conn_schedule_packets(conn, head, now, XQC_FALSE,
+                                  XQC_SEND_TYPE_NORMAL_HIGH_PRI);
+    }
 
     /* try to reinject unacked packets if paths still have cwnd */
     if (conn->conn_settings.mp_enable_reinjection & XQC_REINJ_UNACK_BEFORE_SCHED) {
@@ -2977,7 +3014,11 @@ xqc_conn_schedule_packets_to_paths(xqc_connection_t *conn)
     }
 
     head = &conn->conn_send_queue->sndq_send_packets;
-    xqc_conn_schedule_packets(conn, head, XQC_TRUE, XQC_SEND_TYPE_NORMAL);
+    now = xqc_monotonic_timestamp();
+    if (!xqc_list_empty(head)) {
+        xqc_conn_schedule_packets(conn, head, now, XQC_TRUE,
+                                  XQC_SEND_TYPE_NORMAL);
+    }
 
     /* all packets are scheduled, we need to check if there are paths not fully utilized */
     xqc_conn_check_path_utilization(conn);
@@ -2986,9 +3027,7 @@ xqc_conn_schedule_packets_to_paths(xqc_connection_t *conn)
     if (conn->conn_settings.mp_enable_reinjection & XQC_REINJ_UNACK_AFTER_SCHED) {
         xqc_conn_reinject_unack_packets(conn, XQC_REINJ_UNACK_AFTER_SCHED);
     }
-
 }
-
 
 void 
 xqc_conn_transmit_pto_probe_packets(xqc_connection_t *conn)
@@ -4803,6 +4842,9 @@ xqc_conn_handshake_complete(xqc_connection_t *conn)
 
     xqc_conn_try_to_enable_pmtud(conn);
 
+    if (conn->enable_multipath) {
+        xqc_log_event(conn->log, CON_PATH_CREATED, conn->conn_initial_path);
+    }
     return XQC_OK;
 }
 
@@ -4851,7 +4893,7 @@ xqc_conn_buff_undecrypt_packet_in(xqc_packet_in_t *packet_in,
     xqc_list_add_tail(&new_packet->pi_list, &conn->undecrypt_packet_in[encrypt_level]);
     conn->undecrypt_count[encrypt_level]++;
 
-    xqc_log_event(conn->log, TRA_PACKET_BUFFERED, new_packet);
+    xqc_log_event(conn->log, TRA_PACKET_BUFFERED, packet_in);
     xqc_log(conn->log, XQC_LOG_DEBUG, "|====>|delay|undecrypt_count:%ud|encrypt_level:%d|",
             conn->undecrypt_count[encrypt_level], encrypt_level);
     return XQC_OK;
@@ -6863,6 +6905,12 @@ xqc_conn_tls_transport_params_cb(const uint8_t *tp, size_t len, void *user_data)
             XQC_CONN_ERR(conn, TRA_INTERNAL_ERROR);
             return;
         }
+    }
+
+    /* The peer can advertise multipath even when we did not offer it. */
+    if (params.enable_multipath) {
+        xqc_log_event(conn->log, TRA_PARAMETERS_ADVERTISED, conn,
+                      XQC_LOG_REMOTE_EVENT);
     }
 
     /* notify application layer to save transport parameter */

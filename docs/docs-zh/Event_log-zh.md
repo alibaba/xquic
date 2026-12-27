@@ -214,8 +214,8 @@ xqc_log_event(log, 事件类型, 事件相关参数);
   mso-border-top-alt:solid #D9D9D9 .75pt;mso-border-left-alt:solid #D9D9D9 .75pt;
   mso-border-alt:solid #D9D9D9 .75pt;padding:.75pt .75pt .75pt .75pt;
   height:24.25pt'>
-  <p class=MsoNormal><span lang=EN-US>xqc_packet_in_t *packet_in,
-  xqc_packet_number_t high, xqc_packet_number_t low</span></p>
+  <p class=MsoNormal><span lang=EN-US>const xqc_ack_info_t *ack,
+  const xqc_packet_out_t *newly_acked</span></p>
   </td>
  </tr>
  <tr style='mso-yfti-irow:13;height:24.25pt'>

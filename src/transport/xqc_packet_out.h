@@ -73,8 +73,9 @@ typedef enum {
     XQC_POF_INFLIGHT_CANCELED   = 1 << 23,  /* an inflight packet is dropped because of application cancelling. */
     XQC_POF_NO_PATH_PADDING     = 1 << 24,  /* skip path validation padding when limited by anti-amplification budget */
     XQC_POF_PATH_MIN_PADDING    = 1 << 25,  /* pad path validation packet only to RFC 9000 minimum datagram size */
+    XQC_POF_QLOG_PARAMS_ON_SEND = 1 << 26,
     /* its own packet number was acknowledged; po_acked also counts copies */
-    XQC_POF_PN_ACKED = 1 << 26,
+    XQC_POF_PN_ACKED = 1 << 27,
 } xqc_packet_out_flag_t;
 
 typedef struct xqc_po_stream_frame_s {
@@ -137,6 +138,7 @@ typedef struct xqc_packet_out_s {
     /* Multipath */
     uint8_t                 po_path_flag;
     uint64_t                po_path_id;
+    uint64_t                po_qlog_frame;
     unsigned int            po_cc_size; /* TODO: check cc size != send size */
 
     /* Reinjection */
@@ -184,9 +186,6 @@ void xqc_maybe_recycle_packet_out(xqc_packet_out_t *packet_out, xqc_connection_t
 xqc_packet_out_t *xqc_write_new_packet(xqc_connection_t *conn, xqc_pkt_type_t pkt_type);
 
 xqc_packet_out_t *xqc_write_packet(xqc_connection_t *conn, xqc_pkt_type_t pkt_type, unsigned need);
-
-xqc_packet_out_t *xqc_write_packet_for_stream(xqc_connection_t *conn, xqc_pkt_type_t pkt_type, unsigned need,
-    xqc_stream_t *stream);
 
 int xqc_write_packet_header(xqc_connection_t *conn, xqc_packet_out_t *packet_out);
 

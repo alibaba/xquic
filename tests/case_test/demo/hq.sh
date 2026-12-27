@@ -10,6 +10,12 @@ case_test_case "demo_client_host_resolved" --id 1720 \
     --run demo_client_host_resolved --timeout 30
 case_test_case "demo_client_host_unresolved" --id 1721 \
     --run demo_client_host_unresolved --timeout 30
+case_test_case "demo_server_stop_idle" --id native \
+    --run demo_server_stop_idle --timeout 20
+case_test_case "demo_server_stop_busy" --id native \
+    --run demo_server_stop_busy --timeout 20
+case_test_case "demo_server_stop_selftest" --id native \
+    --run demo_server_stop_selftest --timeout 60
 
 h3_request_delayed_fin()
 {
@@ -89,6 +95,34 @@ demo_client_host_unresolved()
     [[ "${status}" -eq 1 ]] || return 1
     grep -q 'get addr info from hostname' stdlog || return 1
     [[ ! -e demo-resolve-dl/f1 ]]
+}
+
+# SIGTERM stops a demo_server that waits for datagrams: it exits with status
+# 0 and destroys its engine once. The server is CASE_TEST_SERVER_BIN, as in
+# the cases above, or the build's demo_server.
+demo_server_stop_idle()
+{
+    python3 "${ROOT_DIR}/tests/case_test/demo/demo_server_stop.py" \
+        "$(case_test_build_dir "${ROOT_DIR}")" idle
+}
+
+# SIGTERM also stops a demo_server whose read loop a datagram flood keeps
+# busy, within 5 s and with the same exit.
+demo_server_stop_busy()
+{
+    python3 "${ROOT_DIR}/tests/case_test/demo/demo_server_stop.py" \
+        "$(case_test_build_dir "${ROOT_DIR}")" busy
+}
+
+# The stop cases fail where they prove no stop: the busy one, before the
+# signal, with flood processes that send nothing or too little to keep the
+# read loop busy, and the idle one with a CASE_TEST_SERVER_BIN that exits
+# before serving.
+demo_server_stop_selftest()
+{
+    # -B: no bytecode cache for the imported case in the source tree
+    python3 -B "${ROOT_DIR}/tests/case_test/demo/demo_server_stop_test.py" \
+        "$(case_test_build_dir "${ROOT_DIR}")"
 }
 
 # 1706: demo_client downloads over IPv6. Datagrams arrive in bursts, and
@@ -185,11 +219,190 @@ hq_request_delayed_fin()
     hq_request_transfer 1703 hq_request_delayed_fin 0
 }
 
+# demo_client fetches 3 files from demo_server over <alpn>, with the
+# request options that follow, within a 10-second life time. It returns 0
+# when the client exits with status 0 after finishing its task, and, with
+# <check_files> set, when every file arrived whole.
+demo_client_delayed_run()
+{
+    local alpn="$1"
+    local check_files="$2"
+    local build_dir
+    local url="https://127.0.0.1:${CASE_TEST_PORT:-8443}"
+    local file
+
+    shift 2
+    build_dir="$(case_test_build_dir "${ROOT_DIR}")"
+    rm -rf demo-delayed-dl
+    mkdir -p demo-delayed-dl
+    rm -f session_ticket transport_params token
+    clear_log
+
+    "${build_dir}/demo/demo_client" -l d -L clog -D demo-delayed-dl -K 10 \
+        -A "${alpn}" "$@" -U "${url}/f1 ${url}/f2 ${url}/f3" \
+        > stdlog 2>&1 || return 1
+    grep -q 'all tasks are finished' stdlog || return 1
+    ! grep -q 'kill it anyway' stdlog || return 1
+    if [[ -n "${check_files}" ]]; then
+        for file in f1 f2 f3; do
+            cmp -s "demo-delayed-www/${file}" "demo-delayed-dl/${file}" \
+                || return 1
+        done
+    fi
+}
+
+demo_client_delayed_start()
+{
+    local build_dir
+    local file
+
+    build_dir="$(case_test_build_dir "${ROOT_DIR}")"
+    rm -rf demo-delayed-www
+    mkdir -p demo-delayed-www
+    # 5000 bytes of numbered lines each: the same files in every run, each
+    # different from the others
+    for file in f1 f2 f3; do
+        awk -v f="${file}" \
+            'BEGIN { for (i = 0; i < 625; i++) printf "%s%05d\n", f, i }' \
+            > "demo-delayed-www/${file}"
+    done
+    case_test_start_server \
+        "${CASE_TEST_SERVER_BIN:-${build_dir}/demo/demo_server}" \
+        -p "${CASE_TEST_PORT:-8443}" \
+        -D "${CASE_TEST_WORK_DIR}/demo-delayed-www" \
+        -l d -L slog > /dev/null 2>&1
+}
+
+# 1713 happy path: demo_client waits 100 ms (-w), then sends its 3
+# requests at once, over h3 and over hq-interop.
+demo_client_delayed_requests()
+{
+    local status=0
+
+    demo_client_delayed_start
+    demo_client_delayed_run h3 1 -w 100 || status=1
+    demo_client_delayed_run hq-interop 1 -w 100 || status=1
+    case_test_stop_server
+    case_test_snapshot_case_logs demo_client_delayed_requests
+    rm -f session_ticket transport_params token
+    return "${status}"
+}
+
+# 1714 abnormal path: demo_client waits 100 ms, then sends one request per
+# batch (-r 1) with 100 ms between batches (-I). Over h3, it sent only the
+# first batch and waited for its life time to end; over hq-interop, it
+# crashed when the first request closed. hq-interop checks the exit only:
+# a request that a stream close and an idle gap both send goes twice.
+demo_client_delayed_batches()
+{
+    local status=0
+
+    demo_client_delayed_start
+    demo_client_delayed_run h3 1 -w 100 -r 1 -I 100 || status=1
+    demo_client_delayed_run hq-interop "" -w 100 -r 1 -I 100 || status=1
+    case_test_stop_server
+    case_test_snapshot_case_logs demo_client_delayed_batches
+    rm -f session_ticket transport_params token
+    return "${status}"
+}
+
+# demo_client fetches /<file> from demo_server over <alpn>, h3 or hq
+# (hq-interop), within a 10-second life time. It returns 0 when the client
+# exits with status 0 after the response of its request ended without a
+# body: over h3 with the <status> given and content-length 0, over
+# hq-interop, which has no status, with a FIN.
+demo_server_no_content_run()
+{
+    local alpn="$1"
+    local file="$2"
+    local status="$3"
+    local build_dir
+
+    build_dir="$(case_test_build_dir "${ROOT_DIR}")"
+    rm -rf demo-no-content-dl
+    mkdir -p demo-no-content-dl
+    rm -f session_ticket transport_params token
+    clear_log
+
+    "${build_dir}/demo/demo_client" -l d -L clog -D demo-no-content-dl \
+        -K 10 -A "${alpn}" \
+        -U "https://127.0.0.1:${CASE_TEST_PORT:-8443}/${file}" \
+        > stdlog 2>&1 || return 1
+    grep -q 'all tasks are finished' stdlog || return 1
+    ! grep -q 'kill it anyway' stdlog || return 1
+    [[ -f "demo-no-content-dl/${file}" ]] || return 1
+    [[ ! -s "demo-no-content-dl/${file}" ]] || return 1
+    if [[ "${alpn}" = h3 ]]; then
+        grep -q "^:status = ${status}$" stdlog || return 1
+        grep -q '^content-length = 0$' stdlog || return 1
+        grep -q 'recv_fin:1, err:0,' stdlog || return 1
+    else
+        # the record of a request whose response delivered its FIN
+        grep -aq '>>>>>>>> request time cost:' stdlog || return 1
+        grep -aEq ', req: [^,]*, send_body_size:[0-9]+, recv_body_size:0 ' \
+            stdlog || return 1
+    fi
+}
+
+demo_server_no_content_start()
+{
+    local build_dir
+
+    build_dir="$(case_test_build_dir "${ROOT_DIR}")"
+    rm -rf demo-no-content-www
+    mkdir -p demo-no-content-www
+    : > demo-no-content-www/empty
+    case_test_start_server \
+        "${CASE_TEST_SERVER_BIN:-${build_dir}/demo/demo_server}" \
+        -p "${CASE_TEST_PORT:-8443}" \
+        -D "${CASE_TEST_WORK_DIR}/demo-no-content-www" \
+        -l d -L slog > /dev/null 2>&1
+}
+
+# 1715 happy path: demo_server ends the response of an empty file, over h3
+# with the headers, status 200, and over hq-interop with a FIN.
+demo_server_empty_file()
+{
+    local status=0
+
+    demo_server_no_content_start
+    demo_server_no_content_run h3 empty 200 || status=1
+    demo_server_no_content_run hq empty || status=1
+    case_test_stop_server
+    case_test_snapshot_case_logs demo_server_empty_file
+    rm -f session_ticket transport_params token
+    return "${status}"
+}
+
+# 1716 abnormal path: demo_server answers a request for a missing file over
+# h3 with status 404, and over hq-interop, which has no status, with an
+# empty response.
+demo_server_missing_file()
+{
+    local status=0
+
+    demo_server_no_content_start
+    demo_server_no_content_run h3 missing 404 || status=1
+    demo_server_no_content_run hq missing || status=1
+    case_test_stop_server
+    case_test_snapshot_case_logs demo_server_missing_file
+    rm -f session_ticket transport_params token
+    return "${status}"
+}
+
 case_test_case "hq_request_fin" --id 1702 --run hq_request_fin --timeout 12
 case_test_case "demo_client_ipv6_download" --id 1706 \
     --run demo_client_ipv6_download --timeout 20
 case_test_case "hq_request_delayed_fin" --id 1703 \
     --run hq_request_delayed_fin --timeout 12
+case_test_case "demo_client_delayed_requests" --id 1713 \
+    --run demo_client_delayed_requests --timeout 40
+case_test_case "demo_client_delayed_batches" --id 1714 \
+    --run demo_client_delayed_batches --timeout 40
+case_test_case "demo_server_empty_file" --id 1715 \
+    --run demo_server_empty_file --timeout 40
+case_test_case "demo_server_missing_file" --id 1716 \
+    --run demo_server_missing_file --timeout 40
 
 if case_test_is_discovery; then
     case_test_run

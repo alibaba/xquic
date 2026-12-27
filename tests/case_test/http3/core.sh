@@ -172,6 +172,9 @@ fi
 
 case_http3_core_header_data_header()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 grep_err_log
 
 clear_log
@@ -190,6 +193,9 @@ fi
 
 case_http3_core_header_data_fin()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 grep_err_log
 
 
@@ -210,6 +216,9 @@ fi
 
 case_http3_core_header_data_immediate_fin()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 grep_err_log
 
 
@@ -230,6 +239,9 @@ fi
 
 case_http3_core_header_fin()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 grep_err_log
 
 
@@ -276,6 +288,9 @@ fi
 
 case_http3_core_forbidden_header_e2e()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 
 
@@ -397,6 +412,9 @@ fi
 
 case_http3_core_header_size_constraints()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 grep_err_log
 
 clear_log
@@ -413,6 +431,9 @@ fi
 
 case_http3_core_no_h3_init_settings_cb()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 grep_err_log|grep -a -v xqc_h3_stream_send_headers
 
 
@@ -433,6 +454,9 @@ fi
 
 case_http3_core_set_h3_init_settings_cb()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "set h3 init settings callback ...\c"
@@ -525,7 +549,7 @@ fi
 case_http3_core_h3_MP_ping()
 {
 case_test_stop_server
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -M > /dev/null
+case_test_start_server ${SERVER_BIN} -l d -e -M > /dev/null
 sleep 1
 
 rm -rf tp_localhost test_session xqc_token
@@ -554,7 +578,7 @@ rm -rf tp_localhost test_session xqc_token
 case_http3_core_h3_engine_set_settings_api_h3()
 {
 case_test_stop_server
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -M > /dev/null
+case_test_start_server ${SERVER_BIN} -l d -e -M > /dev/null
 sleep 1
 
 rm -rf tp_localhost test_session xqc_token
@@ -1060,7 +1084,7 @@ case_http3_core_h3_max_push_id_wrong_role_rejected()
 case_test_stop_server
 clear_log
 rm -f test_session xqc_token tp_localhost
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -x 1004 > svr_stdlog
+case_test_start_server ${SERVER_BIN} -l d -e -x 1004 > svr_stdlog
 sleep 1
 echo -e "HTTP/3 server MAX_PUSH_ID gets H3_FRAME_UNEXPECTED ...\c"
 ${CLIENT_BIN} -s 1024 -l d -t 1 -E -x 1004 > stdlog
@@ -1161,7 +1185,7 @@ rm -f h3_frame_length_server.log
 
 clear_log
 rm -f test_session xqc_token tp_localhost h3_control_frame_server.log
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -x 1009 > h3_control_frame_server.log
+case_test_start_server ${SERVER_BIN} -l d -e -x 1009 > h3_control_frame_server.log
 sleep 1
 echo -e "HTTP/3 reserved control frame remains usable ...\c"
 ${CLIENT_BIN} -s 1024 -l d -t 1 -E -x 1009 > stdlog
@@ -1200,7 +1224,7 @@ case_http3_core_h3_h2_reserved_control_frame_rejected()
 case_test_stop_server
 clear_log
 rm -f test_session xqc_token tp_localhost h3_control_frame_server.log
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -x 1016 > h3_control_frame_server.log
+case_test_start_server ${SERVER_BIN} -l d -e -x 1016 > h3_control_frame_server.log
 sleep 1
 echo -e "HTTP/2 reserved frame on control stream gets H3_FRAME_UNEXPECTED ...\c"
 ${CLIENT_BIN} -s 1024 -l d -t 1 -E -x 1016 > stdlog
@@ -1231,7 +1255,7 @@ case_http3_core_h3_cancel_push_unset_rejected()
 case_test_stop_server
 clear_log
 rm -f test_session xqc_token tp_localhost h3_control_frame_server.log
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -x 1010 > h3_control_frame_server.log
+case_test_start_server ${SERVER_BIN} -l d -e -x 1010 > h3_control_frame_server.log
 sleep 1
 echo -e "HTTP/3 CANCEL_PUSH above unset maximum gets H3_ID_ERROR ...\c"
 ${CLIENT_BIN} -s 1024 -l d -t 1 -E -x 1010 > stdlog

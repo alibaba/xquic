@@ -82,6 +82,8 @@ printf_null(const char *format, ...)
 #define XQC_TEST_CASE_CONN_STREAM_FRAME_FLOOD 737
 #define XQC_TEST_CASE_CONN_STREAM_FRAME_SPARSE 738
 #define XQC_TEST_CASE_CONN_STREAM_FRAME_RELEASE 727
+/* the client sets no callback to save tokens, tickets or parameters */
+#define XQC_TEST_CASE_NO_SAVE_CALLBACKS 766
 #define XQC_TEST_CASE_H3_RESERVED_UNI_STREAM 1000
 #define XQC_TEST_CASE_H3_CLIENT_PUSH_STREAM 1001
 #define XQC_TEST_CASE_H3_RESERVED_REQUEST_FRAME 1002
@@ -108,6 +110,8 @@ printf_null(const char *format, ...)
 #define XQC_TEST_CASE_H3_CUSTOM_SETTINGS_REJECT 1027
 #define XQC_TEST_CASE_AEAD_CONFIDENTIALITY_BELOW_LIMIT 902
 #define XQC_TEST_CASE_AEAD_CONFIDENTIALITY_AT_LIMIT 903
+/* the client sets no cert_verify_cb */
+#define XQC_TEST_CASE_CERT_VERIFY_WITHOUT_CALLBACK 948
 #define XQC_TEST_CASE_KEY_UPDATE_STALE_DEADLINE 905
 #define XQC_TEST_CASE_DATAGRAM_1RTT_ALLOWED 1201
 #define XQC_TEST_CASE_DATAGRAM_INITIAL_REJECTED 1202
@@ -159,6 +163,9 @@ static void xqc_client_arm_key_update_mid_echo(user_conn_t *user_conn,
 
 static void xqc_client_send_test_uni_stream(xqc_h3_conn_t *h3_conn,
     xqc_h3_stream_type_t stream_type);
+static void      xqc_client_send_next_request(xqc_connection_t      *conn,
+                                              xqc_stream_direction_t direction,
+                                              void                  *user_data);
 static xqc_int_t xqc_client_send_test_request_frame(
     xqc_h3_request_t *h3_request, uint64_t frame_type);
 static void xqc_client_send_test_max_push_ids(xqc_h3_conn_t *h3_conn,
@@ -1833,7 +1840,7 @@ xqc_client_bind_to_interface(int fd, const char *interface_name)
     }
     memset(&ifr, 0x00, sizeof(ifr));
     memcpy(ifr.ifr_name, interface_name, name_len + 1);
-#if !defined(__APPLE__)
+#if defined(SO_BINDTODEVICE) && !defined(__APPLE__)
     printf("fd: %d. bind to nic: %s\n", fd, interface_name);
     if (setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, (char *)&ifr, sizeof(ifr)) < 0) {
         printf("bind to nic error: %d, try use sudo\n", errno);
@@ -1882,7 +1889,7 @@ xqc_client_create_socket(int type,
         goto err;
     }
 
-#if !defined(__APPLE__)
+#if defined(IP_MTU_DISCOVER) && defined(IP_PMTUDISC_DO)
     int val = IP_PMTUDISC_DO;
     setsockopt(fd, IPPROTO_IP, IP_MTU_DISCOVER, &val, sizeof(val));
 #endif
@@ -4838,6 +4845,46 @@ xqc_client_request_read_notify(xqc_h3_request_t *h3_request, xqc_request_notify_
     return 0;
 }
 
+static void
+xqc_client_send_next_request(xqc_connection_t      *conn,
+                             xqc_stream_direction_t direction, void *user_data)
+{
+    user_conn_t   *user_conn = user_data;
+    user_stream_t *user_stream;
+
+    if (direction != XQC_STREAM_BIDI) {
+        return;
+    }
+
+    xqc_conn_set_stream_credit_notify(conn, NULL, NULL);
+    if (g_req_cnt >= g_req_max || conn->conn_state >= XQC_CONN_STATE_CLOSING) {
+        return;
+    }
+
+    user_stream = calloc(1, sizeof(user_stream_t));
+    if (user_stream == NULL) {
+        return;
+    }
+    user_stream->user_conn = user_conn;
+    user_stream->h3_request = xqc_h3_request_create(
+        conn->engine, &user_conn->cid, NULL, user_stream);
+    if (user_stream->h3_request == NULL) {
+        printf("xqc_h3_request_create error\n");
+        free(user_stream);
+        /* MAX_STREAMS can arrive after the last open request closes. */
+        if (conn->conn_flow_ctl.fc_bidi_streams_blocked) {
+            xqc_conn_set_stream_credit_notify(
+                conn, xqc_client_send_next_request, user_conn);
+        }
+        return;
+    }
+
+    g_req_cnt++;
+    printf("***** xqc_client_request_send\n");
+    xqc_client_request_send(user_stream->h3_request, user_stream);
+    xqc_engine_main_logic(conn->engine);
+}
+
 int
 xqc_client_request_close_notify(xqc_h3_request_t *h3_request, void *user_data)
 {
@@ -4847,12 +4894,6 @@ xqc_client_request_close_notify(xqc_h3_request_t *h3_request, void *user_data)
         xqc_test_h3_split_fin_close(&user_stream->split_fin);
     }
     user_conn_t *user_conn = user_stream->user_conn;
-    client_ctx_t *p_ctx;
-    if (g_test_qch_mode) {
-        p_ctx = user_conn->ctx;
-    } else {
-        p_ctx = &ctx;
-    }
 
     xqc_request_stats_t stats;
     stats = xqc_h3_request_get_stats(h3_request);
@@ -4930,19 +4971,10 @@ xqc_client_request_close_notify(xqc_h3_request_t *h3_request, void *user_data)
     free(user_stream);
 
     if (g_req_cnt < g_req_max) {
-        user_stream = calloc(1, sizeof(user_stream_t));
-        user_stream->user_conn = user_conn;
-        user_stream->h3_request = xqc_h3_request_create(p_ctx->engine, &user_conn->cid, NULL, user_stream);
-        if (user_stream->h3_request == NULL) {
-            printf("xqc_h3_request_create error\n");
-            free(user_stream);
-            return 0;
+        xqc_connection_t *conn = xqc_h3_conn_get_xqc_conn(user_conn->h3_conn);
+        if (conn && conn->stream_credit_notify == NULL) {
+            xqc_client_send_next_request(conn, XQC_STREAM_BIDI, user_conn);
         }
-        
-        printf("***** xqc_client_request_send\n");
-        xqc_client_request_send(user_stream->h3_request, user_stream);
-        xqc_engine_main_logic(p_ctx->engine);
-        g_req_cnt++;
     }
     return 0;
 }
@@ -6620,6 +6652,12 @@ int main(int argc, char *argv[]) {
         .conn_closing = xqc_client_conn_closing_notify,
     };
 
+    if (g_test_case == XQC_TEST_CASE_NO_SAVE_CALLBACKS) {
+        tcbs.save_token = NULL;
+        tcbs.save_session_cb = NULL;
+        tcbs.save_tp_cb = NULL;
+    }
+
     xqc_cong_ctrl_callback_t cong_ctrl;
     uint32_t cong_flags = 0;
     if (c_cong_ctl == 'b') {
@@ -6769,6 +6807,10 @@ int main(int argc, char *argv[]) {
     conn_settings.max_datagram_frame_size = g_max_dgram_size;
     conn_settings.enable_multipath = g_enable_multipath;
 
+    if (g_test_case == 1386 || g_test_case == 1387) {
+        conn_settings.init_max_path_id = 3;
+    }
+
     if (g_test_case == 208) {
         conn_settings.datagram_redundancy = 1;
     }
@@ -6789,6 +6831,10 @@ int main(int argc, char *argv[]) {
     if (g_test_case == 703) {
         g_verify_cert = 1;
         g_verify_cert_allow_self_sign = 0;
+    }
+
+    if (g_test_case == XQC_TEST_CASE_CERT_VERIFY_WITHOUT_CALLBACK) {
+        tcbs.cert_verify_cb = NULL;
     }
 
     if (g_test_case == XQC_TEST_CASE_RETRY_IGNORE_OLD_INITIAL_DCID) {
@@ -7364,10 +7410,8 @@ int main(int argc, char *argv[]) {
         } else {
 
             for (int i = 0; i < g_req_paral; i++) {
-                g_req_cnt++;
                 user_stream_t *user_stream = calloc(1, sizeof(user_stream_t));
                 user_stream->user_conn = user_conn;
-                user_stream->h3_test_request_index = g_req_cnt;
                 user_stream->last_recv_log_time = xqc_now();
                 user_stream->recv_log_bytes = 0;
                 if (user_conn->h3 == 0 || user_conn->h3 == 2) {
@@ -7385,9 +7429,12 @@ int main(int argc, char *argv[]) {
                         continue;
                     }
 
+                    g_req_cnt++;
+                    user_stream->h3_test_request_index = g_req_cnt;
                     xqc_client_request_send(user_stream->h3_request, user_stream);
 
                 } else {
+                    g_req_cnt++;
                     user_stream->stream = xqc_stream_create(ctx.engine, cid, NULL, user_stream);
                     if (user_stream->stream == NULL) {
                         printf("xqc_stream_create error\n");
@@ -7425,6 +7472,24 @@ skip_data:
         event_free(user_conn->ev_socket);
     }
     event_free(user_conn->ev_timeout);
+
+    /*
+     * the other timers of the connection: one that fired for the last time
+     * is no longer in the event base, and its memory would only be reachable
+     * through user_conn
+     */
+    if (user_conn->ev_epoch) {
+        event_free(user_conn->ev_epoch);
+    }
+    if (user_conn->ev_abs_timeout) {
+        event_free(user_conn->ev_abs_timeout);
+    }
+    if (user_conn->ev_path) {
+        event_free(user_conn->ev_path);
+    }
+    if (user_conn->ev_request) {
+        event_free(user_conn->ev_request);
+    }
 
     if (user_conn->dgram_blk) {
         if (user_conn->dgram_blk->data) {

@@ -126,6 +126,9 @@ fi
 
 case_transport_stream_create_stream_fail()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 
 clear_log
@@ -166,6 +169,9 @@ fi
 
 case_transport_stream_send_data_after_fin()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send data after fin ...\c"
@@ -183,6 +189,9 @@ fi
 
 case_transport_stream_send_header_after_fin()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send header after fin ...\c"
@@ -200,6 +209,9 @@ fi
 
 case_transport_stream_send_fin_after_fin()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send fin after fin ...\c"
@@ -240,23 +252,37 @@ fi
 
 case_transport_stream_reset_stream_when_receiving()
 {
+local first_close reset final errlog
+
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 grep_err_log|grep -a -v stream
 
 
 clear_log
 echo -e "Reset stream when receiving...\c"
 ${CLIENT_BIN} -s 1024000 -l d -t 1 -E -x 21 > stdlog
-reset=`grep -a "xqc_write_reset_stream_to_packet" clog`
-# RFC 9000 Sections 3.1 and 3.4: an acknowledged send stays Data Recvd.
-flag=`grep -a 'xqc_destroy_stream|err:0x10c|.*send_state:[35]|recv_state:5|stream_id:0|' clog`
-errlog=`grep_err_log|grep -a -v stream`
-if [ -n "$flag" ] && [ -z "$errlog" ] && [ -z "$reset" ]; then
+first_close=$(grep -a -m 1 'xqc_stream_close_with_error|stream_id:0|' clog)
+reset=$(grep -a 'xqc_write_reset_stream_to_packet|stream_id:0|' clog)
+final=$(grep -a 'xqc_destroy_stream|err:0x10c|.*recv_state:5|stream_id:0|' clog)
+errlog=$(grep_err_log | grep -a -v stream)
+
+# RFC 9000 Sections 3.1 and 3.3. The response can precede the final ACK.
+# Data Sent (2) can reset to Reset Recvd (5). Data Recvd (3) is terminal.
+if [[ -z "$errlog" && (
+    ( "$first_close" == *"|stream_state_send:2|"* && -n "$reset" &&
+      "$final" == *"|send_state:5|"* ) ||
+    ( "$first_close" == *"|stream_state_send:3|"* && -z "$reset" &&
+      "$final" == *"|send_state:3|"* )
+) ]]; then
     echo ">>>>>>>> pass:1"
     case_print_result "reset_stream_when_receiving" "pass"
 else
     echo ">>>>>>>> pass:0"
     case_print_result "reset_stream_when_receiving" "fail"
-    echo "$flag"
+    echo "$first_close"
+    echo "$final"
     echo "$errlog"
     echo "$reset"
 fi
@@ -265,6 +291,9 @@ fi
 
 case_transport_stream_send_header_after_reset_stream()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "Send header after reset stream...\c"
@@ -336,6 +365,9 @@ fi
 
 case_transport_stream_send_1M_data()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send 1M data ...\c"
@@ -353,6 +385,9 @@ fi
 
 case_transport_stream_send_10M_data()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send 10M data ...\c"
@@ -370,6 +405,9 @@ fi
 
 case_transport_stream_send_10M_data_mempool_protected()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send 10M data (mempool protected) ...\c"
@@ -387,6 +425,9 @@ fi
 
 case_transport_stream_send_4K_every_time()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send 4K every time ...\c"
@@ -428,6 +469,9 @@ fi
 
 case_transport_stream_connection_level_flow_control()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "connection level flow control ...\c"
@@ -444,12 +488,18 @@ fi
 
 case_transport_stream_stream_concurrency_flow_control()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 grep_err_log
 
 clear_log
 echo -e "stream concurrency flow control ...\c"
 ${CLIENT_BIN} -s 1 -l e -t 1 -E -P 1025 -G > ccfc.log
-if [[ `grep ">>>>>>>> pass:1" ccfc.log|wc -l` -eq 1024 ]]; then
+${CLIENT_BIN} -s 1 -l e -t 1 -E -P 1025 -G -n 1025 -1 > ccfc_target.log
+if [[ $(grep -c ">>>>>>>> pass:1" ccfc.log) -eq 1024 ]] \
+    && grep -q "xqc_h3_request_create error" ccfc_target.log \
+    && [[ $(grep -c ">>>>>>>> pass:1" ccfc_target.log) -eq 1025 ]]; then
     echo ">>>>>>>> pass:1"
     case_print_result "stream_concurrency_flow_control" "pass"
 else
@@ -487,6 +537,9 @@ fi
 
 case_transport_stream_send_queue_full_batch()
 {
+case_test_start_server ${SERVER_BIN} -l d -Q 65535 -e -U 1 -s 1 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "send_queue_full_batch...\c"
@@ -508,7 +561,7 @@ fi
 case_transport_stream_conn_rate_throttling()
 {
 case_test_stop_server
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -M > /dev/null
+case_test_start_server ${SERVER_BIN} -l d -e -M > /dev/null
 sleep 1
 
 rm -rf tp_localhost test_session xqc_token
@@ -531,6 +584,9 @@ fi
 
 case_transport_stream_stream_rate_throttling()
 {
+case_test_start_server ${SERVER_BIN} -l d -e -M > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 clear_log
 echo -e "stream_rate_throttling ...\c"

@@ -34,6 +34,9 @@ fi
 
 case_tls_handshake__1RTT()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 
 clear_log
@@ -56,6 +59,9 @@ fi
 
 case_tls_handshake_alpn_negotiation_success()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 
 clear_log
@@ -108,6 +114,9 @@ fi
 
 case_tls_handshake_without_session_ticket()
 {
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+
 
 
 clear_log
@@ -242,6 +251,11 @@ fi
 
 case_tls_handshake_no_crypto_with_0RTT()
 {
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l i -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -s 1024000 -l d -N -t 1 -E -1 > stdlog
+
 
 
 clear_log
@@ -258,6 +272,11 @@ fi
 
 case_tls_handshake_no_crypto_with_0RTT_twice()
 {
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l i -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -s 1024000 -l d -N -t 1 -E -1 > stdlog
+
 grep_err_log
 
 
@@ -275,6 +294,11 @@ fi
 
 case_tls_handshake__0RTT_buffer_limit_before_Initial()
 {
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l i -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -s 1024 -l d -t 1 -E > stdlog
+
 grep_err_log
 
 
@@ -365,6 +389,11 @@ case_tls_handshake_key_update_old_key_retention()
 
 case_tls_handshake_key_update_0RTT()
 {
+# a 1-RTT connection saves the session that the 0-RTT one resumes
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+rm -f test_session tp_localhost xqc_token
+${CLIENT_BIN} -s 1024 -l d -t 1 -E > stdlog
+
 grep_err_log
 
 echo -e "key update 0RTT...\c"
@@ -430,7 +459,7 @@ sleep 1
 
 case_test_stop_server
 > svr_stdlog
-case_test_start_server stdbuf -oL ${SERVER_BIN} -l d -e -x 48 > svr_stdlog
+case_test_start_server ${SERVER_BIN} -l d -e -x 48 > svr_stdlog
 sleep 1
 
 rm -f test_session tp_localhost xqc_token
@@ -471,6 +500,34 @@ else
 fi
 
 
+}
+
+case_tls_handshake_cert_verify_without_callback()
+{
+    local status
+
+    # The client allows the self-signed certificate (-V 1) but sets no
+    # cert_verify_cb to accept it, so TLS rejects the certificate with
+    # unknown_ca (48), sent as CRYPTO_ERROR 0x130 (RFC 9001 Section 4.8).
+    case_test_stop_server
+    clear_log
+    case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+    ${CLIENT_BIN} -s 1024 -l d -t 1 -E -V 1 -x 948 > stdlog 2>&1
+    status=$?
+    if [[ "${status}" -eq 0 ]] \
+        && grep -aq '|no cert_verify_cb to accept it|' clog \
+        && grep -aq '|ssl alert|level:[0-9]*|alert:48|' clog \
+        && grep -Fq 'conn_err:304,' stdlog \
+        && grep -aq '|with err:0x130|' slog \
+        && ! grep -Fq '>>>>>>>> pass:1' stdlog; then
+        return 0
+    fi
+
+    echo "client exit status: ${status}"
+    grep -a -E 'cert_verify_cb|ssl alert' clog
+    grep -E 'conn_err|>>>>>>>> pass' stdlog
+    grep -a '|with err:' slog
+    return 1
 }
 
 case_tls_handshake_crypto_error_not_fixed_enum()
@@ -709,10 +766,40 @@ case_tls_reset_0rtt_enabled()
     case_tls_reset_0rtt_transition 912 1 1 1
 }
 
+## RFC 9001 Section 8.4: a ClientHello with a non-empty legacy_session_id
+## is a PROTOCOL_VIOLATION, reported in an Initial packet. The probe sends
+## a raw Initial built from the public initial salt, so no compliant client
+## stack is involved.
+case_tls_handshake_legacy_session_id_rejected()
+{
+    case_test_stop_server
+    clear_log
+    rm -f test_session xqc_token tp_localhost
+    case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+
+    echo -e "legacy_session_id rejected ...\c"
+    python3 "${ROOT_DIR}/tests/case_test/tls/legacy_session_id_probe.py" \
+        --port "${CASE_TEST_PORT:-8443}" > sid_probe.log 2>&1
+    probe=`grep -a "\[legacy-session-id-test\]|case:900|close_error:0xa|cc_pkt:initial|" sid_probe.log`
+    svrlog=`grep -a "non-empty legacy_session_id in ClientHello" slog`
+    if [ -n "$probe" ] && [ -n "$svrlog" ]; then
+        echo ">>>>>>>> pass:1"
+        case_print_result "legacy_session_id_rejected" "pass"
+    else
+        echo ">>>>>>>> pass:0"
+        case_print_result "legacy_session_id_rejected" "fail"
+        cat sid_probe.log
+    fi
+
+    case_test_stop_server
+}
+
 case_test_case "reset_0RTT_downgrade" --id 909 --run case_tls_reset_0rtt_downgrade
 case_test_case "reset_0RTT_upgrade" --id 910 --run case_tls_reset_0rtt_upgrade
 case_test_case "reset_0RTT_disabled" --id 911 --run case_tls_reset_0rtt_disabled
 case_test_case "reset_0RTT_enabled" --id 912 --run case_tls_reset_0rtt_enabled
+
+case_test_case "legacy_session_id_rejected" --id 900 --mode self-reporting --run case_tls_handshake_legacy_session_id_rejected
 
 case_test_case "cert_verify" --id native --mode self-reporting --run case_tls_handshake_cert_verify
 case_test_case "1RTT" --id native --mode self-reporting --run case_tls_handshake__1RTT
@@ -731,6 +818,7 @@ case_test_case "key_update_old_key_retention" --id 904 --mode self-reporting --r
 case_test_case "key_update_0RTT" --id native --mode self-reporting --run case_tls_handshake_key_update_0RTT
 case_test_case "initial_salt_v1_key_derivation" --id native --mode self-reporting --run case_tls_handshake_initial_salt_v1_key_derivation
 case_test_case "crypto_error_cert_verify" --id native --mode self-reporting --run case_tls_handshake_crypto_error_cert_verify
+case_test_case "cert_verify_without_callback" --id 948 --run case_tls_handshake_cert_verify_without_callback
 case_test_case "crypto_error_not_fixed_enum" --id native --mode self-reporting --run case_tls_handshake_crypto_error_not_fixed_enum
 case_test_case "aead_confidentiality_boundary_updates_keys" --id native --mode self-reporting --run case_tls_handshake_aead_confidentiality_boundary_updates_keys
 case_test_case "aead_confidentiality_exhaustion_stops_sender" --id native --mode self-reporting --run case_tls_handshake_aead_confidentiality_exhaustion_stops_sender

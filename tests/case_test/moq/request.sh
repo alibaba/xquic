@@ -127,6 +127,25 @@ case_moqt_tracks_errors()
 case_test_case "moqt_tracks" --id 1473 --run case_moqt_tracks
 case_test_case "moqt_tracks_errors" --id 1474 --run case_moqt_tracks_errors
 
+case_moqt_0rtt()
+{
+    "$(case_test_build_dir "${ROOT_DIR}")/tests/test_moqt_negotiation" 0rtt
+}
+
+case_moqt_0rtt_errors()
+{
+    "$(case_test_build_dir "${ROOT_DIR}")/tests/test_moqt_negotiation" 0rtt-errors
+}
+
+case_moqt_0rtt_compat()
+{
+    "$(case_test_build_dir "${ROOT_DIR}")/tests/test_moqt_negotiation" 0rtt-compat
+}
+
+case_test_case "moqt_0rtt" --id 1457 --run case_moqt_0rtt
+case_test_case "moqt_0rtt_errors" --id 1458 --run case_moqt_0rtt_errors
+case_test_case "moqt_0rtt_compat" --id 1459 --run case_moqt_0rtt_compat
+
 if case_test_is_discovery; then
     case_test_run
     exit 0

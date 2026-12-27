@@ -14,10 +14,10 @@
 #include "src/common/xqc_time.h"
 #include <inttypes.h>
 #include <stdlib.h>
-#include <time.h>
 
 #include "tests/unittest/xqc_common_test.h"
 #include "tests/unittest/xqc_alloc_wrap.h"
+#include "tests/unittest/xqc_test_prng.h"
 
 #define XQC_TEST_ENCODER_MAX_HEADERS 128
 
@@ -462,12 +462,11 @@ xqc_qpack_test_duplicate(size_t fallback_capacity)
 
 const unsigned char chars[] = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 void
-xqc_gen_rand_str(char *dst, size_t len)
+xqc_gen_rand_str(xqc_test_prng_t *prng, char *dst, size_t len)
 {
-    srandom(time(NULL));
     for (size_t i = 0; i < len; i++) {
         /* one of the 62 characters, not the terminating NUL */
-        dst[i] = chars[random() % (sizeof(chars) - 1)];
+        dst[i] = chars[xqc_test_prng_next(prng) % (sizeof(chars) - 1)];
     }
 }
 
@@ -487,21 +486,23 @@ xqc_qpack_test_robust()
 
     xqc_bool_t blocked = XQC_FALSE;
 
+    xqc_test_prng_t prng = {1};
+
     xqc_http_header_t header_in[128];
     const size_t header_in_cnt = sizeof(header_in) / sizeof(header_in[0]);
     for (size_t i = 0; i < header_in_cnt; i++) {
         xqc_http_header_t *hdr = header_in + i;
         memset(hdr, 0, sizeof(*hdr));
 
-        size_t nlen = (random() & 255) + 1;
+        size_t nlen = (xqc_test_prng_next(&prng) & 255) + 1;
         hdr->name.iov_base = calloc(1, nlen + 1);
         hdr->name.iov_len = nlen;
-        xqc_gen_rand_str(hdr->name.iov_base, nlen);
+        xqc_gen_rand_str(&prng, hdr->name.iov_base, nlen);
 
-        size_t vlen = (random() & 8191) + 1;
+        size_t vlen = (xqc_test_prng_next(&prng) & 8191) + 1;
         hdr->value.iov_base = calloc(1, vlen + 1);
         hdr->value.iov_len = vlen;
-        xqc_gen_rand_str(hdr->value.iov_base, vlen);
+        xqc_gen_rand_str(&prng, hdr->value.iov_base, vlen);
     }
 
 

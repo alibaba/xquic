@@ -716,13 +716,17 @@ xqc_send_ctl_on_packet_sent(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc_
             {
 
                 send_ctl->ctl_cong_callback->xqc_cong_ctl_restart_from_idle(send_ctl->ctl_cong, send_ctl->ctl_delivered);
-                xqc_log_event(send_ctl->ctl_conn->log, REC_CONGESTION_STATE_UPDATED, "restart");
+                xqc_log_event(send_ctl->ctl_conn->log,
+                              REC_CONGESTION_STATE_UPDATED, send_ctl,
+                              "restart");
             }
 
             if (!send_ctl->ctl_cong_callback->xqc_cong_ctl_init_bbr) {
                 xqc_log(send_ctl->ctl_conn->log, XQC_LOG_DEBUG, "|Restart from idle|");
                 send_ctl->ctl_cong_callback->xqc_cong_ctl_restart_from_idle(send_ctl->ctl_cong, send_ctl->ctl_last_inflight_pkt_sent_time);
-                xqc_log_event(send_ctl->ctl_conn->log, REC_CONGESTION_STATE_UPDATED, "restart");
+                xqc_log_event(send_ctl->ctl_conn->log,
+                              REC_CONGESTION_STATE_UPDATED, send_ctl,
+                              "restart");
             }
         }
 
@@ -787,6 +791,16 @@ xqc_send_ctl_on_packet_sent(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc_
     if (packet_out->po_frame_types & XQC_FRAME_BIT_CONNECTION_CLOSE) {
         if (send_ctl->ctl_conn->conn_close_send_time == 0) {
             send_ctl->ctl_conn->conn_close_send_time = now;
+
+            /*
+             * RFC 9000 Section 10.2: the closing state starts once the
+             * CONNECTION_CLOSE is sent, and lasts three times the PTO.
+             */
+            if (send_ctl->ctl_conn->conn_state == XQC_CONN_STATE_CLOSING) {
+                xqc_timer_set(&send_ctl->ctl_conn->conn_timer_manager,
+                              XQC_TIMER_CONN_DRAINING, now,
+                              3 * xqc_conn_get_max_pto(send_ctl->ctl_conn));
+            }
         }
     }
 
@@ -967,6 +981,11 @@ xqc_send_ctl_on_ack_received(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc
                 xqc_datagram_notify_ack(conn, packet_out);
             }
 
+            /* QUIC qlog events-14 Section 5.9 counts only new ACKs. */
+            if (!packet_out->po_acked) {
+                xqc_log_event(conn->log, TRA_PACKETS_ACKED, ack_info,
+                              packet_out);
+            }
             xqc_send_ctl_on_packet_acked(send_ctl, packet_out, ack_recv_time, 1);
             
             if (packet_out->po_used_size > conn->max_acked_po_size) {
@@ -991,7 +1010,13 @@ xqc_send_ctl_on_ack_received(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc
     }
 
     if (update_largest_ack && has_ack_eliciting && ack_on_same_path) {
-        if (!ignore_rtt) {
+        if (ack_recv_time < send_ctl->ctl_largest_acked_sent_time[pns]) {
+            /* the clock went backwards since the packet was sent: no sample */
+            xqc_log(conn->log, XQC_LOG_WARN,
+                    "|clock went backwards|ack_recv_time:%ui|sent_time:%ui|",
+                    ack_recv_time, send_ctl->ctl_largest_acked_sent_time[pns]);
+
+        } else if (!ignore_rtt) {
             /* 更新 ctl_latest_rtt */
             send_ctl->ctl_latest_rtt = ack_recv_time - send_ctl->ctl_largest_acked_sent_time[pns];
             /* 更新rtt */
@@ -1033,6 +1058,10 @@ xqc_send_ctl_on_ack_received(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc
 
     xqc_log(conn->log, XQC_LOG_DEBUG, "|xqc_send_ctl_set_loss_detection_timer|acked|pto_count:%ud|", send_ctl->ctl_pto_count);
     xqc_send_ctl_set_loss_detection_timer(send_ctl);
+
+    if (has_ack_eliciting) {
+        xqc_conn_extend_linger_close(conn, ack_recv_time);
+    }
 
     /* Clear app-limited field if the bubble is gone. */
     /* @NOTE: we need to clear it for Cubic/Reno as well. */
@@ -1302,8 +1331,12 @@ xqc_send_ctl_detect_lost(xqc_send_ctl_t *send_ctl, xqc_send_queue_t *send_queue,
     /* Minimum time of kGranularity before packets are deemed lost. */
     loss_delay = xqc_max(loss_delay, XQC_kGranularity * 1000);
 
-    /* Packets sent before this time are deemed lost. */
-    xqc_usec_t lost_send_time = now - loss_delay;
+    /*
+     * Packets sent before this time are deemed lost: sent_time + loss_delay
+     * <= now, which is compared without now - loss_delay, as that wraps
+     * around when now is below loss_delay (RFC 9002 Appendix A.10).
+     */
+    xqc_usec_t lost_send_time = now > loss_delay ? now - loss_delay : 0;
 
     /* Packets with packet numbers before this are deemed lost. */
     /* 若 lost_pn == XQC_MAX_UINT64_VALUE, 无丢包 */
@@ -1332,9 +1365,10 @@ xqc_send_ctl_detect_lost(xqc_send_ctl_t *send_ctl, xqc_send_queue_t *send_queue,
         }
 
         /* Mark packet as lost, or set time when it should be marked. */
-        if (po->po_sent_time <= lost_send_time
-			|| (lost_pn != XQC_MAX_UINT64_VALUE && po->po_pkt.pkt_num <= lost_pn))
-		{
+        if (po->po_sent_time + loss_delay <= now
+            || (lost_pn != XQC_MAX_UINT64_VALUE
+                && po->po_pkt.pkt_num <= lost_pn))
+        {
             if (po->po_flag & XQC_POF_IN_FLIGHT) {
 
                 /* RFC 9000 Section 14.4: the loss of a PMTU probe is not a
@@ -1518,7 +1552,9 @@ xqc_send_ctl_in_persistent_congestion(xqc_send_ctl_t *send_ctl, xqc_packet_out_t
     if (send_ctl->ctl_pto_count >= XQC_CONSECUTIVE_PTO_THRESH) {
         xqc_usec_t duration = (send_ctl->ctl_srtt + xqc_max(send_ctl->ctl_rttvar << 2, XQC_kGranularity * 1000)
             + send_ctl->ctl_conn->remote_settings.max_ack_delay * 1000) * XQC_kPersistentCongestionThreshold;
-        if (now - largest_lost->po_sent_time > duration) {
+        if (now > largest_lost->po_sent_time
+            && now - largest_lost->po_sent_time > duration)
+        {
             return XQC_TRUE;
         }
     }
@@ -1760,11 +1796,13 @@ xqc_send_ctl_get_pto_time_and_space(xqc_send_ctl_t *send_ctl, xqc_usec_t now, xq
     }
 
     duration *= backoff;
-    
-    xqc_log(c->log, XQC_LOG_DEBUG, 
-            "|srtt:%ud|rtt_var:%ud|pto_duration:%ud|backoff_factor:%.2f|backoff:%.2f|pto_cnt:%d|max_ack_delay:%d|",
-            send_ctl->ctl_srtt, send_ctl->ctl_rttvar, duration, 
-            c->conn_settings.pto_backoff_factor, backoff, pto_cnt, c->remote_settings.max_ack_delay);
+
+    xqc_log(
+        c->log, XQC_LOG_DEBUG,
+        "|srtt:%ui|rtt_var:%ui|pto_duration:%ui|backoff_factor:%.2f|backoff:%.2f|pto_cnt:%d|max_ack_delay:%ui|",
+        send_ctl->ctl_srtt, send_ctl->ctl_rttvar, duration,
+        c->conn_settings.pto_backoff_factor, backoff, pto_cnt,
+        c->remote_settings.max_ack_delay);
 
     /* Arm PTO from now when there are no inflight packets */
     if (send_ctl->ctl_bytes_in_flight == 0) {
@@ -1827,8 +1865,14 @@ xqc_send_ctl_set_loss_detection_timer(xqc_send_ctl_t *send_ctl)
     xqc_usec_t now = xqc_monotonic_timestamp();
     xqc_usec_t interval = 0;
 
+    /*
+     * A deadline that has passed fires at once, but 1 us from now rather
+     * than at now: when OnLossDetectionTimeout re-arms the timer from its
+     * callback, xqc_timer_expire() unsets a timer that expires at its now,
+     * which left the packets in flight without a loss detection timer.
+     */
     xqc_usec_t loss_time = xqc_send_ctl_get_earliest_loss_time(send_ctl, &pns);
-    interval = (loss_time > now) ? (loss_time - now) : 0;
+    interval = (loss_time > now) ? (loss_time - now) : 1;
     if (loss_time != 0) {
         xqc_log(conn->log, XQC_LOG_DEBUG, "|xqc_timer_set|earliest loss time|XQC_TIMER_LOSS_DETECTION|"
                 "conn:%p|path:%ui|pns:%d|expire:%ui|now:%ui|interval:%ui|", conn, path->path_id, pns, loss_time, now, interval);
@@ -1858,7 +1902,7 @@ xqc_send_ctl_set_loss_detection_timer(xqc_send_ctl_t *send_ctl)
 
     /* get PTO timeout and update loss detection timer */
     xqc_usec_t timeout = xqc_send_ctl_get_pto_time_and_space(send_ctl, now, &pns);
-    interval = (timeout > now) ? (timeout - now) : 0;
+    interval = (timeout > now) ? (timeout - now) : 1;
     xqc_timer_set(&send_ctl->path_timer_manager, XQC_TIMER_LOSS_DETECTION, now, interval);
 
     xqc_log(conn->log, XQC_LOG_DEBUG, "|xqc_timer_set|update|PTO|XQC_TIMER_LOSS_DETECTION"

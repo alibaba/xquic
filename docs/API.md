@@ -88,7 +88,9 @@ Ubuntu does not normally provide. For a systemd service, set these variables
 in its `Environment=` configuration.
 
 #### XQC_TLS_CERT_FLAG_ALLOW_SELF_SIGNED (0x02)
-Self-signed certificates is allowed.
+A self-signed certificate is passed to the certificate verify callback
+(`cert_verify_cb`), which decides whether to accept it. Without this flag, or
+without the callback, a self-signed certificate is rejected.
 
 ### xqc_0rtt_flag_t
 Statistics flag of 0-RTT packets during the lifetime of QUIC connection.
@@ -320,10 +322,16 @@ This callback function is mandatory.
 typedef int (*xqc_cert_verify_pt)(const unsigned char *certs[], const size_t cert_len[],
     size_t certs_len, void *conn_user_data);
 ```
-Certificate verify callback function, will be invoked on receiving peer's certificate.
+Certificate verify callback function. With `XQC_TLS_CERT_FLAG_NEED_VERIFY`, it
+will be invoked when the verification of the peer's certificate chain fails
+with an error that the application may accept: an issuer certificate that is
+not found, or a self-signed certificate allowed by
+`XQC_TLS_CERT_FLAG_ALLOW_SELF_SIGNED`. Return 0 to accept the chain, or -1 to
+reject it and fail the handshake. A chain that passes verification does not
+invoke it.
 
-
-This callback function is optional.
+This callback function is optional. If it is not set, a chain that would be
+passed to it is rejected.
 
 ## Data types
 ### xqc_log_callbacks_t

@@ -20,6 +20,7 @@
 #include "src/transport/xqc_send_queue.h"
 #include "src/transport/xqc_datagram.h"
 #include "demo/xqc_wt_echo_server.h"
+#include "xqc_alloc_wrap.h"
 
 typedef struct {
     xqc_engine_t      *engine;
@@ -1806,3 +1807,53 @@ xqc_test_wt_demo_datagram_retry(void)
     test.engine->eng_flag &= ~XQC_ENG_FLAG_RUNNING;
     wt_h3_test_close(&test);
 }
+
+#ifdef XQC_TEST_ALLOC_WRAP
+
+/*
+ * A WebTransport stream whose creation fails leaves its stream ID to the
+ * next stream: nothing was sent on it (RFC 9000 Section 3.1), and the
+ * peer's stream limit (Section 4.6) is not used up. Each allocation that
+ * xqc_wt_h3_stream_create() makes fails in turn, for a bidirectional and a
+ * unidirectional stream, on a server connection that allows one stream of
+ * each type. After a failure, the next stream takes the first ID of its
+ * type, and the limit refuses one more.
+ */
+void
+xqc_test_wt_h3_stream_create_failure_keeps_stream_id(void)
+{
+    for (int bidi = 0; bidi <= 1; bidi++) {
+        long n;
+
+        /* the first server-initiated stream of the type */
+        xqc_stream_id_t first = bidi ? 1 : 3;
+        for (n = 1; n < 1000; n++) {
+            xqc_wt_h3_test_t test;
+            CU_ASSERT_FATAL(wt_h3_test_init(&test, XQC_TRUE) == XQC_OK);
+            xqc_connection_t *conn = test.h3c->conn;
+            conn->conn_flow_ctl.fc_max_streams_bidi_can_send = 1;
+            conn->conn_flow_ctl.fc_max_streams_uni_can_send = 1;
+
+            xqc_test_alloc_failed = 0;
+            xqc_test_alloc_fail_at = n;
+            xqc_test_alloc_count = 0;
+            xqc_h3_stream_t *h3s = xqc_wt_h3_stream_create(test.h3c, bidi);
+            xqc_test_alloc_count = -1;
+            xqc_bool_t created = h3s != NULL && !xqc_test_alloc_failed;
+
+            if (h3s == NULL) {
+                h3s = xqc_wt_h3_stream_create(test.h3c, bidi);
+                CU_ASSERT(h3s != NULL && h3s->stream_id == first);
+                CU_ASSERT_PTR_NULL(xqc_wt_h3_stream_create(test.h3c, bidi));
+            }
+            wt_h3_test_close(&test);
+            if (created) {
+                /* nothing failed: the sweep is over */
+                break;
+            }
+        }
+        CU_ASSERT(n > 1 && n < 1000);
+    }
+}
+
+#endif

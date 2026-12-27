@@ -160,6 +160,11 @@ xqc_create_server_ssl_ctx(xqc_tls_ctx_t *ctx)
     SSL_CTX_set_default_verify_paths(ssl_ctx);
     SSL_CTX_set_alpn_select_cb(ssl_ctx, xqc_ssl_alpn_select_cb, ctx);
 
+#ifndef OPENSSL_IS_BORINGSSL
+    /* BoringSSL rejects the field in the TLS stack, see xqc_ssl_msg_cb(). */
+    SSL_CTX_set_client_hello_cb(ssl_ctx, xqc_ssl_client_hello_cb, ctx);
+#endif
+
     xqc_ssl_ctx_enable_max_early_data(ssl_ctx);
     xqc_ssl_ctx_set_timeout(ssl_ctx, ctx->cfg.session_timeout);
 
@@ -357,9 +362,12 @@ xqc_tls_ctx_create(xqc_tls_type_t type, const xqc_engine_ssl_config_t *cfg,
         SSL_CTX_set_keylog_callback(ctx->ssl_ctx, xqc_ssl_keylog_cb);
     }
 
-    if (cbs->msg_cb
-        || (type == XQC_TLS_TYPE_CLIENT && cbs->transport_error_cb))
-    {
+    /*
+     * The message callback also carries the transport error checks that
+     * depend on it: the NewSessionTicket check on the client and, on
+     * BoringSSL, the legacy_session_id check on the server.
+     */
+    if (cbs->msg_cb || cbs->transport_error_cb) {
         SSL_CTX_set_msg_callback(ctx->ssl_ctx, xqc_ssl_msg_cb);
     }
 

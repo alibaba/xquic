@@ -55,9 +55,14 @@ xqc_2d_hash_table_create(size_t bkt_cnt, xqc_2d_hash_table_data_cmp dcmp,
         return NULL;
     }
 
-    /* make bucket count the least upper power of 2 */
+    /*
+     * make bucket count the least upper power of 2, whose list heads shall not
+     * take more than SIZE_MAX bytes
+     */
     uint64_t bcnt = xqc_pow2_upper(bkt_cnt);
-    if (bcnt == XQC_POW2_UPPER_ERROR) {
+    if (bcnt == XQC_POW2_UPPER_ERROR
+        || bcnt > SIZE_MAX / sizeof(xqc_list_head_t))
+    {
         xqc_free(ht);
         return NULL;
     }

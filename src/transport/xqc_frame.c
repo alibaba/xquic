@@ -280,8 +280,10 @@ xqc_process_frames(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
                     frame_type);
             /* respond connection close when recv any packet except conn_close and ack / ack_mp */
             if (frame_type != 0x1c && frame_type != 0x1d
-                && frame_type != XQC_TRANS_FRAME_TYPE_MP_ACK0 
-                && frame_type != XQC_TRANS_FRAME_TYPE_MP_ACK1)
+                && frame_type != XQC_TRANS_FRAME_TYPE_MP_ACK0
+                && frame_type != XQC_TRANS_FRAME_TYPE_MP_ACK1
+                && frame_type != XQC_TRANS_FRAME_TYPE_PATH_ACK_TS
+                && frame_type != XQC_TRANS_FRAME_TYPE_PATH_ACK_TS_ECN)
             {
                 xqc_conn_immediate_close(conn);
                 packet_in->pos = packet_in->last;
@@ -380,7 +382,11 @@ xqc_process_frames(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
             ret = xqc_process_datagram_frame(conn, packet_in);
             break;
         case XQC_TRANS_FRAME_TYPE_ACK_EXT:
-            ret = xqc_process_ack_ext_frame(conn, packet_in);
+        case XQC_TRANS_FRAME_TYPE_ACK_TS:
+        case XQC_TRANS_FRAME_TYPE_ACK_TS_ECN:
+        case XQC_TRANS_FRAME_TYPE_PATH_ACK_TS:
+        case XQC_TRANS_FRAME_TYPE_PATH_ACK_TS_ECN:
+            ret = xqc_process_ack_ext_frame(conn, packet_in, frame_type);
             break;
         case XQC_TRANS_FRAME_TYPE_MP_ACK0:
         case XQC_TRANS_FRAME_TYPE_MP_ACK1:
@@ -586,6 +592,8 @@ xqc_process_stream_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
         xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_parse_stream_frame error|ret:%d|stream_id:%ui|", ret, stream_id);
         goto error;
     }
+    xqc_log_mp_frame(conn, NULL, packet_in, .type = XQC_FRAME_STREAM,
+                     .stream_id = stream_id, .received = stream_frame);
 
     stream_type = xqc_get_stream_type(stream_id);
 
@@ -672,6 +680,30 @@ xqc_process_stream_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
         goto free;
     }
 
+    /*
+     * RFC 9000 Section 4.5: a final size cannot change once known, and a FIN
+     * cannot end the stream below data already received (FINAL_SIZE_ERROR,
+     * Section 20). Check it before data received earlier is skipped.
+     */
+    if (stream_frame->fin
+        && (stream->stream_data_in.stream_determined
+                ? stream->stream_data_in.stream_length
+                      != stream_frame->data_offset + stream_frame->data_length
+                : stream_frame->data_offset + stream_frame->data_length
+                      < stream->stream_max_recv_offset))
+    {
+        xqc_log(conn->log, XQC_LOG_ERROR,
+                "|final size changed|stream_id:%ui|final_size:%ui|"
+                "stream_length:%ui|max_recv_offset:%ui|",
+                stream_id,
+                stream_frame->data_offset + stream_frame->data_length,
+                stream->stream_data_in.stream_length,
+                stream->stream_max_recv_offset);
+        XQC_CONN_ERR(conn, TRA_FINAL_SIZE_ERROR);
+        ret = -XQC_EPROTO;
+        goto error;
+    }
+
     stream->stream_stats.final_packet_time = xqc_monotonic_timestamp();
     if (stream_frame->data_offset + stream_frame->data_length <= stream->stream_data_in.merged_offset_end) {
         if (!(stream_frame->fin && stream_frame->data_length == 0 && stream->stream_data_in.stream_length == 0)) {
@@ -682,15 +714,6 @@ xqc_process_stream_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
     }
 
     if (stream_frame->fin) {
-        if (stream->stream_data_in.stream_determined
-            && stream->stream_data_in.stream_length != stream_frame->data_offset + stream_frame->data_length) 
-        {
-            xqc_log(conn->log, XQC_LOG_ERROR, "|final size changed|stream_id:%ui|", stream_id);
-            XQC_CONN_ERR(conn, TRA_FINAL_SIZE_ERROR);
-            ret = -XQC_EPROTO;
-            goto error;
-        }
-
         if (!stream->stream_stats.peer_fin_rcv_time) {
             stream->stream_stats.peer_fin_rcv_time = xqc_monotonic_timestamp();
         }
@@ -1005,80 +1028,83 @@ xqc_process_crypto_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
     return XQC_OK;
 }
 
+static xqc_int_t
+xqc_process_ack_info(xqc_connection_t *conn, xqc_packet_in_t *packet_in,
+                     xqc_ack_info_t *ack, xqc_bool_t mp)
+{
+    if (packet_in->pi_flag & XQC_PIF_FEC_RECOVERED) {
+        return XQC_OK;
+    }
+
+    xqc_path_ctx_t *path = conn->conn_initial_path;
+    if (mp) {
+        if (ack->path_id > conn->local_max_path_id) {
+            xqc_log(conn->log, XQC_LOG_ERROR,
+                    "|path_id exceeds limit|path_id:%ui|limit:%ui|",
+                    ack->path_id, conn->local_max_path_id);
+            XQC_CONN_ERR(conn, TRA_MP_PROTOCOL_VIOLATION);
+            return -XQC_EILLEGAL_FRAME;
+        }
+        path = xqc_conn_find_path_by_path_id(conn, ack->path_id);
+        if (!path) {
+            xqc_log(conn->log, XQC_LOG_INFO, "|ignore unknown path|path:%ui|",
+                    ack->path_id);
+            return XQC_OK;
+        }
+        if (path->path_id != packet_in->pi_path_id) {
+            xqc_log(conn->log, XQC_LOG_DEBUG,
+                    "|ACK_MP received on a different path|ack_path_id:%ui|"
+                    "recv_path_id:%ui|",
+                    path->path_id, packet_in->pi_path_id);
+        }
+    }
+
+    xqc_log_event(conn->log, TRA_PACKETS_ACKED, ack, NULL);
+
+    xqc_pn_ctl_t *pn_ctl = xqc_get_pn_ctl(conn, path);
+    xqc_int_t     ret = xqc_send_ctl_on_ack_received(
+        path->path_send_ctl, pn_ctl, conn->conn_send_queue, ack,
+        packet_in->pkt_recv_time, packet_in->pi_path_id == path->path_id);
+    if (ret != XQC_OK) {
+        xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_send_ctl_on_ack_received error|");
+    }
+    return ret;
+}
+
 xqc_int_t
 xqc_process_ack_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
 {
-    xqc_int_t ret;
-
-    xqc_ack_info_t ack_info;
-    ret = xqc_parse_ack_frame(packet_in, conn, &ack_info);
+    xqc_ack_info_t ack;
+    xqc_int_t      ret = xqc_parse_ack_frame(packet_in, conn, &ack);
     if (ret != XQC_OK) {
         xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_parse_ack_frame error|");
         return ret;
     }
-    if ((packet_in->pi_flag & XQC_PIF_FEC_RECOVERED) != 0) {
-        return XQC_OK;
-    }
-
-    for (int i = 0; i < ack_info.n_ranges; i++) {
-        xqc_log_event(conn->log, TRA_PACKETS_ACKED, packet_in, ack_info.ranges[i].high,
-            ack_info.ranges[i].low, packet_in->pi_path_id);
-    }
-
-    /* 对端还不支持MP，或还未握手确认时，使用 initial path */
-    xqc_path_ctx_t *path = conn->conn_initial_path;
-    xqc_pn_ctl_t *pn_ctl = xqc_get_pn_ctl(conn, path);
-    ret = xqc_send_ctl_on_ack_received(path->path_send_ctl, pn_ctl, conn->conn_send_queue,
-                                       &ack_info, packet_in->pkt_recv_time, 
-                                       packet_in->pi_path_id == path->path_id);
-
-    if (ret != XQC_OK) {
-        xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_send_ctl_on_ack_received error|");
-        return ret;
-    }
-
-    return XQC_OK;
+    return xqc_process_ack_info(conn, packet_in, &ack, XQC_FALSE);
 }
 
 xqc_int_t
-xqc_process_ack_ext_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
+xqc_process_ack_ext_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in,
+                          uint64_t type)
 {
-    xqc_int_t parse_ack_recv_ts_ret;
+    xqc_ack_info_t           ack;
+    xqc_ack_timestamp_info_t timestamps;
+    xqc_int_t                ret;
 
-    xqc_ack_info_t ack_info;
-    xqc_ack_timestamp_info_t ack_ts_info;
-    ack_ts_info.report_num = 0;
-    parse_ack_recv_ts_ret = xqc_parse_ack_ext_frame(packet_in, conn, &ack_info, &ack_ts_info);
-    if (parse_ack_recv_ts_ret != XQC_OK) {
-        xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_process_ack_ext_frame error|");
-        return parse_ack_recv_ts_ret;
+    if (type == XQC_TRANS_FRAME_TYPE_ACK_EXT) {
+        timestamps.report_num = 0;
+        ret = xqc_parse_ack_ext_frame(packet_in, conn, &ack, &timestamps);
+
+    } else {
+        ret = xqc_parse_ack_timestamps(packet_in, conn, &ack, &timestamps);
     }
-    if ((packet_in->pi_flag & XQC_PIF_FEC_RECOVERED) != 0) {
-        return XQC_OK;
-    }
-
-    for (int i = 0; i < ack_info.n_ranges; i++) {
-        xqc_log_event(conn->log, TRA_PACKETS_ACKED, packet_in, ack_info.ranges[i].high,
-            ack_info.ranges[i].low, packet_in->pi_path_id);
-    }
-
-    /* 对端还不支持MP，或还未握手确认时，使用 initial path */
-    xqc_path_ctx_t *path = conn->conn_initial_path;
-    xqc_pn_ctl_t *pn_ctl = xqc_get_pn_ctl(conn, path);
-    xqc_int_t ret = xqc_send_ctl_on_ack_received(path->path_send_ctl, pn_ctl, conn->conn_send_queue,
-                                       &ack_info, packet_in->pkt_recv_time, 
-                                       packet_in->pi_path_id == path->path_id);
-
     if (ret != XQC_OK) {
-        xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_send_ctl_on_ack_received error|");
         return ret;
     }
-    /*
-    * TODO: There will be an interface that passes receive timestamps information to sent_ctl.
-    * Temporarily, the client does not receive ack_with_timestamps_frame. So we will complete
-    * the interface after verification in moq server.
-    */
-    return XQC_OK;
+
+    xqc_bool_t mp = type == XQC_TRANS_FRAME_TYPE_PATH_ACK_TS
+                    || type == XQC_TRANS_FRAME_TYPE_PATH_ACK_TS_ECN;
+    return xqc_process_ack_info(conn, packet_in, &ack, mp);
 }
 
 xqc_int_t
@@ -1384,6 +1410,18 @@ xqc_process_conn_close_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
                     "|xqc_conn_immediate_close error|");
         }
     }
+
+    /*
+     * RFC 9000 Section 10.2.2: the draining state lasts three times the
+     * PTO, and ends when the closing state would have when it follows it.
+     * A closing connection whose CONNECTION_CLOSE was not sent before its
+     * closing timer expired has no timer left to end it.
+     */
+    if (!xqc_timer_is_set(&conn->conn_timer_manager, XQC_TIMER_CONN_DRAINING)) {
+        xqc_timer_set(&conn->conn_timer_manager, XQC_TIMER_CONN_DRAINING,
+                      xqc_monotonic_timestamp(),
+                      3 * xqc_conn_get_max_pto(conn));
+    }
     conn->conn_state = XQC_CONN_STATE_DRAINING;
     xqc_log_event(conn->log, CON_CONNECTION_STATE_UPDATED, conn);
     xqc_conn_closing(conn);
@@ -1574,6 +1612,42 @@ xqc_process_reset_stream_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_i
                 stream_id, final_size, stream->stream_max_recv_offset);
         XQC_CONN_ERR(conn, TRA_FINAL_SIZE_ERROR);
         return -XQC_EPROTO;
+    }
+
+    if (stream->stream_state_recv < XQC_RECV_STREAM_ST_RESET_RECVD) {
+        /* RFC 9000 Section 4.5: a final size cannot change once known */
+        if (stream->stream_data_in.stream_determined
+            && final_size != stream->stream_data_in.stream_length)
+        {
+            xqc_log(conn->log, XQC_LOG_ERROR,
+                    "|RESET_STREAM final size changed|stream_id:%ui|"
+                    "final_size:%ui|stream_length:%ui|",
+                    stream_id, final_size,
+                    stream->stream_data_in.stream_length);
+            XQC_CONN_ERR(conn, TRA_FINAL_SIZE_ERROR);
+            return -XQC_EPROTO;
+        }
+
+        /*
+         * RFC 9000 Sections 4.1 and 4.5: the final size consumes the flow
+         * control credit of the stream and of the connection.
+         */
+        uint64_t increase = final_size - stream->stream_max_recv_offset;
+        if (final_size > stream->stream_flow_ctl.fc_max_stream_data_can_recv
+            || conn->conn_flow_ctl.fc_data_recved
+                   > conn->conn_flow_ctl.fc_max_data_can_recv
+            || increase > conn->conn_flow_ctl.fc_max_data_can_recv
+                              - conn->conn_flow_ctl.fc_data_recved)
+        {
+            xqc_log(
+                conn->log, XQC_LOG_ERROR,
+                "|RESET_STREAM final size exceeds flow control|stream_id:%ui|"
+                "final_size:%ui|max_stream_data:%ui|",
+                stream_id, final_size,
+                stream->stream_flow_ctl.fc_max_stream_data_can_recv);
+            XQC_CONN_ERR(conn, TRA_FLOW_CONTROL_ERROR);
+            return -XQC_EPROTO;
+        }
     }
 
     stream->stream_err = err_code;
@@ -1953,11 +2027,22 @@ xqc_process_max_streams_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in
     if (bidirectional) {
         if (max_streams > conn->conn_flow_ctl.fc_max_streams_bidi_can_send) {
             conn->conn_flow_ctl.fc_max_streams_bidi_can_send = max_streams;
+            conn->conn_flow_ctl.fc_bidi_streams_blocked
+                = XQC_STREAMS_BLOCKED_NONE;
+            if (conn->cur_stream_id_bidi_local < max_streams) {
+                conn->stream_credit_notify_mask
+                    |= XQC_STREAM_CREDIT_NOTIFY_BIDI;
+            }
         }
 
     } else {
         if (max_streams > conn->conn_flow_ctl.fc_max_streams_uni_can_send) {
             conn->conn_flow_ctl.fc_max_streams_uni_can_send = max_streams;
+            conn->conn_flow_ctl.fc_uni_streams_blocked
+                = XQC_STREAMS_BLOCKED_NONE;
+            if (conn->cur_stream_id_uni_local < max_streams) {
+                conn->stream_credit_notify_mask |= XQC_STREAM_CREDIT_NOTIFY_UNI;
+            }
         }
     }
 
@@ -1982,8 +2067,10 @@ xqc_process_new_token_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
         return ret;
     }
 
-    conn->transport_cbs.save_token(conn->conn_token, conn->conn_token_len,
-                                   xqc_conn_get_user_data(conn));
+    if (conn->transport_cbs.save_token) {
+        conn->transport_cbs.save_token(conn->conn_token, conn->conn_token_len,
+                                       xqc_conn_get_user_data(conn));
+    }
 
     return XQC_OK;
 }
@@ -2223,46 +2310,7 @@ xqc_process_ack_mp_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
         return ret;
     }
 
-    if ((packet_in->pi_flag & XQC_PIF_FEC_RECOVERED) != 0) {
-        return XQC_OK;
-    }
-
-    if (path_id > conn->local_max_path_id) {
-        xqc_log(conn->log, XQC_LOG_ERROR, "|path_id exceeds limit|path_id:%ui|limit:%ui|",
-                path_id, conn->local_max_path_id);
-        XQC_CONN_ERR(conn, TRA_MP_PROTOCOL_VIOLATION);
-        return -XQC_EILLEGAL_FRAME;
-    }
-
-    xqc_path_ctx_t *path_to_be_acked = xqc_conn_find_path_by_path_id(conn, path_id);
-    if (path_to_be_acked == NULL) {
-        xqc_log(conn->log, XQC_LOG_INFO, "|ignore unknown path|path:%ui|", path_id);
-        return XQC_OK;
-    }
-
-    if (path_to_be_acked->path_id != packet_in->pi_path_id) {
-        xqc_log(conn->log, XQC_LOG_DEBUG, 
-                "|ACK_MP received on a different path|ack_path_id:%ui|recv_path_id:%ui|",
-                path_to_be_acked->path_id,
-                packet_in->pi_path_id);
-    }
-
-    for (int i = 0; i < ack_info.n_ranges; i++) {
-        xqc_log_event(conn->log, TRA_PACKETS_ACKED, packet_in, ack_info.ranges[i].high, 
-            ack_info.ranges[i].low, path_to_be_acked->path_id);
-    }
-
-    xqc_pn_ctl_t *pn_ctl = xqc_get_pn_ctl(conn, path_to_be_acked);
-
-    ret = xqc_send_ctl_on_ack_received(path_to_be_acked->path_send_ctl, pn_ctl, conn->conn_send_queue,
-                                       &ack_info, packet_in->pkt_recv_time, 
-                                       path_to_be_acked->path_id == packet_in->pi_path_id);
-    if (ret != XQC_OK) {
-        xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_send_ctl_on_ack_received error|");
-        return ret;
-    }
-
-    return XQC_OK;
+    return xqc_process_ack_info(conn, packet_in, &ack_info, XQC_TRUE);
 }
 
 xqc_int_t
@@ -2278,6 +2326,8 @@ xqc_process_path_abandon_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_i
         xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_parse_path_abandon_frame error|");
         return ret;
     }
+    xqc_log_mp_frame(conn, NULL, packet_in, .type = XQC_FRAME_PATH_ABANDON,
+                     .path_id = path_id, .error_code = error_code);
 
     xqc_log(conn->log, XQC_LOG_DEBUG, "|path abandon|path_id:%ui|", path_id);
     if (path_id > conn->local_max_path_id) {
@@ -2309,6 +2359,15 @@ xqc_process_path_abandon_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_i
             return -XQC_EMALLOC;
         }
 
+#ifdef XQC_ENABLE_EVENT_LOG
+        /* draft-huitema-quic-qlog-multipath-00 Section 5.2, unused IDs. */
+        xqc_cid_set_inner_t *set
+            = xqc_get_path_cid_set(&conn->dcid_set, path_id);
+        if (set && set->set_state != XQC_CID_SET_ABANDONED) {
+            xqc_log_event(conn->log, CON_PATH_ABANDONED, path_id,
+                          XQC_LOG_REMOTE_EVENT, error_code);
+        }
+#endif
         xqc_cid_set_update_state(&conn->dcid_set, path_id, XQC_CID_SET_ABANDONED);
         xqc_cid_set_update_state(&conn->scid_set, path_id, XQC_CID_SET_ABANDONED);
         return XQC_OK; /* ignore */
@@ -2326,7 +2385,7 @@ xqc_process_path_abandon_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_i
     }
 
     if (path->path_state < XQC_PATH_STATE_CLOSING) {
-        ret = xqc_path_immediate_close(path);
+        ret = xqc_path_abandon(path, XQC_LOG_REMOTE_EVENT, error_code);
         if (ret != XQC_OK) {
             xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_path_immediate_close error|ret:%d|", ret);
         }
@@ -2350,6 +2409,9 @@ xqc_process_path_status_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in
         xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_parse_path_status_frame error|");
         return ret;
     }
+    xqc_log_mp_frame(conn, NULL, packet_in, .type = XQC_FRAME_PATH_STATUS,
+                     .path_id = path_id, .sequence = path_status_seq_num,
+                     .status = path_status);
 
     xqc_log(conn->log, XQC_LOG_DEBUG, "|path status:%ui|path_id:%ui|", path_status, path_id);
 
@@ -2371,6 +2433,8 @@ xqc_process_path_status_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in
 
     if (path_status_seq_num > path->app_path_status_recv_seq_num) {
         path->app_path_status_recv_seq_num = path_status_seq_num;
+        xqc_log_event(conn->log, CON_PATH_STATUS_UPDATED, path,
+                      XQC_LOG_REMOTE_EVENT, path_status, path_status_seq_num);
         path->next_app_path_state = path_status;
 
         if (path->path_state < XQC_PATH_STATE_ACTIVE) {
@@ -2405,6 +2469,9 @@ xqc_process_mp_new_conn_id_frame(xqc_connection_t *conn, xqc_packet_in_t *packet
                 "|xqc_parse_new_conn_id_frame error|");
         return ret;
     }
+    xqc_log_mp_frame(conn, NULL, packet_in,
+                     .type = XQC_FRAME_MP_NEW_CONNECTION_ID, .path_id = path_id,
+                     .cid = &new_conn_cid, .retire_prior_to = retire_prior_to);
 
     if (path_id > conn->local_max_path_id) {
         xqc_log(conn->log, XQC_LOG_ERROR, 
@@ -2575,7 +2642,10 @@ xqc_process_mp_retire_conn_id_frame(xqc_connection_t *conn, xqc_packet_in_t *pac
                 "|xqc_parse_retire_conn_id_frame error|");
         return ret;
     }
-    
+    xqc_log_mp_frame(conn, NULL, packet_in,
+                     .type = XQC_FRAME_MP_RETIRE_CONNECTION_ID,
+                     .path_id = path_id, .sequence = seq_num);
+
     if ((packet_in->pi_flag & XQC_PIF_FEC_RECOVERED) != 0) {
         return XQC_OK;
     }
@@ -2669,6 +2739,8 @@ xqc_process_max_path_id_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in
                 "|xqc_process_max_paths_frame error|");
         return ret;
     }
+    xqc_log_mp_frame(conn, NULL, packet_in, .type = XQC_FRAME_MAX_PATH_ID,
+                     .maximum = max_path_id);
 
     xqc_log(conn->log, XQC_LOG_DEBUG,
             "|max_path_id:%ui|prev_max_path_id:%ui|", max_path_id, conn->remote_max_path_id);

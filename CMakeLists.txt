@@ -3,6 +3,12 @@
 cmake_minimum_required (VERSION 3.5)
 project (xquic)
 
+# Honor INTERPROCEDURAL_OPTIMIZATION (CMake 3.9 and later), which the shared
+# library sets below: a policy applies to the targets created after it.
+if(POLICY CMP0069)
+    cmake_policy(SET CMP0069 NEW)
+endif()
+
 set (xquic_VERSION_MAJOR 0)
 set (xquic_VERSION_MINOR 1)
 set (CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
@@ -454,6 +460,22 @@ add_library(
     SHARED
     ${XQC_SOURCE}
 )
+
+# Optimize libxquic.so across its source files at link time, where the
+# toolchain can, in the configurations that optimize: the library exports
+# only the API of scripts/xquic.lds, so nothing outside it sees the change.
+# The static library stays as it is: its objects must link with any
+# toolchain. CMake applies the properties under policy CMP0069 (set above).
+if(POLICY CMP0069)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT XQC_IPO_SUPPORTED LANGUAGES C)
+    if(XQC_IPO_SUPPORTED)
+        set_target_properties(xquic PROPERTIES
+            INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE
+            INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO TRUE
+            INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL TRUE)
+    endif()
+endif()
 
 # BoringSSL is largely C++, and --whole-archive pulls all of it in, so the shared
 # library has to resolve its C++ symbols even though XQUIC itself is pure C. The

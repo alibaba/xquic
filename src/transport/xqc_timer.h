@@ -257,15 +257,33 @@ xqc_timer_expire(xqc_timer_manager_t *manager, xqc_usec_t now)
     /* expire gp timer */
     xqc_list_head_t *pos, *next;
     xqc_gp_timer_t *gp_timer;
+    xqc_gp_timer_id_t id;
 
     xqc_list_for_each_safe(pos, next, &manager->gp_timer_list) {
         gp_timer = xqc_list_entry(pos, xqc_gp_timer_t, list);
         if (gp_timer->timer_is_set && gp_timer->expire_time <= now) {
-            xqc_log(manager->log, XQC_LOG_DEBUG, "|gp_timer_expire|id:%d|name:%s|expire_time:%ui|now:%ui|", 
-                    gp_timer->id, gp_timer->name, gp_timer->expire_time, now);
-            gp_timer->timeout_cb(gp_timer->id, now, gp_timer->user_data);
-            if (gp_timer->expire_time <= now) {
-                xqc_timer_gp_timer_unset(manager, gp_timer->id);
+            id = gp_timer->id;
+            xqc_log(manager->log, XQC_LOG_DEBUG,
+                    "|gp_timer_expire|id:%d|name:%s|expire_time:%ui|now:%ui|",
+                    id, gp_timer->name, gp_timer->expire_time, now);
+            gp_timer->timeout_cb(id, now, gp_timer->user_data);
+
+            /*
+             * timeout_cb may unregister any gp timer, this one included: find
+             * it again by its id, and go on from the next one, as the list
+             * keeps the timers in the order of their ids
+             */
+            xqc_list_for_each(next, &manager->gp_timer_list)
+            {
+                gp_timer = xqc_list_entry(next, xqc_gp_timer_t, list);
+                if (gp_timer->id > id) {
+                    break;
+                }
+
+                /* unset timer if it is not updated in timeout_cb */
+                if (gp_timer->id == id && gp_timer->expire_time <= now) {
+                    xqc_timer_gp_timer_unset(manager, id);
+                }
             }
         }
     }

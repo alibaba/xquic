@@ -514,6 +514,14 @@ main(int argc, char *argv[])
                         xqc_test_conn_idle_timeout)
         || !CU_add_test(pSuite, "xqc_test_conn_next_wakeup_path_timers",
                         xqc_test_conn_next_wakeup_path_timers)
+        || !CU_add_test(pSuite, "xqc_test_conn_gp_timer_expire",
+                        xqc_test_conn_gp_timer_expire)
+        || !CU_add_test(pSuite,
+                        "xqc_test_conn_gp_timer_unregistered_by_its_callback",
+                        xqc_test_conn_gp_timer_unregistered_by_its_callback)
+        || !CU_add_test(pSuite,
+                        "xqc_test_conn_gp_timer_next_unregistered_by_callback",
+                        xqc_test_conn_gp_timer_next_unregistered_by_callback)
         || !CU_add_test(pSuite, "xqc_test_conn_pmtud_deferred_until_handshake",
                         xqc_test_conn_pmtud_deferred_until_handshake)
         || !CU_add_test(pSuite, "xqc_test_conn_pmtud_starts_after_handshake",

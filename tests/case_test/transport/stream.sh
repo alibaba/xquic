@@ -508,6 +508,35 @@ else
 fi
 }
 
+# The server takes one bidirectional stream at a time (-x 702), so the 30
+# requests of the client run one after the other, each waiting for the
+# MAX_STREAMS that ends the previous one, three PTOs, 75 ms or more, after
+# its end. The epoch timer of the client goes off every 100 ms in the first
+# second, before the last request, and an epoch request is refused by the
+# stream limit, unless the MAX_STREAMS for the previous request came
+# already. The requests that the limit refuses do not count toward the 30,
+# which all run and pass, an epoch request that is opened included.
+case_transport_stream_epoch_requests_target()
+{
+case_test_stop_server
+case_test_start_server ${SERVER_BIN} -l e -e -x 702 > /dev/null
+rm -f test_session tp_localhost xqc_token
+
+clear_log
+echo -e "epoch requests refused by the stream limit ...\c"
+${CLIENT_BIN} -s 1 -l e -t 1 -E -n 30 -e 10 --epoch_timeout 100000 > epoch_target.log
+refused=$(grep -A1 "|xqc_client_epoch_callback|epoch:" epoch_target.log \
+    | grep -c "xqc_h3_request_create error")
+passed=$(grep -c ">>>>>>>> pass:1" epoch_target.log)
+if [[ ${refused} -ge 1 ]] && [[ ${passed} -eq 30 ]]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "epoch_requests_target" "pass"
+else
+    echo ">>>>>>>> pass:0 (refused:${refused} passed:${passed})"
+    case_print_result "epoch_requests_target" "fail"
+fi
+}
+
 case_transport_stream_send_queue_full()
 {
 case_test_stop_server
@@ -1183,6 +1212,7 @@ case_test_case "send_4K_every_time" --id native --mode self-reporting --run case
 case_test_case "stream_level_flow_control" --id native --mode self-reporting --run case_transport_stream_stream_level_flow_control
 case_test_case "connection_level_flow_control" --id native --mode self-reporting --run case_transport_stream_connection_level_flow_control
 case_test_case "stream_concurrency_flow_control" --id native --mode self-reporting --run case_transport_stream_stream_concurrency_flow_control
+case_test_case "epoch_requests_target" --id native --mode self-reporting --run case_transport_stream_epoch_requests_target --timeout 30
 case_test_case "send_queue_full" --id native --mode self-reporting --run case_transport_stream_send_queue_full
 case_test_case "send_queue_full_batch" --id native --mode self-reporting --run case_transport_stream_send_queue_full_batch
 case_test_case "conn_rate_throttling" --id native --mode self-reporting --run case_transport_stream_conn_rate_throttling

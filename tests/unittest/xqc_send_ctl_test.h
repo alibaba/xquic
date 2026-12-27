@@ -159,4 +159,11 @@ void xqc_test_send_ctl_split_converted_0rtt_packet(void);
 void xqc_test_send_ctl_split_0rtt_packet_after_retry(void);
 void xqc_test_send_ctl_split_drops_scheduled_copy(void);
 
+/*
+ * RFC 9002 Appendix A.9: a PTO re-arms the loss detection timer, also when
+ * the deadline it computes has already passed.
+ */
+void xqc_test_send_ctl_pto_rearm(void);
+void xqc_test_send_ctl_pto_rearm_past_deadline(void);
+
 #endif

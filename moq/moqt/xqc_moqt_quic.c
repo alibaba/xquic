@@ -85,6 +85,11 @@ xqc_moqt_connect(xqc_engine_t *engine, const xqc_moqt_config_t *config,
         }
 
     } else {
+        /* the version that xqc_conn_create() starts the connection in */
+        xqc_proto_version_t version
+            = xqc_check_proto_version_valid(settings->proto_version)
+                  ? settings->proto_version
+                  : XQC_VERSION_V1;
         xqc_transport_params_t tp;
         xqc_init_transport_params(&tp);
         if (effective.transport_parameter_data == NULL
@@ -96,7 +101,7 @@ xqc_moqt_connect(xqc_engine_t *engine, const xqc_moqt_config_t *config,
             || tp.max_datagram_frame_size == 0
             || !xqc_tls_can_resume_early(effective.session_ticket_data,
                                          effective.session_ticket_len, alpn,
-                                         server_host))
+                                         server_host, version))
         {
             effective.session_ticket_data = NULL;
             effective.session_ticket_len = 0;

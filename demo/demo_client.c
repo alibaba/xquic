@@ -211,6 +211,9 @@ typedef struct xqc_demo_cli_quic_config_s {
 
     uint8_t mp_version;
 
+    /* RFC 9368 Section 2.3: offer QUIC version 2 in version 1 connections */
+    uint8_t offer_v2;
+
     uint64_t init_max_path_id;
 
     /* support interop test */
@@ -2081,7 +2084,9 @@ xqc_demo_cli_usage(int argc, char *argv[])
         "   -Y              cid retirement after x ms\n"
         "   -f              max path id\n"
         "   -5              use X25519 group as the first choice\n"
-        , prog);
+           "   -2              offer QUIC version 2: compatible version "
+           "negotiation\n",
+           prog);
 }
 
 int
@@ -2102,7 +2107,9 @@ xqc_demo_cli_parse_args(int argc, char *argv[],
                         "v:J:"
 #endif
 #endif
-                        , long_options, NULL)) != -1)
+                             "2",
+                             long_options, NULL))
+           != -1)
     {
         switch (ch) {
 #ifdef XQC_ENABLE_WEBTRANSPORT
@@ -2316,6 +2323,7 @@ xqc_demo_cli_parse_args(int argc, char *argv[],
             printf("set interop mode\n");
             args->quic_cfg.is_interop_mode = 1;
             break;
+
         case 'i':
             printf("option adding interface: %s\n", optarg);
             if (args->net_cfg.ifcnt < MAX_PATH_CNT) {
@@ -2450,6 +2458,11 @@ xqc_demo_cli_parse_args(int argc, char *argv[],
         case '5':
             printf("use x25519\n");
             args->quic_cfg.use_x25519 = 1;
+            break;
+
+        case '2':
+            printf("option QUIC version 2 offered\n");
+            args->quic_cfg.offer_v2 = 1;
             break;
 
         case 0:
@@ -2993,6 +3006,12 @@ xqc_demo_cli_init_xquic_engine(xqc_demo_cli_ctx_t *ctx, xqc_demo_cli_client_args
     xqc_config_t config;
     if (xqc_engine_get_default_config(&config, XQC_ENGINE_CLIENT) < 0) {
         return XQC_ERROR;
+    }
+
+    /* RFC 9368 Section 2.3: version 1, and version 2 offered */
+    if (args->quic_cfg.offer_v2) {
+        config.support_version_list[config.support_version_count++]
+            = 0x6b3343cf;
     }
 #ifdef XQC_ENABLE_WEBTRANSPORT_INTEROP
     if (xqc_demo_wt_app_is_interop()) {

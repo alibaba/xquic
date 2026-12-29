@@ -81,6 +81,10 @@ typedef struct xqc_test_pair_s {
 
 /* a client and a server connected in memory */
 xqc_test_pair_t *xqc_test_pair_connect(const xqc_conn_settings_t *settings);
+/* the same in two steps, to configure the engines before connecting */
+xqc_test_pair_t *xqc_test_pair_create(void);
+xqc_bool_t       xqc_test_pair_handshake(xqc_test_pair_t           *pair,
+                                         const xqc_conn_settings_t *settings);
 void xqc_test_pair_deliver(xqc_test_endpoint_t *from, xqc_test_endpoint_t *to);
 void xqc_test_pair_exchange(xqc_test_pair_t *pair);
 void xqc_test_pair_destroy(xqc_test_pair_t *pair);

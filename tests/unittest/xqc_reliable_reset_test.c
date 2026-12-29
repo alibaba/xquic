@@ -305,8 +305,8 @@ xqc_test_reliable_reset_transport_params(void)
               == XQC_OK);
     CU_ASSERT(decoded.initial_max_streams_uni == 25);
     CU_ASSERT(decoded.max_ack_delay == 16384);
-    CU_ASSERT(decoded.initial_max_streams_bidi == ULONG_MAX);
-    CU_ASSERT(decoded.initial_max_stream_data_uni == ULONG_MAX);
+    CU_ASSERT(decoded.initial_max_streams_bidi == UINT64_MAX);
+    CU_ASSERT(decoded.initial_max_stream_data_uni == UINT64_MAX);
     CU_ASSERT(decoded.initial_max_data == 123);
 }
 

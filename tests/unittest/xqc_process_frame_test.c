@@ -1611,14 +1611,15 @@ xqc_test_ack_frame_64_bit_ranges(void)
         xqc_packet_number_t largest_ack = 0;
         ssize_t len;
         if (kind == 0) {
-            len = xqc_gen_ack_frame(conn, packet_out, 1000, 0, &record, 1000,
-                                    &has_gap, &largest_ack);
+            len = xqc_gen_ack_frame(conn, packet_out, 1000, 0, &record, NULL,
+                                    1000, &has_gap, &largest_ack);
         } else if (kind == 1) {
-            len = xqc_gen_ack_mp_frame(conn, 1, packet_out, 1000, 0, &record, 1000,
-                                       &has_gap, &largest_ack);
+            len = xqc_gen_ack_mp_frame(conn, 1, packet_out, 1000, 0, &record,
+                                       NULL, 1000, &has_gap, &largest_ack);
         } else {
-            len = xqc_gen_ack_ext_frame(conn, packet_out, 1000, 0, &record, 1000,
-                                        &has_gap, &largest_ack, ts_info);
+            len = xqc_gen_ack_ext_frame(conn, packet_out, 1000, 0, &record,
+                                        NULL, 1000, &has_gap, &largest_ack,
+                                        ts_info);
         }
         CU_ASSERT_FATAL(len > 0);
         CU_ASSERT_EQUAL(largest_ack, ranges[0].high);

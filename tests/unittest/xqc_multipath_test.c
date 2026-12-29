@@ -570,8 +570,8 @@ xqc_test_multipath_qlog_frames(void)
                 xqc_recv_record_add(&ranges, pn);
             }
         }
-        len = xqc_gen_ack_mp_frame(conn, 1, po, 2007, 3, &ranges, 1000, &gap,
-                                   &largest);
+        len = xqc_gen_ack_mp_frame(conn, 1, po, 2007, 3, &ranges, NULL, 1000,
+                                   &gap, &largest);
         CU_ASSERT_FATAL(len > 0);
         CU_ASSERT_PTR_NOT_NULL(strstr(events.frame, "|ack_delay_us:1000|"));
         CU_ASSERT_PTR_NOT_NULL(

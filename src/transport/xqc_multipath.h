@@ -95,6 +95,25 @@ typedef enum {
     XQC_REBINDING_MTU_VALIDATING,
 } xqc_rebinding_state_t;
 
+/*
+ * The validation of the path MTU (RFC 9000 Sections 8.2.1 and 8.2.3), which
+ * a PATH_RESPONSE to a PATH_CHALLENGE expanded to 1200 bytes does with that
+ * of the peer address. One to an unexpanded PATH_CHALLENGE validates the
+ * peer address only: an expanded PATH_CHALLENGE then validates the path MTU.
+ */
+typedef enum {
+    XQC_PATH_MTU_UNVALIDATED = 0,
+    /* the expanded PATH_CHALLENGE, path_challenge_data, is out */
+    XQC_PATH_MTU_VALIDATING,
+    XQC_PATH_MTU_VALIDATED,
+} xqc_path_mtu_state_t;
+
+/*
+ * the expanded PATH_CHALLENGE frames that a path sends again when the time
+ * of a path validation runs out, as for the MTU of a NAT rebinding
+ */
+#define XQC_PATH_MTU_MAX_PROBE_RETRIES XQC_REBINDING_MAX_MTU_PROBE_RETRIES
+
 typedef struct {
     /* Path lifetime statistics are preserved when a candidate is cleared. */
     uint32_t              count;
@@ -152,6 +171,13 @@ struct xqc_path_ctx_s {
     /* Path_state */
     xqc_path_state_t    path_state;
     unsigned char       path_challenge_data[XQC_PATH_CHALLENGE_DATA_LEN];
+    /*
+     * RFC 9000 Section 8.2.3: once path_challenge_prev_set, the payload of
+     * the PATH_CHALLENGE sent before the current one, which a PATH_RESPONSE
+     * still matches
+     */
+    unsigned char path_challenge_prev[XQC_PATH_CHALLENGE_DATA_LEN];
+    xqc_bool_t    path_challenge_prev_set;
 
     xqc_path_flag_t     path_flag;
 
@@ -195,6 +221,14 @@ struct xqc_path_ctx_s {
     /* PTMUD */
     size_t              curr_pkt_out_size;
     size_t              path_max_pkt_out_size;
+    /*
+     * RFC 9000 Section 8.2.1: a PATH_CHALLENGE of the path went out in a
+     * datagram smaller than 1200 bytes, so its validation leaves the path
+     * MTU to validate
+     */
+    xqc_bool_t           path_challenge_unpadded;
+    xqc_path_mtu_state_t path_mtu_state;
+    uint32_t             path_mtu_probe_retries;
 
     /* 
      * Record pkt receive timestamp info. Null if local 
@@ -307,7 +341,12 @@ xqc_msec_t xqc_path_get_idle_timeout(xqc_path_ctx_t *path);
 
 xqc_usec_t xqc_path_get_validation_timeout(xqc_path_ctx_t *path);
 
+xqc_bool_t xqc_path_on_response(xqc_path_ctx_t      *path,
+                                const unsigned char *data);
+
 void xqc_path_validate(xqc_path_ctx_t *path);
+
+void xqc_path_mtu_validation_timeout(xqc_path_ctx_t *path, xqc_usec_t now);
 
 xqc_int_t xqc_conn_is_current_mp_version_supported(xqc_multipath_version_t mp_version);
 

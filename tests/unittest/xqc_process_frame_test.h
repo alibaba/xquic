@@ -39,6 +39,8 @@ void xqc_test_large_ack_frame();
 void xqc_test_ack_range_zero_boundary(void);
 
 void xqc_test_ack_range_negative_rejected(void);
+void xqc_test_ack_mp_range_zero_boundary(void);
+void xqc_test_ack_mp_range_negative_rejected(void);
 void xqc_test_ack_frame_64_bit_ranges(void);
 void xqc_test_ack_delay_saturates(void);
 

@@ -5287,6 +5287,18 @@ xqc_client_socket_read_handler(user_conn_t *user_conn, int fd)
             }
         }
 
+        /*
+         * case 729: the first datagram of the server, its Initial with the
+         * ServerHello, is lost, and its Handshake packets arrive first
+         */
+        if (g_test_case == 729) {
+            static int initial_lost = 0;
+            if (!initial_lost) {
+                initial_lost = 1;
+                continue;
+            }
+        }
+
         if (g_test_case == 904 && xqc_key_update_retention_test.started
             && !xqc_key_update_retention_test.replayed)
         {

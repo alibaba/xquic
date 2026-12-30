@@ -953,6 +953,14 @@ main(int argc, char *argv[])
                         xqc_test_ack_timer_late_event_loop)
         || !CU_add_test(pSuite, "xqc_test_ack_timer_small_max_ack_delay",
                         xqc_test_ack_timer_small_max_ack_delay)
+        || !CU_add_test(pSuite, "xqc_test_ack_initial_before_discard",
+                        xqc_test_ack_initial_before_discard)
+        || !CU_add_test(pSuite, "xqc_test_ack_initial_after_discard",
+                        xqc_test_ack_initial_after_discard)
+        || !CU_add_test(pSuite, "xqc_test_ack_handshake_after_discard",
+                        xqc_test_ack_handshake_after_discard)
+        || !CU_add_test(pSuite, "xqc_test_ack_close_before_confirmed",
+                        xqc_test_ack_close_before_confirmed)
         || !CU_add_test(pSuite, "xqc_test_reno", xqc_test_reno)
         || !CU_add_test(pSuite, "xqc_test_reno_loss_ssthresh",
                         xqc_test_reno_loss_ssthresh)

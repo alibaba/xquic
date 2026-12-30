@@ -79,6 +79,8 @@ typedef struct xqc_test_pair_s {
     xqc_test_endpoint_t server;
 } xqc_test_pair_t;
 
+/* a client and a server in memory, the client's first flight written */
+xqc_test_pair_t *xqc_test_pair_start(const xqc_conn_settings_t *settings);
 /* a client and a server connected in memory */
 xqc_test_pair_t *xqc_test_pair_connect(const xqc_conn_settings_t *settings);
 void xqc_test_pair_deliver(xqc_test_endpoint_t *from, xqc_test_endpoint_t *to);

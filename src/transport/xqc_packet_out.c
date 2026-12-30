@@ -883,28 +883,15 @@ xqc_conn_close_wire_error_code(uint64_t err_code)
     return err_code;
 }
 
-
-int
-xqc_write_conn_close_to_packet(xqc_connection_t *conn, uint64_t err_code)
+static int
+xqc_write_conn_close_of_type(xqc_connection_t *conn, xqc_pkt_type_t pkt_type,
+                             uint64_t err_code)
 {
-    ssize_t ret;
-    xqc_packet_out_t *packet_out;
-    xqc_pkt_type_t pkt_type = XQC_PTYPE_INIT;
-    xqc_bool_t is_app;
+    ssize_t              ret;
+    xqc_packet_out_t    *packet_out;
+    xqc_bool_t           is_app;
     const unsigned char *reason;
-    size_t reason_len;
-
-    /* select packet type */
-    if (xqc_tls_is_key_ready(conn->tls, XQC_ENC_LEV_HSK, XQC_KEY_TYPE_TX_WRITE)) {
-        pkt_type = XQC_PTYPE_HSK; 
-    }
-
-    /* peer may not have received the handshake packet */
-    if ((conn->conn_flag & XQC_CONN_FLAG_HANDSHAKE_COMPLETED && conn->conn_flag & XQC_CONN_FLAG_HSK_ACKED)
-        || (conn->conn_flag & XQC_CONN_FLAG_HANDSHAKE_CONFIRMED))
-    {
-        pkt_type = XQC_PTYPE_SHORT_HEADER;
-    }
+    size_t               reason_len;
 
     packet_out = xqc_write_new_packet(conn, pkt_type);
     if (packet_out == NULL) {
@@ -954,6 +941,47 @@ xqc_write_conn_close_to_packet(xqc_connection_t *conn, uint64_t err_code)
 error:
     xqc_maybe_recycle_packet_out(packet_out, conn);
     return ret;
+}
+
+int
+xqc_write_conn_close_to_packet(xqc_connection_t *conn, uint64_t err_code)
+{
+    int            ret;
+    xqc_pkt_type_t pkt_type = XQC_PTYPE_INIT;
+
+    /* select packet type */
+    if (xqc_tls_is_key_ready(conn->tls, XQC_ENC_LEV_HSK, XQC_KEY_TYPE_TX_WRITE))
+    {
+        pkt_type = XQC_PTYPE_HSK;
+    }
+
+    /* peer may not have received the handshake packet */
+    if ((conn->conn_flag & XQC_CONN_FLAG_HANDSHAKE_COMPLETED
+         && conn->conn_flag & XQC_CONN_FLAG_HSK_ACKED)
+        || (conn->conn_flag & XQC_CONN_FLAG_HANDSHAKE_CONFIRMED))
+    {
+        pkt_type = XQC_PTYPE_SHORT_HEADER;
+    }
+
+    /*
+     * RFC 9000 Section 10.2.3: "Prior to confirming the handshake, a peer
+     * might be unable to process 1-RTT packets, so an endpoint SHOULD send
+     * a CONNECTION_CLOSE frame in both Handshake and 1-RTT packets." A peer
+     * that has confirmed the handshake has discarded its Handshake keys,
+     * and can process the 1-RTT one only.
+     */
+    if (pkt_type == XQC_PTYPE_HSK
+        && xqc_tls_is_key_ready(conn->tls, XQC_ENC_LEV_1RTT,
+                                XQC_KEY_TYPE_TX_WRITE))
+    {
+        ret = xqc_write_conn_close_of_type(conn, XQC_PTYPE_HSK, err_code);
+        if (ret != XQC_OK) {
+            return ret;
+        }
+        pkt_type = XQC_PTYPE_SHORT_HEADER;
+    }
+
+    return xqc_write_conn_close_of_type(conn, pkt_type, err_code);
 }
 
 int

@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include "moq/demo/xqc_moq_demo_comm.h"
@@ -49,20 +50,21 @@ main()
     
     int length = sizeof(pid_list) / sizeof(pid_list[0]);
     xqc_moq_jitter_buffer_t *vjb_inst = xqc_moq_jitter_buffer_create(log);
-    xqc_moq_video_frame_ext_t *cur_frame;
+    /* xqc_moq_jitter_buffer_on_video() keeps a copy of the frame */
+    xqc_moq_video_frame_ext_t  cur_frame;
     xqc_moq_video_frame_ext_t *out_frame;
     for (int i = 0; i < length; ++i) {
         printf("on video frame. \n");
         out_frame = NULL;
-        cur_frame = calloc(1, sizeof(xqc_moq_audio_frame_ext_t));
+        memset(&cur_frame, 0, sizeof(cur_frame));
         if (i == 0 || i == 5) {
-            cur_frame->video_frame.type = 0;
+            cur_frame.video_frame.type = 0;
         } else {
-            cur_frame->video_frame.type = 1;
+            cur_frame.video_frame.type = 1;
         }
-        cur_frame->video_frame.seq_num = pid_list[i];
-        cur_frame->group_id = group_id_list[i];
-        int ret = xqc_moq_jitter_buffer_on_video(vjb_inst, cur_frame);
+        cur_frame.video_frame.seq_num = pid_list[i];
+        cur_frame.group_id = group_id_list[i];
+        int ret = xqc_moq_jitter_buffer_on_video(vjb_inst, &cur_frame);
         if (ret < 0) {
             printf("insert frame fail!\n");
             continue;
@@ -77,6 +79,11 @@ main()
             xqc_moq_video_frame_ext_free(out_frame);
             out_frame = NULL;
         }
+    }
+    xqc_moq_jitter_buffer_destroy(vjb_inst);
+    xqc_log_release(log);
+    if (xqc_log_fd >= 0) {
+        close(xqc_log_fd);
     }
     return 0;
 }

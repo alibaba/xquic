@@ -101,6 +101,10 @@ static void xqc_bbr2_restore_cwnd(xqc_bbr2_t *bbr2);
 static void xqc_bbr2_enter_probe_rtt(xqc_bbr2_t *bbr2);
 static void xqc_bbr2_save_cwnd(xqc_bbr2_t *bbr2);
 static bool xqc_bbr2_is_probing_bandwidth(xqc_bbr2_t *bbr2);
+#if XQC_BBR2_PLUS_ENABLED
+static bool xqc_bbr2_path_rtt_sample(xqc_bbr2_t *bbr2, xqc_sample_t *sampler,
+                                     xqc_usec_t *path_rtt);
+#endif
 
 size_t
 xqc_bbr2_size(void)
@@ -1101,6 +1105,39 @@ xqc_bbr2_reset_cwnd(void *cong_ctl)
 }
 
 #if XQC_BBR2_PLUS_ENABLED
+/*
+ * The RTT of the path itself that an ACK shows, for the windowed max RTT
+ * that turns the compensation on. A packet sent with tx_in_flight bytes in
+ * flight waits at most tx_in_flight / bw behind the sender's own data, so
+ * an RTT above min_rtt + tx_in_flight / bw is the path's: *path_rtt is that
+ * RTT, or 0 when the sender's own queue may explain it. A packet sent with
+ * more in flight than the model allows without the compensation, gain x
+ * BDP plus the ACK aggregation allowance, waited behind what the
+ * compensation let the sender queue, and its RTT tells nothing about the
+ * path: return FALSE.
+ */
+static bool
+xqc_bbr2_path_rtt_sample(xqc_bbr2_t *bbr2, xqc_sample_t *sampler,
+                         xqc_usec_t *path_rtt)
+{
+    uint32_t bw = xqc_bbr2_bw(bbr2);
+    uint64_t model_inflight;
+
+    if (bw == 0) {
+        return FALSE;
+    }
+    model_inflight = (uint64_t)xqc_bbr2_inflight(bbr2, bw, bbr2->cwnd_gain)
+                     + xqc_bbr2_ack_aggregation_cwnd(bbr2);
+    if (sampler->tx_in_flight > model_inflight) {
+        return FALSE;
+    }
+    *path_rtt = 0;
+    if (sampler->rtt > bbr2->min_rtt + sampler->tx_in_flight * MSEC2SEC / bw) {
+        *path_rtt = sampler->rtt;
+    }
+    return TRUE;
+}
+
 static uint32_t
 xqc_bbr2_compensate_cwnd_for_rttvar(xqc_bbr2_t *bbr2, xqc_sample_t *sampler)
 {
@@ -1110,6 +1147,12 @@ xqc_bbr2_compensate_cwnd_for_rttvar(xqc_bbr2_t *bbr2, xqc_sample_t *sampler)
                                      bbr2->min_rtt;
     uint32_t cwnd_addition = 0;
     if (recent_max_rtt >= compensation_thresh) {
+        /*
+         * srtt also holds the sender's own queue, which the compensation
+         * would let grow by as much again: compensate for no more than the
+         * longest recent RTT that the own queue does not explain.
+         */
+        srtt = xqc_min(srtt, recent_max_rtt);
         if (srtt > bbr2->min_rtt) {
             xqc_usec_t rtt_var = (srtt - bbr2->min_rtt);
             cwnd_addition = (xqc_bbr2_bw(bbr2) * rtt_var / MSEC2SEC) * 
@@ -1422,16 +1465,18 @@ xqc_bbr2_on_ack(void *cong_ctl, xqc_sample_t *sampler)
         bbr2->round_cnt++;
     }
 #if XQC_BBR2_PLUS_ENABLED
-    /* maintain windowed max rtt here */
+    /* maintain windowed max rtt here, of the path's own RTT */
     if (bbr2->rtt_compensation_on) {
-        if (sampler->rtt >= 0) {
+        xqc_usec_t path_rtt;
+
+        if (xqc_bbr2_path_rtt_sample(bbr2, sampler, &path_rtt)) {
             xqc_usec_t last_max_rtt = xqc_win_filter_get(&bbr2->max_rtt);
             xqc_win_filter_max(&bbr2->max_rtt, bbr2->max_rtt_win_len,
-                                bbr2->round_cnt, sampler->rtt);
-            xqc_log(sampler->send_ctl->ctl_conn->log, XQC_LOG_DEBUG, 
+                               bbr2->round_cnt, path_rtt);
+            xqc_log(sampler->send_ctl->ctl_conn->log, XQC_LOG_DEBUG,
                     "|BBRv2 Plus|windowed max rtt info: rtt %ui, "
-                    "last_max %ui, max %ui|",
-                    sampler->rtt, last_max_rtt, 
+                    "path rtt %ui, last_max %ui, max %ui|",
+                    sampler->rtt, path_rtt, last_max_rtt,
                     xqc_win_filter_get(&bbr2->max_rtt));
         }
     }

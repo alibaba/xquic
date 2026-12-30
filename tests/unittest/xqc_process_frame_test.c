@@ -71,11 +71,14 @@ xqc_test_process_frame()
     CU_ASSERT(conn != NULL);
 
     xqc_packet_in_t packet_in;
+    memset(&packet_in, 0, sizeof(packet_in));
     packet_in.pos = XQC_TEST_ILL_FRAME_1;
     packet_in.last = packet_in.pos + sizeof(XQC_TEST_ILL_FRAME_1);
     int ret = xqc_process_frames(conn, &packet_in);
     CU_ASSERT(ret == -XQC_EIGNORE_PKT);
 
+    /* NEW_TOKEN is only allowed in 1-RTT packets */
+    packet_in.pi_pkt.pkt_type = XQC_PTYPE_INIT;
     packet_in.pos = XQC_TEST_ZERO_LEN_NEW_TOKEN_FRAME;
     packet_in.last = packet_in.pos + sizeof(XQC_TEST_ZERO_LEN_NEW_TOKEN_FRAME);
     ret = xqc_process_frames(conn, &packet_in);
@@ -921,6 +924,7 @@ xqc_test_parse_padding_frame()
     char XQC_MIXED_PADDING_FRAME[] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x3F};
     xqc_packet_in_t pi_padding_mix;
     memset(&pi_padding_mix, 0, sizeof(xqc_packet_in_t));
+    pi_padding_mix.pi_pkt.pkt_type = XQC_PTYPE_SHORT_HEADER;
     pi_padding_mix.pos = XQC_MIXED_PADDING_FRAME;
     pi_padding_mix.last = pi_padding_mix.pos + sizeof(XQC_MIXED_PADDING_FRAME);
     ret = xqc_process_frames(conn, &pi_padding_mix);
@@ -1390,6 +1394,210 @@ xqc_test_conn_close_app_error_in_handshake_rejected(void)
     xqc_test_conn_close_app_error_rejected(XQC_PTYPE_HSK);
 }
 
+/*
+ * RFC 9000 Section 12.4 Table 3 marks these frames as __01: they may only
+ * appear in 0-RTT and 1-RTT packets. Every entry is a well-formed minimal
+ * frame, so a rejection can only come from the packet type check.
+ */
+static const struct {
+    unsigned char frame[9];
+    size_t        len;
+} xqc_test_0rtt_1rtt_only_frames[] = {
+    {{0x04, 0x00, 0x00, 0x00}, 4},       /* RESET_STREAM */
+    {{0x05, 0x00, 0x00}, 3},             /* STOP_SENDING */
+    {{0x08, 0x00}, 2},                   /* STREAM */
+    {{0x10, 0x00}, 2},                   /* MAX_DATA */
+    {{0x11, 0x00, 0x00}, 3},             /* MAX_STREAM_DATA */
+    {{0x12, 0x00}, 2},                   /* MAX_STREAMS (bidirectional) */
+    {{0x13, 0x00}, 2},                   /* MAX_STREAMS (unidirectional) */
+    {{0x14, 0x00}, 2},                   /* DATA_BLOCKED */
+    {{0x15, 0x00, 0x00}, 3},             /* STREAM_DATA_BLOCKED */
+    {{0x16, 0x00, 0x00}, 3},             /* STREAMS_BLOCKED (bidirectional) */
+    {{0x17, 0x00, 0x00}, 3},             /* STREAMS_BLOCKED (unidirectional) */
+    {{0x18, 0x00, 0x00, 0x00}, 4},       /* NEW_CONNECTION_ID */
+    {{0x19, 0x00}, 2},                   /* RETIRE_CONNECTION_ID */
+    {{0x1a, 0, 0, 0, 0, 0, 0, 0, 0}, 9}, /* PATH_CHALLENGE */
+    {{0x1d, 0x00, 0x00}, 3}, /* CONNECTION_CLOSE (application error) */
+};
+
+static void
+xqc_test_frame_rejected_in_pkt_type(const unsigned char *frame, size_t len,
+                                    xqc_pkt_type_t pkt_type)
+{
+    xqc_connection_t *conn;
+    xqc_packet_in_t   packet_in;
+    xqc_int_t         ret;
+
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+
+    memset(&packet_in, 0, sizeof(packet_in));
+    packet_in.pi_pkt.pkt_type = pkt_type;
+    packet_in.pos = (unsigned char *)frame;
+    packet_in.last = packet_in.pos + len;
+
+    ret = xqc_process_frames(conn, &packet_in);
+
+    /* Rejected before dispatch: nothing is parsed and no frame bit is set. */
+    CU_ASSERT_EQUAL(ret, -XQC_EPROTO);
+    CU_ASSERT_EQUAL(conn->conn_err, TRA_PROTOCOL_VIOLATION);
+    CU_ASSERT((conn->conn_flag & XQC_CONN_FLAG_ERROR) != 0);
+    CU_ASSERT_EQUAL(packet_in.pi_frame_types, 0);
+    CU_ASSERT_PTR_EQUAL(packet_in.pos, frame);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+static void
+xqc_test_frame_allowed_in_pkt_type(const unsigned char *frame, size_t len,
+                                   xqc_pkt_type_t pkt_type,
+                                   unsigned long frame_bit, int fec_recovered)
+{
+    xqc_connection_t *conn;
+    xqc_packet_in_t   packet_in;
+    xqc_int_t         ret;
+
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+
+    memset(&packet_in, 0, sizeof(packet_in));
+    packet_in.pi_pkt.pkt_type = pkt_type;
+    packet_in.pos = (unsigned char *)frame;
+    packet_in.last = packet_in.pos + len;
+    if (fec_recovered) {
+        packet_in.pi_flag |= XQC_PIF_FEC_RECOVERED;
+    }
+
+    ret = xqc_process_frames(conn, &packet_in);
+
+    CU_ASSERT_EQUAL(ret, XQC_OK);
+    CU_ASSERT((conn->conn_flag & XQC_CONN_FLAG_ERROR) == 0);
+    CU_ASSERT_EQUAL(packet_in.pi_frame_types, frame_bit);
+    CU_ASSERT_PTR_EQUAL(packet_in.pos, packet_in.last);
+
+    xqc_engine_destroy(conn->engine);
+}
+
+void
+xqc_test_0rtt_1rtt_frames_rejected_in_initial_handshake(void)
+{
+    size_t i, n;
+
+    n = sizeof(xqc_test_0rtt_1rtt_only_frames)
+        / sizeof(xqc_test_0rtt_1rtt_only_frames[0]);
+    for (i = 0; i < n; i++) {
+        xqc_test_frame_rejected_in_pkt_type(
+            xqc_test_0rtt_1rtt_only_frames[i].frame,
+            xqc_test_0rtt_1rtt_only_frames[i].len, XQC_PTYPE_INIT);
+        xqc_test_frame_rejected_in_pkt_type(
+            xqc_test_0rtt_1rtt_only_frames[i].frame,
+            xqc_test_0rtt_1rtt_only_frames[i].len, XQC_PTYPE_HSK);
+    }
+}
+
+void
+xqc_test_ih1_and_1rtt_only_frames_rejected(void)
+{
+    /* ACK: largest_ack=1, ack_delay=0, range_count=0, first_range=0 */
+    unsigned char ack[] = {0x02, 0x01, 0x00, 0x00, 0x00};
+    /* CRYPTO: offset=0, length=1, data */
+    unsigned char crypto[] = {0x06, 0x00, 0x01, 0x00};
+    /* NEW_TOKEN: token_length=1 */
+    unsigned char  new_token[] = {0x07, 0x01, 0x00};
+    unsigned char  path_response[] = {0x1b, 0, 0, 0, 0, 0, 0, 0, 0};
+    unsigned char  handshake_done[] = {0x1e};
+    xqc_pkt_type_t pkt_types[]
+        = {XQC_PTYPE_INIT, XQC_PTYPE_HSK, XQC_PTYPE_0RTT};
+    size_t i;
+
+    /* IH_1: ACK and CRYPTO must not appear in 0-RTT packets. */
+    xqc_test_frame_rejected_in_pkt_type(ack, sizeof(ack), XQC_PTYPE_0RTT);
+    xqc_test_frame_rejected_in_pkt_type(crypto, sizeof(crypto), XQC_PTYPE_0RTT);
+
+    /* ___1: NEW_TOKEN, PATH_RESPONSE and HANDSHAKE_DONE are 1-RTT only. */
+    for (i = 0; i < sizeof(pkt_types) / sizeof(pkt_types[0]); i++) {
+        xqc_test_frame_rejected_in_pkt_type(new_token, sizeof(new_token),
+                                            pkt_types[i]);
+        xqc_test_frame_rejected_in_pkt_type(
+            path_response, sizeof(path_response), pkt_types[i]);
+        xqc_test_frame_rejected_in_pkt_type(
+            handshake_done, sizeof(handshake_done), pkt_types[i]);
+    }
+}
+
+void
+xqc_test_frame_type_valid_packet_types(void)
+{
+    unsigned char ping[] = {0x01};
+    unsigned char max_data[] = {0x10, 0x00};
+    /* stream 1 is server-initiated, so the client passively creates it */
+    unsigned char max_stream_data[] = {0x11, 0x01, 0x00};
+    /* NEW_TOKEN: token_length=1 */
+    unsigned char  new_token[] = {0x07, 0x01, 0x00};
+    unsigned char  path_response[] = {0x1b, 0, 0, 0, 0, 0, 0, 0, 0};
+    unsigned char  handshake_done[] = {0x1e};
+    xqc_pkt_type_t pkt_types[] = {XQC_PTYPE_INIT, XQC_PTYPE_HSK, XQC_PTYPE_0RTT,
+                                  XQC_PTYPE_SHORT_HEADER};
+    size_t         i;
+
+    /* IH01: PING is permitted in every protected packet type. */
+    for (i = 0; i < sizeof(pkt_types) / sizeof(pkt_types[0]); i++) {
+        xqc_test_frame_allowed_in_pkt_type(ping, sizeof(ping), pkt_types[i],
+                                           XQC_FRAME_BIT_PING, 0);
+    }
+
+    /* __01: flow-control frames are permitted in 0-RTT and 1-RTT. */
+    xqc_test_frame_allowed_in_pkt_type(
+        max_data, sizeof(max_data), XQC_PTYPE_0RTT, XQC_FRAME_BIT_MAX_DATA, 0);
+    xqc_test_frame_allowed_in_pkt_type(max_data, sizeof(max_data),
+                                       XQC_PTYPE_SHORT_HEADER,
+                                       XQC_FRAME_BIT_MAX_DATA, 0);
+    xqc_test_frame_allowed_in_pkt_type(max_stream_data, sizeof(max_stream_data),
+                                       XQC_PTYPE_SHORT_HEADER,
+                                       XQC_FRAME_BIT_MAX_STREAM_DATA, 0);
+
+    /* ___1: the 1RTT only frames pass in 1RTT packets, which are not checked */
+    xqc_test_frame_allowed_in_pkt_type(new_token, sizeof(new_token),
+                                       XQC_PTYPE_SHORT_HEADER,
+                                       XQC_FRAME_BIT_NEW_TOKEN, 0);
+    xqc_test_frame_allowed_in_pkt_type(path_response, sizeof(path_response),
+                                       XQC_PTYPE_SHORT_HEADER,
+                                       XQC_FRAME_BIT_PATH_RESPONSE, 0);
+    xqc_test_frame_allowed_in_pkt_type(handshake_done, sizeof(handshake_done),
+                                       XQC_PTYPE_SHORT_HEADER,
+                                       XQC_FRAME_BIT_HANDSHAKE_DONE, 0);
+
+    /* FEC-recovered packets bypass the packet type check. */
+    xqc_test_frame_allowed_in_pkt_type(
+        max_data, sizeof(max_data), XQC_PTYPE_INIT, XQC_FRAME_BIT_MAX_DATA, 1);
+}
+
+void
+xqc_test_extension_frame_in_initial_not_rejected(void)
+{
+    /* 0x1f is above the RFC 9000 Table 3 range and follows its own rules */
+    unsigned char     extension[] = {0x1f, 0x00};
+    xqc_connection_t *conn;
+    xqc_packet_in_t   packet_in;
+    xqc_int_t         ret;
+
+    conn = test_engine_connect();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+
+    memset(&packet_in, 0, sizeof(packet_in));
+    packet_in.pi_pkt.pkt_type = XQC_PTYPE_INIT;
+    packet_in.pos = extension;
+    packet_in.last = extension + sizeof(extension);
+
+    /* the dispatch ignores the unknown frame, no connection error is raised */
+    ret = xqc_process_frames(conn, &packet_in);
+
+    CU_ASSERT_EQUAL(ret, -XQC_EIGNORE_PKT);
+    CU_ASSERT_EQUAL(conn->conn_err, XQC_OK);
+    CU_ASSERT((conn->conn_flag & XQC_CONN_FLAG_ERROR) == 0);
+
+    xqc_engine_destroy(conn->engine);
+}
 
 void
 xqc_test_peer_key_update_error_not_0rtt(void)

@@ -200,7 +200,7 @@ xqc_crypto_create_nonce(uint8_t *dest, const uint8_t *iv, size_t ivlen, uint64_t
      * would underflow the nonce buffer. both endpoints skip the path id in
      * the same way, so the nonce stays symmetric.
      */
-    if (ivlen >= 12) {
+    if (ivlen >= 12 && path_id != 0) {
         uint8_t path_id_be[4];
         xqc_put_uint32be(path_id_be, path_id);
         for (i = 0; i < sizeof(path_id_be); ++i) {

@@ -156,5 +156,6 @@ void xqc_test_send_ctl_pto_rearm_past_deadline(void);
 void xqc_test_send_ctl_amplification_fills_budget(void);
 void xqc_test_send_ctl_amplification_holds_datagram(void);
 void xqc_test_send_ctl_amplification_limit_on_pto(void);
+void xqc_test_send_ctl_amplification_short_burst(void);
 
 #endif

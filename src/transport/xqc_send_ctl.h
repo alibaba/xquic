@@ -325,6 +325,13 @@ xqc_bool_t xqc_send_ctl_amplification_allows(xqc_send_ctl_t   *send_ctl,
                                              xqc_packet_out_t *packet_out,
                                              size_t            pending);
 
+/*
+ * A burst checked each datagram against the limit after the ones before it,
+ * and sent fewer than it planned: the first one left fits after those sent,
+ * so the limit holds no datagram back, and the PTO timer runs again.
+ */
+void xqc_send_ctl_on_short_burst(xqc_send_ctl_t *send_ctl);
+
 void xqc_send_ctl_rearm_ld_timer(xqc_send_ctl_t *send_ctl);
 
 xqc_bool_t xqc_send_ctl_ack_received_in_pns(xqc_send_ctl_t *send_ctl, xqc_pkt_num_space_t pns);

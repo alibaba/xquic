@@ -2043,6 +2043,15 @@ xqc_send_ctl_amplification_allows(xqc_send_ctl_t   *send_ctl,
 }
 
 void
+xqc_send_ctl_on_short_burst(xqc_send_ctl_t *send_ctl)
+{
+    if (send_ctl->ctl_aal_blocked) {
+        send_ctl->ctl_aal_blocked = XQC_FALSE;
+        xqc_send_ctl_set_loss_detection_timer(send_ctl);
+    }
+}
+
+void
 xqc_send_ctl_rearm_ld_timer(xqc_send_ctl_t *send_ctl)
 {
     /* make sure the loss detection timer is armed */

@@ -2439,6 +2439,10 @@ xqc_path_send_burst_packets(xqc_connection_t *conn, xqc_path_ctx_t *path,
 
     /* burst send packets */
     ret = xqc_send_burst(conn, path, iov_array, burst_cnt);
+    if (ret < burst_cnt) {
+        xqc_send_ctl_on_short_burst(send_ctl);
+    }
+
     if (ret < 0) {
         return ret;
 

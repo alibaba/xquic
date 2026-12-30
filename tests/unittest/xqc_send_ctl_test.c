@@ -16,6 +16,7 @@
 #include "src/transport/xqc_send_queue.h"
 #include "src/transport/xqc_reinjection.h"
 #include "src/transport/xqc_conn.h"
+#include "src/transport/xqc_engine.h"
 #include "src/transport/xqc_multipath.h"
 #include "src/transport/xqc_transport_params.h"
 #include "src/transport/xqc_packet_out.h"
@@ -2321,6 +2322,93 @@ xqc_test_send_ctl_amplification_limit_on_pto(void)
     sent += xqc_test_send_ctl_written_bytes(&pair->server);
     CU_ASSERT(sent <= 3 * recv);
     CU_ASSERT_EQUAL(sent, send_ctl->ctl_bytes_send);
+
+    xqc_test_pair_destroy(pair);
+    xqc_test_clock_stop();
+}
+
+/* the datagrams that a write of the server takes at most, or 0 for all */
+static unsigned int xqc_test_send_ctl_mmsg_cap;
+
+/* the server's write_mmsg_ex: what it takes goes out as by write_socket */
+static ssize_t
+xqc_test_send_ctl_mmsg(uint64_t path_id, const struct iovec *msg_iov,
+                       unsigned int vlen, const struct sockaddr *peer_addr,
+                       socklen_t peer_addrlen, void *conn_user_data)
+{
+    xqc_test_endpoint_t *ep = conn_user_data;
+    unsigned int         i;
+
+    if (xqc_test_send_ctl_mmsg_cap > 0 && vlen > xqc_test_send_ctl_mmsg_cap) {
+        vlen = xqc_test_send_ctl_mmsg_cap;
+    }
+    for (i = 0; i < vlen; i++) {
+        if (ep->out_cnt == XQC_TEST_PAIR_MAX_DGRAMS
+            || msg_iov[i].iov_len > sizeof(ep->out[0].buf))
+        {
+            CU_FAIL("a datagram of the test pair was dropped");
+            continue;
+        }
+        memcpy(ep->out[ep->out_cnt].buf, msg_iov[i].iov_base,
+               msg_iov[i].iov_len);
+        ep->out[ep->out_cnt].len = msg_iov[i].iov_len;
+        ep->out[ep->out_cnt].path_id = path_id;
+        ep->out_cnt++;
+    }
+    return vlen;
+}
+
+/*
+ * A burst checks each datagram against the limit after the datagrams before
+ * it. When the socket takes fewer than the burst planned, the first one left
+ * fits after those sent, and the PTO timer keeps running; a burst that is
+ * sent whole and stops at the limit stops the PTO timer. Runs on the virtual
+ * clock.
+ */
+void
+xqc_test_send_ctl_amplification_short_burst(void)
+{
+    xqc_test_pair_t     *pair;
+    xqc_connection_t    *conn;
+    xqc_send_ctl_t      *send_ctl;
+    xqc_timer_manager_t *timers;
+    int                  i;
+
+    xqc_test_clock_start();
+    pair = xqc_test_send_ctl_unvalidated_server();
+    conn = pair->server.conn;
+    send_ctl = conn->conn_initial_path->path_send_ctl;
+    timers = &send_ctl->path_timer_manager;
+    pair->server.out_cnt = 0;
+    conn->engine->config->sendmmsg_on = 1;
+    conn->engine->transport_cbs.write_mmsg_ex = xqc_test_send_ctl_mmsg;
+    conn->transport_cbs.write_mmsg_ex = xqc_test_send_ctl_mmsg;
+    CU_ASSERT_FATAL(xqc_engine_is_sendmmsg_on(conn->engine, conn));
+
+    /* room for two datagrams of 1200 bytes and 400 bytes more */
+    send_ctl->ctl_bytes_recv = 1200;
+    send_ctl->ctl_bytes_send = 800;
+    for (i = 0; i < 3; i++) {
+        xqc_test_send_ctl_ping_packet(conn, XQC_PTYPE_HSK, 1200);
+    }
+
+    /* a burst of two, of which the socket takes one */
+    xqc_test_send_ctl_mmsg_cap = 1;
+    xqc_engine_conn_logic(conn->engine, conn);
+    CU_ASSERT_EQUAL(pair->server.out_cnt, 1);
+    CU_ASSERT_EQUAL(pair->server.out[0].len, 1200);
+    CU_ASSERT_EQUAL(send_ctl->ctl_bytes_send, 2000);
+    CU_ASSERT_FALSE(send_ctl->ctl_aal_blocked);
+    CU_ASSERT(xqc_timer_is_set(timers, XQC_TIMER_LOSS_DETECTION));
+
+    /* the next one, sent, and the third, held back */
+    pair->server.out_cnt = 0;
+    xqc_test_send_ctl_mmsg_cap = 0;
+    xqc_engine_conn_logic(conn->engine, conn);
+    CU_ASSERT_EQUAL(pair->server.out_cnt, 1);
+    CU_ASSERT_EQUAL(send_ctl->ctl_bytes_send, 3200);
+    CU_ASSERT(send_ctl->ctl_aal_blocked);
+    CU_ASSERT_FALSE(xqc_timer_is_set(timers, XQC_TIMER_LOSS_DETECTION));
 
     xqc_test_pair_destroy(pair);
     xqc_test_clock_stop();

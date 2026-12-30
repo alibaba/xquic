@@ -830,13 +830,14 @@ then
     return
 fi
 
-cd "$dir" && case_test_start_server ${SERVER_BIN} -l d -e $2 > /dev/null
+cd "$dir" && case_test_start_server ${SERVER_BIN} -l d -e \
+    -o "${work_dir}/slog" $2 > /dev/null
 cd "$work_dir"
 ${CLIENT_BIN} -s 1024 -l d -t 3 -E > stdlog
 result=`grep ">>>>>>>> pass:1" stdlog`
-aal=`grep -a "blocked by anti amplification limit" "$dir/slog"`
-walk=`case_transport_core_amplification_walk "$dir/slog"`
-errlog=`grep -a "\[error\]" clog "$dir/slog"`
+aal=`grep -a "blocked by anti amplification limit" slog`
+walk=`case_transport_core_amplification_walk slog`
+errlog=`grep_err_log`
 if [ -z "$errlog" ] && [ "$result" == ">>>>>>>> pass:1" ] && [ -n "$aal" ] \
     && [[ "$walk" == *"|over:0|"* ]] && [[ "$walk" != *"|packets:0|"* ]]; then
     echo ">>>>>>>> pass:1"

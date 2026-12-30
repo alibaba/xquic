@@ -24,4 +24,10 @@ void xqc_test_ack_initial_before_discard(void);
 void xqc_test_ack_initial_after_discard(void);
 void xqc_test_ack_handshake_after_discard(void);
 
+/*
+ * RFC 9001 Section 4.9.1: a server discards its Initial space when it first
+ * processes a Handshake packet, and only then.
+ */
+void xqc_test_ack_initial_discarded_once(void);
+
 #endif /* _XQC_RECV_RECORD_TEST_H_INCLUDED_ */

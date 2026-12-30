@@ -959,6 +959,8 @@ main(int argc, char *argv[])
                         xqc_test_ack_initial_after_discard)
         || !CU_add_test(pSuite, "xqc_test_ack_handshake_after_discard",
                         xqc_test_ack_handshake_after_discard)
+        || !CU_add_test(pSuite, "xqc_test_ack_initial_discarded_once",
+                        xqc_test_ack_initial_discarded_once)
         || !CU_add_test(pSuite, "xqc_test_reno", xqc_test_reno)
         || !CU_add_test(pSuite, "xqc_test_reno_loss_ssthresh",
                         xqc_test_reno_loss_ssthresh)

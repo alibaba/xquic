@@ -3112,37 +3112,53 @@ xqc_test_conn_sched_path(xqc_connection_t *conn, uint64_t path_id,
     return path;
 }
 
-/* The path that each scheduler classifying every path picks for a packet. */
-static void
-xqc_test_conn_sched_expect(xqc_connection_t *conn, xqc_path_ctx_t *expected)
+/*
+ * The path that a scheduler classifying every path picks for a STREAM
+ * packet, with the congestion window checked, sent first or reinjected from
+ * the path of ID @from.
+ */
+static xqc_path_ctx_t *
+xqc_test_conn_sched_pick(const xqc_scheduler_callback_t *scheduler,
+                         xqc_connection_t *conn, int reinject, uint64_t from)
 {
-    const xqc_scheduler_callback_t *schedulers[] = {
-        &xqc_minrtt_scheduler_cb,
-        &xqc_backup_scheduler_cb,
-        &xqc_backup_fec_scheduler_cb,
-    };
     xqc_packet_out_t po;
     xqc_bool_t       cc_blocked;
-    size_t           i;
 
     memset(&po, 0, sizeof(po));
     po.po_frame_types = XQC_FRAME_BIT_STREAM;
     po.po_used_size = XQC_QUIC_MIN_MSS;
+    po.po_path_id = from;
 
-    for (i = 0; i < sizeof(schedulers) / sizeof(schedulers[0]); i++) {
-        CU_ASSERT_PTR_EQUAL(schedulers[i]->xqc_scheduler_get_path(
-                                NULL, conn, &po, 1, 0, &cc_blocked),
-                            expected);
-    }
+    return scheduler->xqc_scheduler_get_path(NULL, conn, &po, 1, reinject,
+                                             &cc_blocked);
+}
+
+/*
+ * The path that the minrtt scheduler picks for a packet, and the path that
+ * the backup and backup_fec schedulers pick, which can differ: those keep
+ * the data off a STANDBY path while an AVAILABLE path is HIGH or MID.
+ */
+static void
+xqc_test_conn_sched_expect(xqc_connection_t *conn, xqc_path_ctx_t *minrtt,
+                           xqc_path_ctx_t *backup)
+{
+    CU_ASSERT_PTR_EQUAL(
+        xqc_test_conn_sched_pick(&xqc_minrtt_scheduler_cb, conn, 0, 0), minrtt);
+    CU_ASSERT_PTR_EQUAL(
+        xqc_test_conn_sched_pick(&xqc_backup_scheduler_cb, conn, 0, 0), backup);
+    CU_ASSERT_PTR_EQUAL(
+        xqc_test_conn_sched_pick(&xqc_backup_fec_scheduler_cb, conn, 0, 0),
+        backup);
 }
 
 /*
  * The minrtt, backup and backup_fec schedulers rank the paths by class, and
  * a path's class compares its srtt with the lowest srtt of the connection's
  * ACTIVE paths: an available path more than 3 times slower than that is MID,
- * and a standby path within 3 times is HIGH, so the standby path is used.
- * The default congestion window over these srtts is above bw_Bps_thr, so the
- * srtt alone decides.
+ * and a standby path within 3 times is HIGH, so the minrtt scheduler uses the
+ * standby path. The backup and backup_fec schedulers keep the data on the
+ * available path. The default congestion window over these srtts is above
+ * bw_Bps_thr, so the srtt alone decides.
  */
 void
 xqc_test_conn_sched_min_srtt_of_active_paths(void)
@@ -3160,7 +3176,7 @@ xqc_test_conn_sched_min_srtt_of_active_paths(void)
     xqc_path_ctx_t *fast = xqc_test_conn_sched_path(
         conn, 1, XQC_PATH_STATE_ACTIVE, 5000, XQC_APP_PATH_STATUS_STANDBY);
     CU_ASSERT_FATAL(fast != NULL);
-    xqc_test_conn_sched_expect(conn, fast);
+    xqc_test_conn_sched_expect(conn, fast, slow);
 
     /* a path that its congestion window blocks still sets the lowest srtt */
     xqc_send_ctl_t *ctl = fast->path_send_ctl;
@@ -3169,7 +3185,7 @@ xqc_test_conn_sched_min_srtt_of_active_paths(void)
     xqc_path_ctx_t *standby = xqc_test_conn_sched_path(
         conn, 2, XQC_PATH_STATE_ACTIVE, 12000, XQC_APP_PATH_STATUS_STANDBY);
     CU_ASSERT_FATAL(standby != NULL);
-    xqc_test_conn_sched_expect(conn, standby);
+    xqc_test_conn_sched_expect(conn, standby, slow);
 
     ctl->ctl_bytes_in_flight = 0;
     xqc_set_path_state(slow, state);
@@ -3201,9 +3217,127 @@ xqc_test_conn_sched_min_srtt_skips_inactive_paths(void)
                                              1000,
                                              XQC_APP_PATH_STATUS_AVAILABLE)
                     != NULL);
-    xqc_test_conn_sched_expect(conn, fast);
+    xqc_test_conn_sched_expect(conn, fast, slow);
 
     xqc_set_path_state(slow, state);
+    xqc_engine_destroy(conn->engine);
+}
+
+/*
+ * An AVAILABLE path that the backup and backup_fec schedulers rate MID
+ * keeps the data, and a STANDBY path of the HIGH class waits: MID says that
+ * the path is slower, lossier or narrower than the best one, not that it
+ * stopped delivering. While its congestion window is full, those
+ * schedulers wait for it. The minrtt scheduler ranks by class alone.
+ */
+void
+xqc_test_conn_sched_backup_keeps_mid_available(void)
+{
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_FATAL(conn != NULL);
+    CU_ASSERT_FATAL(conn->conn_initial_path != NULL);
+
+    xqc_path_ctx_t  *primary = conn->conn_initial_path;
+    xqc_send_ctl_t  *ctl = primary->path_send_ctl;
+    xqc_path_state_t state = primary->path_state;
+    xqc_set_path_state(primary, XQC_PATH_STATE_ACTIVE);
+    primary->app_path_status = XQC_APP_PATH_STATUS_AVAILABLE;
+
+    xqc_path_ctx_t *backup = xqc_test_conn_sched_path(
+        conn, 1, XQC_PATH_STATE_ACTIVE, 5000, XQC_APP_PATH_STATUS_STANDBY);
+    CU_ASSERT_FATAL(backup != NULL);
+
+    /* an srtt above three times the backup's, as a stall can leave it */
+    ctl->ctl_srtt = 136000;
+    CU_ASSERT_EQUAL(xqc_path_get_perf_class(primary),
+                    XQC_PATH_CLASS_AVAILABLE_MID);
+    CU_ASSERT_EQUAL(xqc_path_get_perf_class(backup),
+                    XQC_PATH_CLASS_STANDBY_HIGH);
+    xqc_test_conn_sched_expect(conn, backup, primary);
+
+    /* as fast as the backup, but with 20% of its recent packets lost */
+    ctl->ctl_srtt = 5000;
+    ctl->ctl_recent_send_count[0] = 100;
+    ctl->ctl_recent_lost_count[0] = 20;
+    CU_ASSERT_EQUAL(xqc_path_get_perf_class(primary),
+                    XQC_PATH_CLASS_AVAILABLE_MID);
+    xqc_test_conn_sched_expect(conn, backup, primary);
+
+    /* its congestion window is full: wait for it */
+    ctl->ctl_bytes_in_flight
+        = ctl->ctl_cong_callback->xqc_cong_ctl_get_cwnd(ctl->ctl_cong);
+    xqc_test_conn_sched_expect(conn, backup, NULL);
+
+    ctl->ctl_bytes_in_flight = 0;
+    ctl->ctl_recent_send_count[0] = 0;
+    ctl->ctl_recent_lost_count[0] = 0;
+    xqc_set_path_state(primary, state);
+    xqc_engine_destroy(conn->engine);
+}
+
+/*
+ * A STANDBY path still takes the data of an AVAILABLE path of the LOW
+ * class, which may have stopped delivering: one with more than
+ * loss_percent_thr_high of its recent packets lost, pto_cnt_thr PTOs in a
+ * row, or an srtt above rtt_us_thr_high. The data goes back to the
+ * AVAILABLE path once it answers. A packet reinjected from an AVAILABLE
+ * path of the MID class may go to the STANDBY path.
+ */
+void
+xqc_test_conn_sched_backup_leaves_low_available(void)
+{
+    xqc_connection_t *conn = test_engine_connect();
+    CU_ASSERT_FATAL(conn != NULL);
+    CU_ASSERT_FATAL(conn->conn_initial_path != NULL);
+
+    xqc_scheduler_params_t *param = &conn->conn_settings.scheduler_params;
+    xqc_path_ctx_t         *primary = conn->conn_initial_path;
+    xqc_send_ctl_t         *ctl = primary->path_send_ctl;
+    xqc_path_state_t        state = primary->path_state;
+    xqc_set_path_state(primary, XQC_PATH_STATE_ACTIVE);
+    primary->app_path_status = XQC_APP_PATH_STATUS_AVAILABLE;
+    ctl->ctl_srtt = 5000;
+
+    xqc_path_ctx_t *backup = xqc_test_conn_sched_path(
+        conn, 1, XQC_PATH_STATE_ACTIVE, 5000, XQC_APP_PATH_STATUS_STANDBY);
+    CU_ASSERT_FATAL(backup != NULL);
+    xqc_test_conn_sched_expect(conn, primary, primary);
+
+    /* 31% of its recent packets lost */
+    ctl->ctl_recent_send_count[0] = 100;
+    ctl->ctl_recent_lost_count[0] = 31;
+    CU_ASSERT_EQUAL(xqc_path_get_perf_class(primary),
+                    XQC_PATH_CLASS_AVAILABLE_LOW);
+    xqc_test_conn_sched_expect(conn, backup, backup);
+    ctl->ctl_recent_send_count[0] = 0;
+    ctl->ctl_recent_lost_count[0] = 0;
+
+    /* PTOs in a row, then an acknowledgment */
+    ctl->ctl_pto_count = param->pto_cnt_thr;
+    CU_ASSERT_EQUAL(xqc_path_get_perf_class(primary),
+                    XQC_PATH_CLASS_AVAILABLE_LOW);
+    xqc_test_conn_sched_expect(conn, backup, backup);
+    ctl->ctl_pto_count = 0;
+    xqc_test_conn_sched_expect(conn, primary, primary);
+
+    /* an srtt above rtt_us_thr_high */
+    ctl->ctl_srtt = param->rtt_us_thr_high + 1;
+    CU_ASSERT_EQUAL(xqc_path_get_perf_class(primary),
+                    XQC_PATH_CLASS_AVAILABLE_LOW);
+    xqc_test_conn_sched_expect(conn, backup, backup);
+
+    /* MID keeps new data, not a packet reinjected from it */
+    ctl->ctl_srtt = 136000;
+    CU_ASSERT_EQUAL(xqc_path_get_perf_class(primary),
+                    XQC_PATH_CLASS_AVAILABLE_MID);
+    CU_ASSERT_PTR_EQUAL(xqc_test_conn_sched_pick(&xqc_backup_scheduler_cb, conn,
+                                                 1, primary->path_id),
+                        backup);
+    CU_ASSERT_PTR_EQUAL(xqc_test_conn_sched_pick(&xqc_backup_fec_scheduler_cb,
+                                                 conn, 1, primary->path_id),
+                        backup);
+
+    xqc_set_path_state(primary, state);
     xqc_engine_destroy(conn->engine);
 }
 

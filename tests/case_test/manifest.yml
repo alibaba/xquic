@@ -84,6 +84,15 @@ groups:
   runner: tests/case_test/transport/fec.sh
   execution: implemented
   port_offset: 50
+- id: transport.sendmmsg
+  module: transport
+  submodule: sendmmsg
+  requires_cmake: [XQC_SUPPORT_SENDMMSG_BUILD]
+  source_paths:
+  - src/transport/xqc_conn.c
+  runner: tests/case_test/transport/sendmmsg.sh
+  execution: implemented
+  port_offset: 220
 - id: http3.core
   module: http3
   source_paths:

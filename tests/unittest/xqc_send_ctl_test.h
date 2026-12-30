@@ -148,4 +148,14 @@ void xqc_test_ack_delay_clock_backwards(void);
 void xqc_test_send_ctl_pto_rearm(void);
 void xqc_test_send_ctl_pto_rearm_past_deadline(void);
 
+/*
+ * RFC 9000 Section 8.1: before the client address is validated, the server
+ * sends at most three times the bytes it received, the datagram being sent
+ * included.
+ */
+void xqc_test_send_ctl_amplification_fills_budget(void);
+void xqc_test_send_ctl_amplification_holds_datagram(void);
+void xqc_test_send_ctl_amplification_limit_on_pto(void);
+void xqc_test_send_ctl_amplification_short_burst(void);
+
 #endif

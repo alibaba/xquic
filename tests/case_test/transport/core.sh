@@ -5,6 +5,7 @@
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 source "${ROOT_DIR}/tests/case_test/lib/common.sh"
+source "${ROOT_DIR}/tests/case_test/lib/amplification.sh"
 
 case_test_group "transport.core"
 
@@ -735,15 +736,24 @@ ${CLIENT_BIN} -s 1024 -l d -t 3 -x 25 -1 >> clog
 enter_aal=`grep -a "amplification limit" slog`
 aal=`grep -a "blocked by anti amplification limit" slog`
 leave_aal=`grep -a "anti-amplification state unlock" slog`
-if [ -n "$enter_aal" ] || [ -n "$aal" ] || [ -n "$leave_aal" ]; then
+walk=`case_test_amplification_walk slog`
+if { [ -n "$enter_aal" ] || [ -n "$aal" ] || [ -n "$leave_aal" ]; } \
+    && [[ "$walk" == *"|over:0|"* ]] && [[ "$walk" != *"|packets:0|"* ]]; then
     echo ">>>>>>>> pass:1"
     case_print_result "server_amplification_limit" "pass"
 else
     echo ">>>>>>>> pass:0"
     case_print_result "server_amplification_limit" "fail"
+    echo "$walk"
 fi
 
 
+}
+
+case_transport_core_server_large_flight_amplification_limit()
+{
+case_test_large_flight_amplification_limit \
+    "server_large_flight_amplification_limit" ""
 }
 
 case_transport_core_version_negotiation()
@@ -1329,6 +1339,7 @@ case_test_case "new_client_29_&_new_server" --id native --mode self-reporting --
 case_test_case "load_balancer_cid_generate_with_encryption" --id native --mode self-reporting --run case_transport_core_load_balancer_cid_generate_with_encryption
 case_test_case "load_balancer_cid_generate" --id native --mode self-reporting --run case_transport_core_load_balancer_cid_generate
 case_test_case "server_amplification_limit" --id native --mode self-reporting --run case_transport_core_server_amplification_limit
+case_test_case "server_large_flight_amplification_limit" --id native --mode self-reporting --run case_transport_core_server_large_flight_amplification_limit
 case_test_case "version_negotiation" --id native --mode self-reporting --run case_transport_core_version_negotiation
 case_test_case "version_negotiation_abort_path" --id native --mode self-reporting --run case_transport_core_version_negotiation_abort_path
 case_test_case "version_negotiation_close_errno" --id native --mode self-reporting --run case_transport_core_version_negotiation_close_errno

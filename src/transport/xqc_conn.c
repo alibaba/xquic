@@ -2363,6 +2363,7 @@ xqc_path_send_burst_packets(xqc_connection_t *conn, xqc_path_ctx_t *path,
     xqc_list_head_t  *pos, *next;
     xqc_send_ctl_t   *send_ctl = path->path_send_ctl;
     uint32_t          total_bytes_to_send = 0;
+    size_t            total_datagram_bytes = 0;
 
     /* process packets */
     xqc_usec_t now = xqc_monotonic_timestamp();
@@ -2377,11 +2378,18 @@ xqc_path_send_burst_packets(xqc_connection_t *conn, xqc_path_ctx_t *path,
                 continue;
             }
 
-            /* check the anti-amplification limit, will allow a bit larger than 3x received */
-            if (xqc_send_ctl_check_anti_amplification(send_ctl, total_bytes_to_send)) {
+            /*
+             * check the anti-amplification limit, which counts this datagram
+             * and the datagrams before it in the burst
+             */
+            if (!xqc_send_ctl_amplification_allows(send_ctl, packet_out,
+                                                   total_datagram_bytes))
+            {
                 xqc_log(conn->log, XQC_LOG_INFO,
-                        "|blocked by anti amplification limit|total_sent:%ui|3*total_recv:%ui|",
-                        send_ctl->ctl_bytes_send + total_bytes_to_send, 3 * send_ctl->ctl_bytes_recv);
+                        "|blocked by anti amplification limit"
+                        "|total_sent:%ui|3*total_recv:%ui|",
+                        send_ctl->ctl_bytes_send + total_datagram_bytes,
+                        3 * send_ctl->ctl_bytes_recv);
                 break;
             }
 
@@ -2408,6 +2416,8 @@ xqc_path_send_burst_packets(xqc_connection_t *conn, xqc_path_ctx_t *path,
             }
 
             total_bytes_to_send += packet_out->po_used_size;
+            /* with the AEAD tag, as ctl_bytes_send counts it */
+            total_datagram_bytes += iov_array[burst_cnt].iov_len;
 
         } else {
             xqc_memcpy(iov_array[burst_cnt].iov_base, packet_out->po_buf, packet_out->po_used_size);
@@ -2429,6 +2439,10 @@ xqc_path_send_burst_packets(xqc_connection_t *conn, xqc_path_ctx_t *path,
 
     /* burst send packets */
     ret = xqc_send_burst(conn, path, iov_array, burst_cnt);
+    if (ret < burst_cnt) {
+        xqc_send_ctl_on_short_burst(send_ctl);
+    }
+
     if (ret < 0) {
         return ret;
 
@@ -2508,8 +2522,8 @@ xqc_path_send_packets(xqc_connection_t *conn, xqc_path_ctx_t *path,
             continue;
         }
 
-        /* check the anti-amplification limit, will allow a bit larger than 3x received */
-        if (xqc_send_ctl_check_anti_amplification(send_ctl, 0)) {
+        /* check the anti-amplification limit, which counts this datagram */
+        if (!xqc_send_ctl_amplification_allows(send_ctl, packet_out, 0)) {
             xqc_log(conn->log, XQC_LOG_INFO,
                     "|blocked by anti amplification limit|total_sent:%ui|3*total_recv:%ui|",
                     send_ctl->ctl_bytes_send, 3 * send_ctl->ctl_bytes_recv);
@@ -2619,6 +2633,19 @@ xqc_need_padding(xqc_connection_t *conn, xqc_packet_out_t *packet_out)
     }
 
     return ret;
+}
+
+size_t
+xqc_conn_packet_out_wire_size(xqc_connection_t *conn,
+                              xqc_packet_out_t *packet_out)
+{
+    size_t size = packet_out->po_used_size;
+
+    if (xqc_need_padding(conn, packet_out)) {
+        size = xqc_max(size, xqc_padding_frame_target_size(conn, packet_out));
+    }
+
+    return size + XQC_TLS_AEAD_OVERHEAD_MAX_LEN;
 }
 
 xqc_int_t

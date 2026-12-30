@@ -1062,8 +1062,8 @@ xqc_stream_close_with_error(xqc_stream_t *stream, uint64_t err_code)
     if ((send_only
          && stream->stream_state_send >= XQC_SEND_STREAM_ST_RESET_SENT)
         || (recv_only
-            && (stream->stream_flag
-                & XQC_STREAM_FLAG_STOP_SENDING_SENT)))
+            && stream->stream_state_recv != XQC_RECV_STREAM_ST_DATA_RECVD
+            && (stream->stream_flag & XQC_STREAM_FLAG_STOP_SENDING_SENT)))
     {
         return XQC_OK;
     }
@@ -1100,6 +1100,26 @@ xqc_stream_close_with_error(xqc_stream_t *stream, uint64_t err_code)
         }
     }
 
+    /*
+     * RFC 9000 Sections 3.2 and 4.5. Local close consumes the unread
+     * suffix once. Finish reliable resets last, as they can run callbacks.
+     */
+    if (!send_only && stream->stream_state_recv == XQC_RECV_STREAM_ST_DATA_RECVD
+        && stream->reset_at.recv_state == XQC_RESET_AT_RECV_NONE)
+    {
+        xqc_stream_data_in_t *in = &stream->stream_data_in;
+        uint64_t              unread = in->stream_length - in->next_read_offset;
+        conn->conn_flow_ctl.fc_data_read += unread;
+        in->next_read_offset = in->stream_length;
+        xqc_destroy_frame_list(&in->frames_tailq);
+        xqc_release_buffered_frames_budget(conn, stream);
+        in->buffered_data_bytes = 0;
+        xqc_stream_recv_state_update(stream, XQC_RECV_STREAM_ST_DATA_READ);
+        xqc_stream_shutdown_read(stream);
+        xqc_stream_do_recv_conn_flow_ctl(stream);
+        xqc_stream_maybe_need_close(stream);
+    }
+
     /* A STOP_SENDING frame can be sent for streams in the "Recv" or "Size
        Known" states */
     if (!send_only
@@ -1126,6 +1146,18 @@ xqc_stream_close_with_error(xqc_stream_t *stream, uint64_t err_code)
     xqc_engine_add_active_queue(conn->engine, conn);
 
     xqc_stream_shutdown_write(stream);
+    /*
+     * Draft-09 Section 5.3. Data Recvd means the prefix is available.
+     * An explicit close abandons it without another application read.
+     * The closing callback may destroy stream.
+     */
+    if (stream->stream_state_recv == XQC_RECV_STREAM_ST_DATA_RECVD
+        && stream->reset_at.recv_state == XQC_RESET_AT_RELIABLE)
+    {
+        xqc_stream_complete_recv_reset(stream, stream->reset_at.recv_error,
+                                       stream->stream_data_in.stream_length,
+                                       XQC_TRUE);
+    }
     xqc_engine_conn_logic(conn->engine, conn);
     return XQC_OK;
 }
@@ -2202,15 +2234,18 @@ xqc_process_read_streams(xqc_connection_t *conn)
     XQC_DEBUG_PRINT
     xqc_int_t ret;
     xqc_stream_t *stream;
-    xqc_list_head_t *pos, *next;
+    xqc_list_head_t pending = xqc_list_head_init(pending);
 
-    xqc_list_for_each_safe(pos, next, &conn->conn_read_streams) {
-        if (pos->next == pos) {
-            xqc_log(conn->log, XQC_LOG_FATAL, "|pos:%p|conn:%p|",
-                     pos, conn);
-            XQC_CONN_ERR(conn, TRA_INTERNAL_ERROR);
-            return;
-        }
+    /*
+     * A callback can unlink any readable stream, including its successor.
+     * Take each entry from the live batch and leave new work for the next
+     * pass. A stream that stays readable remains on the connection queue.
+     */
+    xqc_list_splice_init(&conn->conn_read_streams, &pending);
+    while (!xqc_list_empty(&pending)) {
+        xqc_list_head_t *pos = pending.next;
+        xqc_list_del(pos);
+        xqc_list_add_tail(pos, &conn->conn_read_streams);
         stream = xqc_list_entry(pos, xqc_stream_t, read_stream_list);
         xqc_log(conn->log, XQC_LOG_DEBUG, "|stream_read_notify|flag:%d|stream_id:%ui|conn:%p|",
                 stream->stream_flag, stream->stream_id, stream->stream_conn);
@@ -2218,6 +2253,7 @@ xqc_process_read_streams(xqc_connection_t *conn)
             xqc_log(conn->log, XQC_LOG_ERROR, "|stream_read_notify is NULL|flag:%d|stream_id:%ui|conn:%p|",
                     stream->stream_flag, stream->stream_id, stream->stream_conn);
             XQC_CONN_ERR(conn, TRA_INTERNAL_ERROR);
+            xqc_list_splice_tail_init(&pending, &conn->conn_read_streams);
             return;
         }
         ret = stream->stream_if->stream_read_notify(stream, stream->user_data);

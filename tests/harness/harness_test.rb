@@ -296,6 +296,169 @@ class HarnessTest
     end
   end
 
+  def test_log_format_takes_the_grammar_from_the_formatter
+    formatter = <<~C
+      unsigned char *
+      xqc_vsprintf(unsigned char *buf, unsigned char *last, const char *fmt, va_list args)
+      {
+          while (*fmt) {
+              if (*fmt == '%') {
+                  fmt++;
+                  for ( ;; ) {
+                      switch (*fmt) {
+                      case 'u':
+                          fmt++;
+                          continue;
+                      case '.':
+                          fmt++;
+                          break;
+                      default:
+                          break;
+                      }
+                      break;
+                  }
+                  switch (*fmt) {
+                  case 'd':
+                      break;
+                  case 'Q':
+                      break;
+                  default:
+                      *buf++ = *fmt++;
+                      continue;
+                  }
+              }
+              fmt++;
+          }
+          return buf;
+      }
+    C
+    sample = "void\nsample(unsigned char *b, unsigned char *e, va_list args)\n{\n" \
+             "    xqc_vsprintf(b, e, \"|%Q|%ud|%.12d|\", args);\n" \
+             "    xqc_vsprintf(b, e, \"|%ui|\", args);\n}\n"
+    with_log_format_checkout("src/common/xqc_str.c" => formatter, "src/sample.c" => sample) do |root|
+      output, status = run_log_format(root)
+      refute status.success?, output
+      assert_equal "src/sample.c:5: xqc_vsprintf(): \"%ui\" is no xqc_vsprintf() conversion: " \
+                   "it prints \"i\" and reads no argument\nLog formats: 1 problem\n", output
+    end
+  end
+
+  def test_log_format_reports_the_formats_xqc_vsprintf_misreads
+    sources = %w[src/common/xqc_str.c src/common/xqc_str.h src/common/xqc_log.h src/common/xqc_log.c]
+    files = sources.to_h { |path| [path, File.read(File.join(ROOT, path), encoding: "UTF-8")] }
+    good = <<~'C'
+      /* a log that %lld in a comment does not trouble: "%zu" */
+      #define SAMPLE_GOOD_LEN 8
+      #define SAMPLE_LOG(log, fmt, ...) xqc_log(log, XQC_LOG_INFO, "|sample|" fmt, __VA_ARGS__)
+      #define SAMPLE_TWICE(log, fmt, ...)                                        \
+          do {                                                                   \
+              xqc_log(log, XQC_LOG_INFO, fmt, __VA_ARGS__);                      \
+              xqc_log(log, XQC_LOG_INFO, "|twice|%ud|", 2u);                     \
+          } while (0)
+
+      static void
+      sample_log(xqc_log_t *log, const char *fmt, ...)
+      {
+          unsigned char buf[64];
+          va_list args;
+          va_start(args, fmt);
+          xqc_vsprintf(buf, buf + sizeof(buf), fmt, args);
+          va_end(args);
+      }
+
+      void
+      sample(xqc_log_t *log, xqc_connection_t *conn, size_t n, int64_t v, unsigned char *b)
+      {
+          xqc_log(log, XQC_LOG_DEBUG, "|%uz|%L|%uL|%ui|%xi|%08Xi|%*s|%.2f|%V|%%|%p|%c%N",
+                  n, v, (uint64_t) v, (uint64_t) v, (uint64_t) v, (uint64_t) v, n, "s", 1.0,
+                  &str, b, 'c');
+          xqc_conn_log(conn, XQC_LOG_DEBUG, "|conn|%ud|", 1u);
+          SAMPLE_LOG(log, "|wrapped|%d|", 1);
+          sample_log(log, "|function|%ui|", (uint64_t) 1);
+          xqc_sprintf(b, b + 8, "|"
+                      "split|%"
+                      "ud|", 1u);
+          xqc_log(log, XQC_LOG_DEBUG, "|%%|%N|%ud|%*s|%*s|%*s|", 1u, (size_t) SAMPLE_GOOD_LEN, "s",
+                  sizeof("s") - SAMPLE_GOOD_LEN / 8, "s", n, "s");
+          xqc_conn_log(conn, XQC_LOG_DEBUG, "|conn|%*s|", (size_t) 8, "s");
+      }
+    C
+    bad = <<~'C'
+      #define SAMPLE_BAD_LEN (8u)
+      #define SAMPLE_BAD_SUM (SAMPLE_BAD_LEN + 1)
+      #define SAMPLE_BAD_TWICE(log, fmt, ...)                                    \
+          do {                                                                   \
+              xqc_log(log, XQC_LOG_INFO, fmt, __VA_ARGS__);                      \
+              xqc_log(log, XQC_LOG_INFO, "|twice|%llu|", 2ull);                  \
+          } while (0)
+
+      void
+      sample_bad(xqc_log_t *log, xqc_connection_t *conn, size_t n, unsigned char *b)
+      {
+          xqc_log(log, XQC_LOG_DEBUG, "|bar|%u|", 1u);
+          xqc_log(log, XQC_LOG_DEBUG, "|short|%hu|", 1);
+          xqc_log(log, XQC_LOG_DEBUG, "|hex|%x:|", 1u);
+          xqc_log(log, XQC_LOG_DEBUG, "|prec|%.*s|", 1, "s");
+          xqc_log(log, XQC_LOG_DEBUG, "|left|%-5s|", "s");
+          xqc_log(log, XQC_LOG_DEBUG, "|ll|%lld|%llx|", 1LL, 1LL);
+          xqc_log_error(log, "|z|%zu|", n);
+          xqc_log(log, XQC_LOG_DEBUG, "|ld|%Lf|", 1.0L);
+          xqc_log(log, XQC_LOG_DEBUG, "|pri|%"
+                  PRIu64 "|", (uint64_t) n);
+          xqc_sprintf(b, b + 8, "|end|%");
+          xqc_conn_log(conn, XQC_LOG_DEBUG, "|conn|%lu|", 1ul);
+          SAMPLE_LOG(log, "|wrapped|%zd|", (ssize_t) n);
+          sample_log(log, "|function|%j|", 1);
+          xqc_log(log, XQC_LOG_DEBUG, "|%%|%N|%ud|%*s|", 1u, 8, "s");
+          xqc_sprintf(b, b + 8, "|macro|%*s|%*s|", SAMPLE_BAD_LEN, "s", SAMPLE_BAD_SUM * 2, "s");
+          xqc_conn_log(conn, XQC_LOG_DEBUG, "|cast|%*s|",
+                       (int) n, "s");
+          SAMPLE_LOG(log, "|wrapped|%*s|", (unsigned long) n, "s");
+          sample_log(log, "|function|%*s|", (uint32_t)n, "s");
+      }
+    C
+    with_log_format_checkout(files.merge("src/sample.c" => good)) do |root|
+      [{}, ASCII].each do |env|
+        output, status = run_log_format(root, env)
+        assert status.success?, output
+        assert_equal "Log formats: PASS\n", output
+      end
+
+      File.write(File.join(root, "src/sample_bad.c"), bad)
+      assert system("git", "-C", root, "add", "--", "src/sample_bad.c")
+      length = '"%*s" reads the "*" argument as a size_t, and '
+      expected = [
+        [6, 'xqc_log(): "%llu" is printf syntax: xqc_vsprintf() reads "%l" and prints "lu"'],
+        [12, 'xqc_log(): "%u|" is no xqc_vsprintf() conversion: it prints "|" and reads no argument'],
+        [13, 'xqc_log(): "%h" is no xqc_vsprintf() conversion: it prints "h" and reads no argument'],
+        [14, 'xqc_log(): "%x:" is no xqc_vsprintf() conversion: it prints ":" and reads no argument'],
+        [15, 'xqc_log(): "%.*" is no xqc_vsprintf() conversion: it prints "*" and reads no argument'],
+        [16, 'xqc_log(): "%-" is no xqc_vsprintf() conversion: it prints "-" and reads no argument'],
+        [17, 'xqc_log(): "%lld" is printf syntax: xqc_vsprintf() reads "%l" and prints "ld"'],
+        [17, 'xqc_log(): "%llx" is printf syntax: xqc_vsprintf() reads "%l" and prints "lx"'],
+        [18, 'xqc_log_error(): "%zu" is printf syntax: xqc_vsprintf() reads "%z" and prints "u"'],
+        [19, 'xqc_log(): "%Lf" is printf syntax: xqc_vsprintf() reads "%L" and prints "f"'],
+        [21, "xqc_log(): PRIu64 in the format is not a string literal; " \
+             "write the xqc_vsprintf() conversion instead"],
+        [22, 'xqc_sprintf(): the format ends inside the conversion "%"'],
+        [23, 'xqc_conn_log(): "%lu" is printf syntax: xqc_vsprintf() reads "%l" and prints "u"'],
+        [24, 'SAMPLE_LOG(): "%zd" is printf syntax: xqc_vsprintf() reads "%z" and prints "d"'],
+        [25, 'sample_log(): "%j" is no xqc_vsprintf() conversion: it prints "j" and reads no argument'],
+        [26, "xqc_log(): #{length}8 is an integer constant: cast it to size_t"],
+        [27, "xqc_sprintf(): #{length}SAMPLE_BAD_LEN is the integer constant (8u): cast it to size_t"],
+        [27, "xqc_sprintf(): #{length}SAMPLE_BAD_SUM * 2 is an integer constant: cast it to size_t"],
+        [29, "xqc_conn_log(): #{length}(int) n has the type int: cast it to size_t"],
+        [30, "SAMPLE_LOG(): #{length}(unsigned long) n has the type unsigned long: cast it to size_t"],
+        [31, "sample_log(): #{length}(uint32_t)n has the type uint32_t: cast it to size_t"],
+      ].map { |line, message| "src/sample_bad.c:#{line}: #{message}" }
+      [{}, ASCII].each do |env|
+        output, status = run_log_format(root, env)
+        refute status.success?, output
+        assert_equal expected + ["Log formats: #{expected.length} problems"], output.lines.map(&:chomp)
+      end
+    end
+  end
+
   def test_utf8_input_path_matches_or_reports_under_ascii_locale
     with_fixture do |root|
       result = select_context(root, "--task", "docs", "--path", "docs/中文.md")
@@ -708,6 +871,23 @@ class HarnessTest
                     "user.email=harness@example.test", "-c", "commit.gpgsign=false", "commit", "-qm", "Base")
       yield root
     end
+  end
+
+  def with_log_format_checkout(files)
+    Dir.mktmpdir("xquic-log-format") do |root|
+      assert system("git", "-C", root, "init", "-q", "--template=")
+      files.each do |path, content|
+        path = File.join(root, path)
+        FileUtils.mkdir_p(File.dirname(path))
+        File.write(path, content)
+      end
+      assert system("git", "-C", root, "add", "--", *files.keys)
+      yield root
+    end
+  end
+
+  def run_log_format(root, env = ASCII)
+    Open3.capture2e(env, RbConfig.ruby, File.join(ROOT, "harness/scripts/check_log_format.rb"), root)
   end
 
   def run_c_style(root, replacements = "", formatter: File.join(root, "formatter"), version: "18.1.8")

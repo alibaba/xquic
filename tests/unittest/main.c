@@ -1387,6 +1387,10 @@ main(int argc, char *argv[])
                         xqc_test_h3_headers_total_len_lifecycle)
         || !CU_add_test(pSuite, "xqc_test_h3_recv_header_field_section_size",
                         xqc_test_h3_recv_header_field_section_size)
+        || !CU_add_test(pSuite, "xqc_test_h3_send_headers_size",
+                        xqc_test_h3_send_headers_size)
+        || !CU_add_test(pSuite, "xqc_test_h3_send_headers_size_exceeded",
+                        xqc_test_h3_send_headers_size_exceeded)
         /* issue #744: RFC 9114 §4.1.2 / §8.1 H3_MESSAGE_ERROR + INTERNAL split */
         || !CU_add_test(pSuite, "xqc_test_h3_message_error_code_value",
                         xqc_test_h3_message_error_code_value)

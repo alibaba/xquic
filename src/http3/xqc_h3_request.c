@@ -603,8 +603,8 @@ xqc_h3_request_send_headers(xqc_h3_request_t *h3_request, xqc_http_headers_t *he
                 sent = ret;
                 goto end;
             }
-            headers_in->total_len +=
-                (headers->headers[pt].name.iov_len + headers->headers[pt].value.iov_len);
+            headers_in->total_len += headers_in->headers[pt].name.iov_len
+                                     + headers_in->headers[pt].value.iov_len;
             pt++;
         }
     }
@@ -623,8 +623,8 @@ xqc_h3_request_send_headers(xqc_h3_request_t *h3_request, xqc_http_headers_t *he
                 goto end;
             }
 
-            headers_in->total_len +=
-                (headers->headers[pt].name.iov_len + headers->headers[pt].value.iov_len);
+            headers_in->total_len += headers_in->headers[pt].name.iov_len
+                                     + headers_in->headers[pt].value.iov_len;
             pt++;
         }
     }

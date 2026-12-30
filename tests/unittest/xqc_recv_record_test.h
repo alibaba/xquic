@@ -15,4 +15,19 @@ void xqc_test_recv_timestamps_range_flag();
 void xqc_test_ack_timer_late_event_loop(void);
 void xqc_test_ack_timer_small_max_ack_delay(void);
 
+/*
+ * RFC 9001 Section 4.9: an endpoint acknowledges the packets of a space in
+ * that space until it discards the keys of the space, and sends no packet
+ * of it, not even an acknowledgment, afterwards.
+ */
+void xqc_test_ack_initial_before_discard(void);
+void xqc_test_ack_initial_after_discard(void);
+void xqc_test_ack_handshake_after_discard(void);
+
+/*
+ * RFC 9001 Section 4.9.1: a server discards its Initial space when it first
+ * processes a Handshake packet, and only then.
+ */
+void xqc_test_ack_initial_discarded_once(void);
+
 #endif /* _XQC_RECV_RECORD_TEST_H_INCLUDED_ */

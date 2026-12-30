@@ -613,9 +613,23 @@ xqc_send_ctl_decrease_inflight(xqc_connection_t *conn, xqc_packet_out_t *packet_
 void
 xqc_send_ctl_on_pns_discard(xqc_send_ctl_t *send_ctl, xqc_pkt_num_space_t pns)
 {
+    xqc_connection_t *conn = send_ctl->ctl_conn;
+    xqc_path_ctx_t   *path = send_ctl->ctl_path;
+
     send_ctl->ctl_time_of_last_sent_ack_eliciting_packet[pns] = 0;
     send_ctl->ctl_loss_time[pns] = 0;
     send_ctl->ctl_pto_count = 0;
+
+    /*
+     * RFC 9001 Section 4.9: no packet of a discarded space is sent, and so
+     * no acknowledgment of one either, also of the packets that arrive
+     * after it (xqc_maybe_should_ack())
+     */
+    conn->discarded_pns |= 1 << pns;
+    path->path_flag &= ~(XQC_PATH_FLAG_SHOULD_ACK_INIT << pns);
+    conn->ack_flag &= ~(1 << (pns + path->path_id * XQC_PNS_N));
+    send_ctl->ctl_ack_eliciting_pkt[pns] = 0;
+    xqc_timer_unset(&send_ctl->path_timer_manager, XQC_TIMER_ACK_INIT + pns);
     xqc_log(send_ctl->ctl_conn->log, XQC_LOG_INFO, "|xqc_send_ctl_set_loss_detection_timer on discard pns:%ud", pns);
     xqc_send_ctl_set_loss_detection_timer(send_ctl);
 }

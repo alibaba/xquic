@@ -282,6 +282,96 @@ fi
 
 }
 
+# RFC 9001 Section 4.9: an endpoint sends no packet of a packet number
+# space once it has discarded the keys of the space. In the log $1, the
+# packets of type $3 that the endpoint sent before and after it discarded
+# the space $2 (0 Initial, 1 Handshake): prints "before:<n>|after:<n>|", or
+# "none|" when it did not discard the space.
+case_transport_core_sent_around_discard()
+{
+awk -v pns="$2" -v type="$3" '
+    index($0, "|xqc_send_ctl_on_pns_discard|") \
+        && index($0, "on discard pns:" pns) && !discarded {
+        discarded = 1
+        next
+    }
+    index($0, "[info]") && index($0, "|<==|") \
+        && index($0, "|pkt_type:" type "|") {
+        if (discarded) {
+            after++
+        } else {
+            before++
+        }
+    }
+    END {
+        if (discarded) {
+            printf "before:%d|after:%d|\n", before, after
+        } else {
+            print "none|"
+        }
+    }
+' "$1"
+}
+
+case_transport_core_no_packet_after_discard()
+{
+case_test_stop_server
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+clear_log
+rm -f test_session xqc_token tp_localhost
+echo -e "no packet after discard ...\c"
+${CLIENT_BIN} -s 1024 -l d -t 3 -E > stdlog
+result=`grep ">>>>>>>> pass:1" stdlog`
+cli_init=`case_transport_core_sent_around_discard clog 0 INIT`
+svr_hsk=`case_transport_core_sent_around_discard slog 1 HSK`
+errlog=`grep_err_log`
+# the client acknowledges the server's Initial in an Initial packet, then
+# discards the space; the server sends its Handshake flight, then discards
+# the space when the client's Finished confirms the handshake
+if [ -z "$errlog" ] && [ "$result" == ">>>>>>>> pass:1" ] \
+    && [[ "$cli_init" != "before:0|"* ]] && [[ "$cli_init" == *"|after:0|" ]] \
+    && [[ "$svr_hsk" != "before:0|"* ]] && [[ "$svr_hsk" == *"|after:0|" ]]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "no_packet_after_discard" "pass"
+else
+    echo ">>>>>>>> pass:0"
+    case_print_result "no_packet_after_discard" "fail"
+    echo "$result"
+    echo "client Initial packets: $cli_init"
+    echo "server Handshake packets: $svr_hsk"
+    echo "$errlog"
+fi
+}
+
+case_transport_core_no_initial_after_discard_initial_lost()
+{
+case_test_stop_server
+case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+clear_log
+rm -f test_session xqc_token tp_localhost
+echo -e "no initial after discard, server initial lost ...\c"
+${CLIENT_BIN} -s 1024 -l d -t 3 -E -x 729 > stdlog
+result=`grep ">>>>>>>> pass:1" stdlog`
+buffered=`grep -a "|delay|buff HSK before hs_rx_key_ready|" clog`
+cli_init=`case_transport_core_sent_around_discard clog 0 INIT`
+errlog=`grep_err_log`
+# the client holds the server's Handshake packets until the server sends
+# its Initial again, completes the handshake on it and discards the space
+# without acknowledging it in an Initial packet
+if [ -z "$errlog" ] && [ "$result" == ">>>>>>>> pass:1" ] \
+    && [ -n "$buffered" ] && [[ "$cli_init" == *"|after:0|" ]]; then
+    echo ">>>>>>>> pass:1"
+    case_print_result "no_initial_after_discard_initial_lost" "pass"
+else
+    echo ">>>>>>>> pass:0"
+    case_print_result "no_initial_after_discard_initial_lost" "fail"
+    echo "$result"
+    echo "buffered:${buffered:0:200}"
+    echo "client Initial packets: $cli_init"
+    echo "$errlog"
+fi
+}
+
 case_transport_core_transport_0RTT()
 {
 # a 1-RTT connection saves the session that the 0-RTT one resumes
@@ -1310,6 +1400,8 @@ case_test_case "user_close_connection" --id native --mode self-reporting --run c
 case_test_case "close_connection_with_error" --id native --mode self-reporting --run case_transport_core_close_connection_with_error
 case_test_case "transport_ping" --id native --mode self-reporting --run case_transport_core_transport_ping
 case_test_case "transport_only" --id native --mode self-reporting --run case_transport_core_transport_only
+case_test_case "no_packet_after_discard" --id native --mode self-reporting --run case_transport_core_no_packet_after_discard
+case_test_case "no_initial_after_discard_initial_lost" --id 729 --mode self-reporting --run case_transport_core_no_initial_after_discard_initial_lost
 case_test_case "transport_0RTT" --id native --mode self-reporting --run case_transport_core_transport_0RTT
 case_test_case "server_cid_negotiate" --id native --mode self-reporting --run case_transport_core_server_cid_negotiate
 case_test_case "active_cid_limit_accept" --id native --mode self-reporting --run case_transport_core_active_cid_limit_accept

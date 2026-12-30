@@ -262,6 +262,12 @@ xqc_maybe_should_ack(xqc_connection_t *conn, xqc_path_ctx_t *path, xqc_pn_ctl_t 
      * Generating Acknowledgements
      */
 
+    /* RFC 9001 Section 4.9: a discarded space sends no acknowledgment */
+    if (conn->discarded_pns & (1 << pns)) {
+        xqc_log(conn->log, XQC_LOG_DEBUG, "|discarded|pns:%d|", pns);
+        return;
+    }
+
     if (path->path_flag & (XQC_PATH_FLAG_SHOULD_ACK_INIT << pns)) {
         xqc_log(conn->log, XQC_LOG_DEBUG, "|already yes|");
         return;

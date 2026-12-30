@@ -217,3 +217,254 @@ xqc_test_ack_timer_small_max_ack_delay(void)
     xqc_engine_destroy(conn->engine);
     xqc_test_clock_stop();
 }
+
+/* the type of the packet that starts a datagram of the test pair */
+static xqc_pkt_type_t
+xqc_test_ack_dgram_type(const xqc_test_dgram_t *dgram)
+{
+    return XQC_PACKET_IS_LONG_HEADER(dgram->buf)
+               ? (xqc_pkt_type_t)XQC_PACKET_LONG_HEADER_GET_TYPE(dgram->buf)
+               : XQC_PTYPE_SHORT_HEADER;
+}
+
+/* the datagrams that ep wrote since its last delivery that start with type */
+static size_t
+xqc_test_ack_count(xqc_test_endpoint_t *ep, xqc_pkt_type_t type)
+{
+    size_t cnt = 0, i;
+
+    for (i = 0; i < ep->out_cnt; i++) {
+        cnt += xqc_test_ack_dgram_type(&ep->out[i]) == type;
+    }
+    return cnt;
+}
+
+/*
+ * Deliver to to the datagrams of from that start with type, when match is
+ * set, or with another type: from keeps the others, in their order.
+ */
+static void
+xqc_test_ack_deliver_type(xqc_test_endpoint_t *from, xqc_test_endpoint_t *to,
+                          xqc_pkt_type_t type, xqc_bool_t match)
+{
+    static xqc_test_dgram_t kept[XQC_TEST_PAIR_MAX_DGRAMS];
+    size_t                  cnt = from->out_cnt, nkept = 0, ndeliver = 0, i;
+
+    for (i = 0; i < cnt; i++) {
+        if ((xqc_test_ack_dgram_type(&from->out[i]) == type) == !!match) {
+            from->out[ndeliver++] = from->out[i];
+
+        } else {
+            kept[nkept++] = from->out[i];
+        }
+    }
+
+    from->out_cnt = ndeliver;
+    xqc_test_pair_deliver(from, to);
+    memcpy(from->out, kept, nkept * sizeof(kept[0]));
+    from->out_cnt = nkept;
+}
+
+/* the timers of the initial path of ep */
+static xqc_timer_manager_t *
+xqc_test_ack_timers(xqc_test_endpoint_t *ep)
+{
+    return &ep->conn->conn_initial_path->path_send_ctl->path_timer_manager;
+}
+
+/* runs the engine of ep at the expiry of its PTO timer */
+static void
+xqc_test_ack_fire_pto(xqc_test_endpoint_t *ep)
+{
+    xqc_timer_manager_t *timers = xqc_test_ack_timers(ep);
+    xqc_usec_t           expire;
+
+    CU_ASSERT_FATAL(xqc_timer_is_set(timers, XQC_TIMER_LOSS_DETECTION));
+    expire = timers->timer[XQC_TIMER_LOSS_DETECTION].expire_time;
+    if (expire > xqc_test_clock_now()) {
+        xqc_test_clock_set(expire);
+    }
+    xqc_engine_main_logic(ep->engine);
+}
+
+/* a client and a server in memory, the client's Initial with the server */
+static xqc_test_pair_t *
+xqc_test_ack_pair(void)
+{
+    xqc_conn_settings_t settings;
+    xqc_test_pair_t    *pair;
+
+    memset(&settings, 0, sizeof(settings));
+    settings.proto_version = XQC_VERSION_V1;
+    pair = xqc_test_pair_start(&settings);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(pair);
+    xqc_test_pair_deliver(&pair->client, &pair->server);
+    CU_ASSERT_FATAL(xqc_test_ack_count(&pair->server, XQC_PTYPE_INIT) > 0);
+    CU_ASSERT_FATAL(xqc_test_ack_count(&pair->server, XQC_PTYPE_HSK) > 0);
+    return pair;
+}
+
+/*
+ * RFC 9001 Section 4.9.1: until it discards its Initial keys, which xquic
+ * does once the handshake completes, the client acknowledges the server's
+ * Initial packets in an Initial packet. The server's Initial comes first
+ * and gets that acknowledgment; the Handshake flight completes the
+ * handshake, after which the client sends no Initial packet. Runs on the
+ * virtual clock, which no PTO reaches.
+ */
+void
+xqc_test_ack_initial_before_discard(void)
+{
+    xqc_test_pair_t *pair;
+
+    xqc_test_clock_start();
+    pair = xqc_test_ack_pair();
+
+    xqc_test_ack_deliver_type(&pair->server, &pair->client, XQC_PTYPE_INIT,
+                              XQC_TRUE);
+    CU_ASSERT(xqc_test_ack_count(&pair->client, XQC_PTYPE_INIT) > 0);
+    CU_ASSERT_FALSE(pair->client.conn->conn_flag
+                    & XQC_CONN_FLAG_HANDSHAKE_COMPLETED);
+
+    pair->client.out_cnt = 0;
+    xqc_test_pair_deliver(&pair->server, &pair->client);
+    CU_ASSERT(pair->client.conn->conn_flag & XQC_CONN_FLAG_HANDSHAKE_COMPLETED);
+    CU_ASSERT(xqc_test_ack_count(&pair->client, XQC_PTYPE_HSK) > 0);
+    CU_ASSERT_EQUAL(xqc_test_ack_count(&pair->client, XQC_PTYPE_INIT), 0);
+
+    xqc_test_pair_destroy(pair);
+    xqc_test_clock_stop();
+}
+
+/*
+ * The server's Initial arrives after its Handshake packets, which the
+ * client holds until it has the Handshake keys: the client completes the
+ * handshake, and discards its Initial keys, in the pass that processes the
+ * Initial, and acknowledges it in no Initial packet (RFC 9001 Section
+ * 4.9.1: endpoints MUST NOT send Initial packets after this point). Runs
+ * on the virtual clock, which no PTO reaches.
+ */
+void
+xqc_test_ack_initial_after_discard(void)
+{
+    xqc_test_pair_t *pair;
+
+    xqc_test_clock_start();
+    pair = xqc_test_ack_pair();
+
+    xqc_test_ack_deliver_type(&pair->server, &pair->client, XQC_PTYPE_INIT,
+                              XQC_FALSE);
+    CU_ASSERT_EQUAL(pair->client.out_cnt, 0);
+
+    xqc_test_pair_deliver(&pair->server, &pair->client);
+    CU_ASSERT(pair->client.conn->conn_flag & XQC_CONN_FLAG_HANDSHAKE_COMPLETED);
+    CU_ASSERT(xqc_test_ack_count(&pair->client, XQC_PTYPE_HSK) > 0);
+    CU_ASSERT_EQUAL(xqc_test_ack_count(&pair->client, XQC_PTYPE_INIT), 0);
+
+    xqc_test_pair_destroy(pair);
+    xqc_test_clock_stop();
+}
+
+/*
+ * RFC 9001 Section 4.9.2: the server discards its Handshake keys when the
+ * handshake is confirmed, at its completion on the client's Finished: it
+ * sends no Handshake packet after that, neither to acknowledge the
+ * Finished nor to acknowledge a Handshake packet that the client sends
+ * again on its PTO, the HANDSHAKE_DONE having been lost. Runs on the
+ * virtual clock.
+ */
+void
+xqc_test_ack_handshake_after_discard(void)
+{
+    xqc_test_pair_t *pair;
+
+    xqc_test_clock_start();
+    pair = xqc_test_ack_pair();
+    xqc_test_pair_deliver(&pair->server, &pair->client);
+    CU_ASSERT_FATAL(xqc_test_ack_count(&pair->client, XQC_PTYPE_HSK) > 0);
+
+    /* the client's Finished confirms the handshake at the server */
+    xqc_test_pair_deliver(&pair->client, &pair->server);
+    CU_ASSERT_FATAL(pair->server.conn->conn_flag
+                    & XQC_CONN_FLAG_HANDSHAKE_CONFIRMED);
+    CU_ASSERT(xqc_test_ack_count(&pair->server, XQC_PTYPE_SHORT_HEADER) > 0);
+    CU_ASSERT_EQUAL(xqc_test_ack_count(&pair->server, XQC_PTYPE_HSK), 0);
+
+    /* HANDSHAKE_DONE is lost: the client probes in a Handshake packet */
+    pair->server.out_cnt = 0;
+    CU_ASSERT_FATAL(
+        !(pair->client.conn->conn_flag & XQC_CONN_FLAG_HANDSHAKE_CONFIRMED));
+    xqc_test_ack_fire_pto(&pair->client);
+    CU_ASSERT_FATAL(xqc_test_ack_count(&pair->client, XQC_PTYPE_HSK) > 0);
+
+    xqc_test_pair_deliver(&pair->client, &pair->server);
+    CU_ASSERT_EQUAL(xqc_test_ack_count(&pair->server, XQC_PTYPE_HSK), 0);
+
+    xqc_test_pair_destroy(pair);
+    xqc_test_clock_stop();
+}
+
+/*
+ * A server discards its Initial keys when it first processes a Handshake
+ * packet (RFC 9001 Section 4.9.1), and so its Initial space once: the
+ * Handshake packets after that one leave its PTO count and timer alone
+ * (RFC 9002 Appendix A.11 resets them when a space is discarded). The
+ * client gets only the first datagram of the Handshake flight, and the
+ * server discards the space on its acknowledgment. The server probes twice,
+ * and the client's own probe, which acknowledges nothing new, arrives after
+ * that, before the handshake completes. Runs on the virtual clock.
+ */
+void
+xqc_test_ack_initial_discarded_once(void)
+{
+    xqc_test_pair_t     *pair;
+    xqc_connection_t    *server;
+    xqc_send_ctl_t      *send_ctl;
+    xqc_recv_record_t   *hsk_recv;
+    xqc_timer_manager_t *timers;
+    xqc_usec_t           expire;
+    xqc_packet_number_t  largest;
+
+    xqc_test_clock_start();
+    pair = xqc_test_ack_pair();
+    server = pair->server.conn;
+    xqc_test_ack_deliver_type(&pair->server, &pair->client, XQC_PTYPE_INIT,
+                              XQC_TRUE);
+    CU_ASSERT_FATAL(xqc_test_ack_count(&pair->server, XQC_PTYPE_HSK) > 1);
+    CU_ASSERT_EQUAL_FATAL(xqc_test_ack_dgram_type(&pair->server.out[0]),
+                          XQC_PTYPE_HSK);
+    pair->server.out_cnt = 1;
+    xqc_test_pair_deliver(&pair->server, &pair->client);
+    xqc_test_pair_deliver(&pair->client, &pair->server);
+    CU_ASSERT_FATAL(server->discarded_pns & (1 << XQC_PNS_INIT));
+    CU_ASSERT_FATAL(!(server->conn_flag & XQC_CONN_FLAG_HANDSHAKE_COMPLETED));
+    pair->server.out_cnt = 0;
+    hsk_recv = &xqc_get_pn_ctl(server, server->conn_initial_path)
+                    ->ctl_recv_record[XQC_PNS_HSK];
+    largest = xqc_recv_record_largest(hsk_recv);
+
+    /* the client's probe, held back until the server has probed twice */
+    xqc_test_ack_fire_pto(&pair->client);
+    CU_ASSERT_FATAL(xqc_test_ack_count(&pair->client, XQC_PTYPE_HSK) > 0);
+
+    send_ctl = server->conn_initial_path->path_send_ctl;
+    timers = xqc_test_ack_timers(&pair->server);
+    xqc_test_ack_fire_pto(&pair->server);
+    xqc_test_ack_fire_pto(&pair->server);
+    pair->server.out_cnt = 0;
+    CU_ASSERT_FATAL(send_ctl->ctl_pto_count == 2);
+    CU_ASSERT_FATAL(xqc_timer_is_set(timers, XQC_TIMER_LOSS_DETECTION));
+    expire = timers->timer[XQC_TIMER_LOSS_DETECTION].expire_time;
+    CU_ASSERT_FATAL(expire > xqc_test_clock_now());
+
+    xqc_test_ack_deliver_type(&pair->client, &pair->server, XQC_PTYPE_HSK,
+                              XQC_TRUE);
+    CU_ASSERT_FATAL(xqc_recv_record_largest(hsk_recv) > largest);
+    CU_ASSERT_EQUAL(send_ctl->ctl_pto_count, 2);
+    CU_ASSERT(xqc_timer_is_set(timers, XQC_TIMER_LOSS_DETECTION));
+    CU_ASSERT_EQUAL(timers->timer[XQC_TIMER_LOSS_DETECTION].expire_time,
+                    expire);
+
+    xqc_test_pair_destroy(pair);
+    xqc_test_clock_stop();
+}

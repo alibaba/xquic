@@ -1,0 +1,11 @@
+# UndefinedBehaviorSanitizer reports that main still has, suppressed by the
+# Sanitizers workflow (.github/workflows/sanitizers.yml). Each entry names a
+# check and the function that reports it. Delete an entry with the change
+# that fixes its report: the workflow then fails if the report comes back.
+
+# A send that only carries FIN adds a zero offset to a NULL data pointer:
+# the stream and bytestream sends, and the hq demo's write notification
+# while its send buffer is still NULL.
+pointer-overflow:xqc_stream_send
+pointer-overflow:xqc_h3_ext_bytestream_send
+pointer-overflow:xqc_hq_stream_write_notify

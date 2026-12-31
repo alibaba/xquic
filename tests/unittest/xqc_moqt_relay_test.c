@@ -2167,7 +2167,7 @@ xqc_test_moqt_relay_tracks(void)
         &f.peers[XQC_TEST_RELAY_PUBLISHER], &m);
     xqc_moqt_relay_request_t *source =
         xqc_test_relay_record(f.relay, publisher);
-    xqc_moqt_relay_request_t *publications[2];
+    xqc_moqt_relay_request_t *publications[2] = {NULL, NULL};
     size_t count = 0;
     for (xqc_moqt_relay_request_t *q = f.relay->requests; q; q = q->next) {
         if (!q->upstream && q->type == XQC_MOQT_MSG_PUBLISH) {

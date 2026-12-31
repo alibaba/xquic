@@ -197,7 +197,7 @@ xqc_insert_stream_frame(xqc_connection_t *conn, xqc_stream_t *stream, xqc_stream
     {
         xqc_log(conn->log, XQC_LOG_ERROR,
                 "|conn buffered stream frame count "
-                "exceed|stream_id:%ui|count:%ui|limit:%ud|",
+                "exceed|stream_id:%ui|count:%ui|limit:%ui|",
                 stream->stream_id, conn->buffered_stream_frame_count,
                 conn->conn_settings.max_buffered_stream_frames);
         /*
@@ -738,8 +738,8 @@ xqc_process_stream_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
     /* if stream is discarded, drop all data */
     if (stream->stream_flag & XQC_STREAM_FLAG_DISCARDED) {
         xqc_log(conn->log, XQC_LOG_DEBUG, "|stream[%ui] data discarded|"
-                "offset:%ui|len:%ui", stream->stream_id,
-                stream_frame->data_offset,
+                "offset:%ui|len:%ud",
+                stream->stream_id, stream_frame->data_offset,
                 stream_frame->data_length);
 
         /* if all data is discarded, try to close the stream */
@@ -2276,8 +2276,10 @@ xqc_process_path_response_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_
         path = conn->conn_initial_path;
     }
 
-    xqc_log(conn->log, XQC_LOG_DEBUG, "|path:%ui|state:%d|RECV path_response_data:%*s|",
-            path->path_id, path->path_state, XQC_PATH_CHALLENGE_DATA_LEN, path_response_data);
+    xqc_log(conn->log, XQC_LOG_DEBUG,
+            "|path:%ui|state:%d|RECV path_response_data:%*s|", path->path_id,
+            path->path_state, (size_t)XQC_PATH_CHALLENGE_DATA_LEN,
+            path_response_data);
 
     /*
      * If the content of a PATH_RESPONSE frame does not match the content of

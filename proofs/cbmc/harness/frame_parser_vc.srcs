@@ -1,0 +1,4 @@
+@HERE@/harness/frame_parser.c
+@XQUIC@/src/transport/xqc_frame_parser.c
+@HERE@/stubs/vint_contract.c
+@HERE@/stubs/transport_stubs.c

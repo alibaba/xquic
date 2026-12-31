@@ -148,4 +148,13 @@ void xqc_test_ack_delay_clock_backwards(void);
 void xqc_test_send_ctl_pto_rearm(void);
 void xqc_test_send_ctl_pto_rearm_past_deadline(void);
 
+/*
+ * The congestion controller gets with each RTT sample the part of it that
+ * the peer held the ACK for, from the ACK Delay field (RFC 9000 13.2.5),
+ * capped at max_ack_delay and at the sample's excess over min_rtt.
+ */
+void xqc_test_send_ctl_rtt_sample_ack_delay(void);
+void xqc_test_send_ctl_rtt_sample_ack_delay_bounds(void);
+void xqc_test_send_ctl_rtt_ack_delay_ack_only(void);
+
 #endif

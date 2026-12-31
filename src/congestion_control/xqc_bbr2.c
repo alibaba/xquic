@@ -969,12 +969,21 @@ static void
 xqc_bbr2_update_min_rtt(xqc_bbr2_t *bbr2, xqc_sample_t *sampler)
 {
     bool probe_rtt_expired, min_rtt_expired;
+    /*
+     * The filter compares and keeps the sample less the time that the peer
+     * held its ACK, as the ACK Delay field reports it (RFC 9000 Section
+     * 13.2.5): that delay, up to the peer's max_ack_delay for a lone packet,
+     * would otherwise stay in min_rtt for a whole window. A path whose RTT
+     * rose gives samples that still show it.
+     */
+    xqc_usec_t rtt = sampler->rtt - sampler->rtt_ack_delay;
+
     probe_rtt_expired = sampler->now > (bbr2->probe_rtt_min_us_stamp +  
         xqc_bbr2_probe_minrtt_win_size_us);
-    if (sampler->rtt >= 0 
-        && (sampler->rtt <= bbr2->probe_rtt_min_us || probe_rtt_expired))
+    if (sampler->rtt >= 0
+        && (rtt <= bbr2->probe_rtt_min_us || probe_rtt_expired))
     {
-        bbr2->probe_rtt_min_us = sampler->rtt;
+        bbr2->probe_rtt_min_us = rtt;
         bbr2->probe_rtt_min_us_stamp = sampler->now;
     }
     min_rtt_expired = sampler->now > 

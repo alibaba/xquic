@@ -107,6 +107,22 @@ typedef struct xqc_send_ctl_s {
                                 ctl_latest_rtt;
     xqc_usec_t                  ctl_first_rtt_sample_time; /* The time when the conn gets the first RTT sample. */
 
+    /*
+     * the part of ctl_latest_rtt that the peer held the ACK for, as BBR's
+     * min_rtt filter counts it: the ACK Delay of its frame, at most
+     * max_ack_delay, and the time between the sampled packet and a later
+     * ACK-only one that the frame acknowledged last, but never more than
+     * ctl_latest_rtt less ctl_minrtt
+     */
+    xqc_usec_t                  ctl_latest_rtt_ack_delay;
+
+    /*
+     * the last packet sent that was not ack-eliciting, which the send
+     * controller does not keep: its number and when it left
+     */
+    xqc_packet_number_t         ctl_ack_only_pkt_num[XQC_PNS_N];
+    xqc_usec_t                  ctl_ack_only_sent_time[XQC_PNS_N];
+
     /* data record - latest rtt */
     uint32_t                    ctl_update_latest_rtt_count;
     xqc_msec_t                  ctl_latest_rtt_sum;

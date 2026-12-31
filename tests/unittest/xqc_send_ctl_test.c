@@ -2118,3 +2118,134 @@ xqc_test_send_ctl_pto_rearm_past_deadline(void)
     xqc_test_send_ctl_ld_timer_case(10000000, 1);
     xqc_test_clock_stop();
 }
+
+/*
+ * The congestion controller gets with each RTT sample the part of it that
+ * the peer held the ACK for, as the ACK Delay field reports it (RFC 9000
+ * Section 13.2.5), whatever the number of packets that the frame
+ * acknowledges: each ACK below arrives rtt plus that delay after its
+ * packets left.
+ */
+void
+xqc_test_send_ctl_rtt_sample_ack_delay(void)
+{
+    static const struct {
+        unsigned   pkts;
+        xqc_usec_t rtt;
+        xqc_usec_t ack_delay;
+    } cases[] = {
+        {1, 10000, 0},     /* the first sample, min_rtt */
+        {1, 12000, 24000}, /* held for the peer's ACK timer */
+        {1, 10000, XQC_kGranularity * 1000 - 1},
+        {2, 11000, 2000},
+        {2, 10000, 0},
+    };
+    xqc_test_cc_path_t  p;
+    xqc_packet_number_t largest = 0;
+    size_t              i;
+    unsigned            k;
+
+    CU_ASSERT_EQUAL_FATAL(xqc_test_cc_path_init(&p, &xqc_bbr_cb), XQC_OK);
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (k = 0; k < cases[i].pkts; k++) {
+            largest = xqc_test_cc_path_send(&p);
+        }
+        xqc_test_clock_advance(cases[i].rtt + cases[i].ack_delay);
+        CU_ASSERT_EQUAL(xqc_test_cc_path_ack(&p, largest, cases[i].ack_delay),
+                        XQC_OK);
+        CU_ASSERT_EQUAL(p.ctl->sampler.rtt, cases[i].rtt + cases[i].ack_delay);
+        CU_ASSERT_EQUAL(p.ctl->sampler.rtt_ack_delay, cases[i].ack_delay);
+
+        /* the next packets after an idle time */
+        xqc_test_clock_advance(100000);
+    }
+    xqc_test_cc_path_free(&p);
+}
+
+/*
+ * The ACK Delay counts as for smoothed_rtt, up to the peer's max_ack_delay
+ * once the handshake is confirmed (RFC 9002 Section 5.3), but never for
+ * more than the sample's excess over min_rtt: a larger delay counts as that
+ * excess, where smoothed_rtt takes the sample whole.
+ */
+void
+xqc_test_send_ctl_rtt_sample_ack_delay_bounds(void)
+{
+    xqc_test_cc_path_t  p;
+    xqc_packet_number_t pn;
+    xqc_usec_t          max_ack_delay;
+
+    CU_ASSERT_EQUAL_FATAL(xqc_test_cc_path_init(&p, &xqc_bbr_cb), XQC_OK);
+    max_ack_delay = p.conn->remote_settings.max_ack_delay * 1000;
+    CU_ASSERT_FATAL(max_ack_delay < 40000);
+
+    /* min_rtt 10 ms */
+    pn = xqc_test_cc_path_send(&p);
+    xqc_test_clock_advance(10000);
+    CU_ASSERT_EQUAL(xqc_test_cc_path_ack(&p, pn, 0), XQC_OK);
+    CU_ASSERT_EQUAL(p.ctl->ctl_minrtt, 10000);
+
+    /* a hold of 40 ms counts as max_ack_delay */
+    xqc_test_clock_advance(100000);
+    pn = xqc_test_cc_path_send(&p);
+    xqc_test_clock_advance(50000);
+    CU_ASSERT_EQUAL(xqc_test_cc_path_ack(&p, pn, 40000), XQC_OK);
+    CU_ASSERT_EQUAL(p.ctl->sampler.rtt, 50000);
+    CU_ASSERT_EQUAL(p.ctl->sampler.rtt_ack_delay, max_ack_delay);
+
+    /* 24 ms reported of a sample 20 ms above min_rtt */
+    xqc_test_clock_advance(100000);
+    pn = xqc_test_cc_path_send(&p);
+    xqc_test_clock_advance(30000);
+    CU_ASSERT_EQUAL(xqc_test_cc_path_ack(&p, pn, 24000), XQC_OK);
+    CU_ASSERT_EQUAL(p.ctl->sampler.rtt, 30000);
+    CU_ASSERT_EQUAL(p.ctl->sampler.rtt_ack_delay, 20000);
+    xqc_test_cc_path_free(&p);
+}
+
+/*
+ * The ACK Delay field is the hold of the frame's largest acknowledged packet
+ * (RFC 9000 Section 19.3). Where that is the last ACK-only packet, sent
+ * after the packet that the RTT sample times, the peer held the latter also
+ * for the time between the two; where it is an older ACK-only packet, whose
+ * time the send controller has not kept, only the ACK Delay counts.
+ */
+void
+xqc_test_send_ctl_rtt_ack_delay_ack_only(void)
+{
+    xqc_test_cc_path_t  p;
+    xqc_packet_number_t pn, ack_only;
+
+    CU_ASSERT_EQUAL_FATAL(xqc_test_cc_path_init(&p, &xqc_bbr_cb), XQC_OK);
+
+    /* min_rtt 10 ms */
+    pn = xqc_test_cc_path_send(&p);
+    xqc_test_clock_advance(10000);
+    CU_ASSERT_EQUAL(xqc_test_cc_path_ack(&p, pn, 0), XQC_OK);
+
+    /*
+     * a PING, an ACK-only packet 24 ms later, and the ACK frame of both
+     * 12.2 ms after the latter left, 0.2 ms after it came
+     */
+    xqc_test_clock_advance(100000);
+    xqc_test_cc_path_send(&p);
+    xqc_test_clock_advance(24000);
+    ack_only = xqc_test_cc_path_send_ack_only(&p);
+    xqc_test_clock_advance(12200);
+    CU_ASSERT_EQUAL(xqc_test_cc_path_ack(&p, ack_only, 200), XQC_OK);
+    CU_ASSERT_EQUAL(p.ctl->sampler.rtt, 36200);
+    CU_ASSERT_EQUAL(p.ctl->sampler.rtt_ack_delay, 24200);
+
+    /* the same, and another ACK-only packet that the frame does not reach */
+    xqc_test_clock_advance(100000);
+    xqc_test_cc_path_send(&p);
+    xqc_test_clock_advance(24000);
+    ack_only = xqc_test_cc_path_send_ack_only(&p);
+    xqc_test_clock_advance(1000);
+    xqc_test_cc_path_send_ack_only(&p);
+    xqc_test_clock_advance(11200);
+    CU_ASSERT_EQUAL(xqc_test_cc_path_ack(&p, ack_only, 200), XQC_OK);
+    CU_ASSERT_EQUAL(p.ctl->sampler.rtt, 36200);
+    CU_ASSERT_EQUAL(p.ctl->sampler.rtt_ack_delay, 200);
+    xqc_test_cc_path_free(&p);
+}

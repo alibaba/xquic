@@ -851,6 +851,24 @@ fi
 
 }
 
+# SIGTERM stops a test_server that waits for datagrams: it exits with status
+# 0 and destroys its engine once.
+case_transport_core_server_sigterm_idle()
+{
+    case_test_stop_server
+    python3 "${ROOT_DIR}/tests/case_test/demo/demo_server_stop.py" \
+        "$(case_test_build_dir "${ROOT_DIR}")" idle test_server
+}
+
+# SIGTERM also stops a test_server whose read loop a datagram flood keeps
+# busy, within 5 s and with the same exit.
+case_transport_core_server_sigterm_busy()
+{
+    case_test_stop_server
+    python3 "${ROOT_DIR}/tests/case_test/demo/demo_server_stop.py" \
+        "$(case_test_build_dir "${ROOT_DIR}")" busy test_server
+}
+
 case_transport_core_linger_close_transport()
 {
 
@@ -1333,6 +1351,10 @@ case_test_case "version_negotiation" --id native --mode self-reporting --run cas
 case_test_case "version_negotiation_abort_path" --id native --mode self-reporting --run case_transport_core_version_negotiation_abort_path
 case_test_case "version_negotiation_close_errno" --id native --mode self-reporting --run case_transport_core_version_negotiation_close_errno
 case_test_case "server_refuse_connection" --id native --mode self-reporting --run case_transport_core_server_refuse_connection
+case_test_case "server_sigterm_idle" --id native \
+    --run case_transport_core_server_sigterm_idle --timeout 20
+case_test_case "server_sigterm_busy" --id native \
+    --run case_transport_core_server_sigterm_busy --timeout 20
 case_test_case "linger_close_transport" --id native --mode self-reporting --run case_transport_core_linger_close_transport
 case_test_case "linger_close_h3" --id native --mode self-reporting --run case_transport_core_linger_close_h3
 case_test_case "stateless_reset" --id native --mode self-reporting --run case_transport_core_stateless_reset

@@ -71,6 +71,12 @@ printf_null(const char *format, ...)
 
 #define XQC_PACKET_TMP_BUF_LEN 1500
 #define MAX_BUF_SIZE (100*1024*1024)
+/*
+ * the most datagrams that one readable event processes: the event loop acts
+ * on SIGINT and SIGTERM and runs its other events between two batches, and
+ * the persistent read event reads the rest of a busy queue
+ */
+#define XQC_TEST_SVR_RECV_BATCH 256
 
 #define XQC_ALPN_TRANSPORT "transport"
 
@@ -2306,6 +2312,7 @@ xqc_server_socket_read_handler(xqc_server_ctx_t *ctx)
     struct sockaddr_in6 peer_addr;
     socklen_t peer_addrlen = g_ipv6 ? sizeof(struct sockaddr_in6) : sizeof(struct sockaddr_in);
     ssize_t recv_size = 0;
+    int           recv_cnt = 0;
     unsigned char packet_buf[XQC_PACKET_TMP_BUF_LEN];
     uint64_t recv_time;
     xqc_int_t ret;
@@ -2392,12 +2399,12 @@ xqc_server_socket_read_handler(xqc_server_ctx_t *ctx)
                                         (struct sockaddr *) (&ctx->local_addr), ctx->local_addrlen,
                                         (struct sockaddr *) (&peer_addr), peer_addrlen,
                                         (xqc_usec_t) recv_time, NULL);
-        if (ret != XQC_OK)
-        {
+        /* a datagram that the engine rejects ends the batch too */
+        if (ret != XQC_OK) {
             printf("xqc_server_read_handler: packet process err: %d\n", ret);
-            return;
+            break;
         }
-    } while (recv_size > 0);
+    } while (recv_size > 0 && ++recv_cnt < XQC_TEST_SVR_RECV_BATCH);
 
 finish_recv:
     // mpshell

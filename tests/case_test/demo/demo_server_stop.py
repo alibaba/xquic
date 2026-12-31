@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Stop demo_server with SIGTERM, idle or under a datagram flood."""
+"""Stop demo_server or test_server with SIGTERM, idle or under a flood."""
 
-# usage: demo_server_stop.py <build> <idle|busy>
+# usage: demo_server_stop.py <build> <idle|busy> [demo_server|test_server]
 #
-# The server under test is CASE_TEST_SERVER_BIN, as in the other demo.hq
-# cases, or else the demo_server of the build. In idle mode it is waiting for
-# datagrams when SIGTERM arrives. In busy mode flood processes keep its read
-# loop busy before and after the signal, so a read callback that reads until
-# the receive queue is empty never returns to the event loop that acts on the
-# signal. The stop must end the server with status 0 within EXIT_TIMEOUT
-# seconds and destroy its engine once.
+# The server under test is CASE_TEST_SERVER_BIN, as in the other cases of
+# its group, or else the demo_server, by default, or the test_server of the
+# build. In idle mode it is waiting for datagrams when SIGTERM arrives. In
+# busy mode flood processes keep its read loop busy before and after the
+# signal, so a read callback that reads until the receive queue is empty
+# never returns to the event loop that acts on the signal. The stop must end
+# the server with status 0 within EXIT_TIMEOUT seconds and destroy its engine
+# once.
 #
 # The busy mode sends SIGTERM only once the server's own log shows a read
 # event that read RECV_BATCH flood datagrams, which takes a flood that
@@ -33,8 +34,9 @@ FLOOD_PROCESSES = 2
 READY_TIMEOUT = 5
 BUSY_TIMEOUT = 5
 EXIT_TIMEOUT = 5
-# XQC_DEMO_SVR_RECV_BATCH: the most datagrams that demo_server reads in one
-# read event before it returns to its event loop
+# XQC_DEMO_SVR_RECV_BATCH and XQC_TEST_SVR_RECV_BATCH: the most datagrams
+# that demo_server and test_server read in one read event before they return
+# to their event loop
 RECV_BATCH = 256
 PROBE_SIZE = 64
 FLOOD_SIZE = 100
@@ -44,6 +46,12 @@ FLOOD_READ = DISCARDED % FLOOD_SIZE
 # xqc_engine_finish_recv() ends each read event, and its main logic logs this
 LOOP_PASS = b"|xqc_engine_main_logic|BEGIN|"
 ENGINE_DESTROYED = b"|xqc_engine_destroy|begin|"
+# each server of the build, and its options besides the port: a debug log in
+# slog
+SERVERS = {
+    "demo_server": ("demo/demo_server", ["-l", "d", "-L", "slog"]),
+    "test_server": ("tests/test_server", ["-l", "d", "-o", "slog"]),
+}
 
 
 def undersized_initial(size):
@@ -66,10 +74,10 @@ def listen_port():
         return sock.getsockname()[1]
 
 
-def server_binary(build):
-    """Return the path of CASE_TEST_SERVER_BIN or the build's demo_server."""
+def server_binary(build, kind):
+    """Return the path of CASE_TEST_SERVER_BIN or the build's server."""
     server = (os.environ.get("CASE_TEST_SERVER_BIN")
-              or str(build / "demo" / "demo_server"))
+              or str(build / SERVERS[kind][0]))
     # a name without a slash is looked up in PATH, as a shell would
     return os.path.abspath(shutil.which(server) or server)
 
@@ -153,9 +161,9 @@ def wait_until_busy(server, slog, offset, sent):
     return read
 
 
-def stop(build, busy):
+def stop(build, busy, kind):
     """Start the server, send it SIGTERM, and check how it ends."""
-    name = f"demo-server-stop-{'busy' if busy else 'idle'}"
+    name = f"{kind.replace('_', '-')}-stop-{'busy' if busy else 'idle'}"
     work = Path.cwd() / name
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir()
@@ -167,7 +175,7 @@ def stop(build, busy):
     floods = []
     with (work / "server.stdout").open("w") as stdout:
         server = subprocess.Popen(  # nosec B603
-            [server_binary(build), "-p", str(port), "-l", "d", "-L", "slog"],
+            [server_binary(build, kind), "-p", str(port)] + SERVERS[kind][1],
             cwd=work, stdout=stdout, stderr=subprocess.STDOUT)
     try:
         wait_until_serving(server, port, slog)
@@ -204,11 +212,12 @@ def stop(build, busy):
           f"1 engine teardown{note}")
 
 
-def main(build, mode):
-    """Stop the server in the given mode."""
+def main(build, mode, kind="demo_server"):
+    """Stop the server of the kind in the given mode."""
     assert mode in ("idle", "busy"), f"unknown mode {mode}"
-    stop(build, mode == "busy")
+    assert kind in SERVERS, f"unknown server {kind}"
+    stop(build, mode == "busy", kind)
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve(), sys.argv[2])
+    main(Path(sys.argv[1]).resolve(), *sys.argv[2:])

@@ -24,6 +24,7 @@ groups:
 - id: transport.core
   module: transport
   source_paths:
+  - tests/case_test/demo/demo_server_stop.py
   - src/transport/xqc_conn*
   - src/transport/xqc_engine*
   - src/transport/xqc_cid*

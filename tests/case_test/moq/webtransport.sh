@@ -61,7 +61,7 @@ EOF
         export XQC_MOQT_ALLOWED_ORIGIN=http://localhost:8080,https://example.test
         exec "${binary}" "${1:---moqt}" -p "${CASE_TEST_PORT:-8443}"
     ) > demo-server.log 2>&1 &
-    CASE_TEST_SERVER_PID="$!"
+    case_test_record_server "$!"
     sleep 0.2
     kill -0 "${CASE_TEST_SERVER_PID}"
 }

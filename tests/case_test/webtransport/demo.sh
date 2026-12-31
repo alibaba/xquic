@@ -12,7 +12,7 @@ wt_demo_start()
     local binary="$(case_test_build_dir "${ROOT_DIR}")/demo/demo_server"
     "${binary}" -W -p "${CASE_TEST_PORT:-8443}" -l e -D . \
         -L slog > svr_stdlog 2>&1 &
-    CASE_TEST_SERVER_PID="$!"
+    case_test_record_server "$!"
     sleep 0.2
     kill -0 "${CASE_TEST_SERVER_PID}"
 }

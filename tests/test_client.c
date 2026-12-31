@@ -5602,7 +5602,6 @@ xqc_client_epoch_callback(int fd, short what, void *arg)
 
     } else {
         for (int i = 0; i < g_req_paral; i++) {
-            g_req_cnt++;
             user_stream_t *user_stream = calloc(1, sizeof(user_stream_t));
             user_stream->user_conn = user_conn;
             user_stream->last_recv_log_time = xqc_now();
@@ -5613,6 +5612,7 @@ xqc_client_epoch_callback(int fd, short what, void *arg)
                     printf("xqc_h3_request_create error\n");
                     continue;
                 }
+                g_req_cnt++;
                 xqc_client_request_send(user_stream->h3_request, user_stream);
             } else {
                 user_stream->stream = xqc_stream_create(ctx.engine, &user_conn->cid, NULL, user_stream);
@@ -5620,6 +5620,7 @@ xqc_client_epoch_callback(int fd, short what, void *arg)
                     printf("xqc_stream_create error\n");
                     continue;
                 }
+                g_req_cnt++;
                 xqc_client_stream_send(user_stream->stream, user_stream);
             }
         }
@@ -7341,7 +7342,6 @@ int main(int argc, char *argv[]) {
             && g_test_case != 311 && g_test_case != 312 && g_test_case != 313) 
         {
             for (int i = 0; i < g_req_paral; i++) {
-                g_req_cnt++;
                 user_stream_t *user_stream = calloc(1, sizeof(user_stream_t));
                 user_stream->user_conn = user_conn;
                 user_stream->last_recv_log_time = xqc_now();
@@ -7352,6 +7352,7 @@ int main(int argc, char *argv[]) {
                     continue;
                 }
 
+                g_req_cnt++;
                 xqc_client_request_send(user_stream->h3_request, user_stream);
 
             }

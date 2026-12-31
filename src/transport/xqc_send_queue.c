@@ -317,6 +317,10 @@ xqc_send_queue_remove_unacked(xqc_packet_out_t *packet_out, xqc_send_queue_t *se
         }
         send_queue->sndq_packets_in_unacked_list--;
         packet_out->po_flag &= ~XQC_POF_IN_UNACK_LIST;
+
+        if (!(packet_out->po_flag & XQC_POF_PN_ACKED)) {
+            xqc_send_ctl_on_unacked_released(send_queue->sndq_conn, packet_out);
+        }
     }
 }
 

@@ -142,6 +142,23 @@ void xqc_test_ack_delay(void);
 void xqc_test_ack_delay_clock_backwards(void);
 
 /*
+ * RFC 9002 Section 5.1: RTT samples come from an ACK frame whose Largest
+ * Acknowledged is newly acknowledged, also when the frame was reordered.
+ */
+void xqc_test_send_ctl_rtt_sample_in_order(void);
+void xqc_test_send_ctl_rtt_sample_reordered_ack(void);
+void xqc_test_send_ctl_rtt_reordered_ack_clock_backwards(void);
+void xqc_test_send_ctl_rtt_clock_back_between_sends(void);
+void xqc_test_send_ctl_rtt_sample_after_copy_acked(void);
+void xqc_test_send_ctl_rtt_sample_after_last_copy_acked(void);
+void xqc_test_send_ctl_rtt_sample_after_pto_probe_acked(void);
+void xqc_test_send_ctl_rtt_no_sample_old_largest(void);
+void xqc_test_send_ctl_rtt_sample_ack_only_largest(void);
+void xqc_test_send_ctl_rtt_sample_ack_only_largest_in_order(void);
+void xqc_test_send_ctl_rtt_ack_only_largest_overwritten(void);
+void xqc_test_send_ctl_rtt_released_pn_missed(void);
+
+/*
  * RFC 9002 Appendix A.9: a PTO re-arms the loss detection timer, also when
  * the deadline it computes has already passed.
  */

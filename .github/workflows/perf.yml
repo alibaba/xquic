@@ -44,7 +44,10 @@ jobs:
         persist-credentials: false
 
     - name: Linux Setup
-      timeout-minutes: 5
+      # valgrind brings libc6-dbg, which updates the C library to the
+      # version of the archive: about 36 MB, which still arrive within 12
+      # minutes at 64 kB/s, the slowest rate seen from the runners' mirror.
+      timeout-minutes: 12
       run: |
         apt_options=(
           -o Acquire::Retries=3
@@ -52,9 +55,15 @@ jobs:
           -o Acquire::https::Timeout=30
           -o DPkg::Lock::Timeout=60
         )
+        # Only the Ubuntu archive: the runner image also lists
+        # packages.microsoft.com, which serves nothing these jobs install and
+        # can fail apt-get update (403, then "no longer signed").
+        sudo find /etc/apt/sources.list.d -type f \
+          ! -exec grep -qE 'ubuntu\.com|mirror\+file:' {} \; -print -delete
         sudo apt-get "${apt_options[@]}" update
         sudo env DEBIAN_FRONTEND=noninteractive \
           apt-get "${apt_options[@]}" install -y --no-install-recommends \
+            --no-upgrade \
             libevent-dev \
             valgrind
 

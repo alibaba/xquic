@@ -77,6 +77,9 @@ To build XQUIC, you need
 To run test cases, you need
 * libevent
 * CUnit
+* Python 3, for some endpoint cases (the demo, TLS handshake, MoQ
+  negotiation and qlog groups); the TLS handshake cases also need its
+  `cryptography` package
 
 ## QuickStart Guide
 

@@ -374,6 +374,7 @@ case_test_run()
             continue
         fi
 
+        case_test_forget_client_state
         matched=$((matched + 1))
         case_test_case_begin "${name}" "${id}" "${timeout_s}" || return 2
         if [[ "${mode}" = "self-reporting" ]]; then
@@ -478,6 +479,16 @@ case_test_sudo()
     else
         sudo "$@"
     fi
+}
+
+# test_client and demo_client save the session ticket, transport parameters
+# and token of the server they connect to, and resume with them when they
+# exist. Each case starts without them, as when it runs alone (--case): a
+# case that resumes a session saves it first.
+case_test_forget_client_state()
+{
+    rm -f test_session tp_localhost xqc_token \
+        session_ticket transport_params token
 }
 
 clear_log()

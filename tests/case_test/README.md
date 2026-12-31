@@ -37,8 +37,8 @@ tests/case_test/lib/architecture_check.rb "$(pwd)" --all
 ```
 
 The architecture check verifies unique native ownership, runner syntax,
-parallel scheduling, stable shard ports and work directories, and failed-case
-reporting.
+case isolation, parallel scheduling, stable shard ports and work directories,
+and failed-case reporting.
 
 ## Selected Execution
 
@@ -285,6 +285,18 @@ case_test_case "negotiate_encoder_fec_scheme" \
     --id native \
     --run fec_negotiate_encoder_fec_scheme
 ```
+
+A case runs as it does alone with `--case`, whatever ran before it. Before
+its first `test_client` (`CLIENT_BIN`), `demo_client` or `mini_client` run,
+it starts the server that it needs with `case_test_start_server`, or calls
+`case_test_stop_server` when it needs none. `--case-isolation` of the
+architecture check rejects a case that runs a client first, and a case that
+reads `clog`, `slog`, `stdlog` or `svr_stdlog` without running a client or
+starting a server itself. `case_test_run` removes the session ticket,
+transport parameters and token that the clients saved before each case, so
+a case that resumes a session saves it with a connection of its own first,
+and a case that needs 0-RTT rejected also restarts the server after that
+connection.
 
 When a server callback can run after the client process exits, use
 `case_test_wait_for_log <file> <pattern> [attempts] [interval]` for a bounded

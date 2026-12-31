@@ -1565,6 +1565,16 @@ main(int argc, char *argv[])
 #ifdef XQC_ENABLE_FEC
         || !CU_add_test(pSuite, "xqc_test_galois_calculation",
                         xqc_test_galois_calculation)
+#ifdef XQC_ENABLE_PKM
+        || !CU_add_test(pSuite, "xqc_test_fec_repair_timer_sends_ahead",
+                        xqc_test_fec_repair_timer_sends_ahead)
+        || !CU_add_test(pSuite,
+                        "xqc_test_fec_repair_timer_closing_sends_nothing",
+                        xqc_test_fec_repair_timer_closing_sends_nothing)
+        || !CU_add_test(pSuite,
+                        "xqc_test_fec_repair_timer_draining_sends_nothing",
+                        xqc_test_fec_repair_timer_draining_sends_nothing)
+#endif
         || !CU_add_test(pSuite, "xqc_test_fec_scheme", xqc_test_fec_scheme)
         || !CU_add_test(pSuite, "xqc_test_fec_final_scheme",
                         xqc_test_fec_final_scheme)

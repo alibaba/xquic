@@ -254,6 +254,16 @@ xqc_timer_fec_conn_queue_rpr_timeout(xqc_timer_type_t type, xqc_usec_t now, void
     xqc_fec_schemes_e encoder_scheme;
 
 #if defined(XQC_ENABLE_FEC) && defined(XQC_ENABLE_PKM)
+    /*
+     * RFC 9000 Section 10.2: a closing connection sends only
+     * CONNECTION_CLOSE, and a draining one nothing, so no repair symbols
+     * for the packets sent before the close. xqc_conn_shutdown() leaves
+     * this timer running.
+     */
+    if (conn->conn_state >= XQC_CONN_STATE_CLOSING) {
+        return;
+    }
+
     encoder_scheme = conn->conn_settings.fec_params.fec_encoder_scheme;
     head = &conn->conn_send_queue->sndq_send_packets;
     /* if connection sendq has no fec protected packet, try to send repair packets in ahead */

@@ -1690,6 +1690,11 @@ main(int argc, char *argv[])
                         xqc_test_send_ctl_lost_pmtud_probe_no_cc_reaction)
         || !CU_add_test(pSuite, "xqc_test_send_ctl_lost_packet_cc_reaction",
                         xqc_test_send_ctl_lost_packet_cc_reaction)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_recovery_sends_one_packet",
+                        xqc_test_send_ctl_recovery_sends_one_packet)
+        || !CU_add_test(pSuite,
+                        "xqc_test_send_ctl_recovery_one_packet_per_entry",
+                        xqc_test_send_ctl_recovery_one_packet_per_entry)
         || !CU_add_test(pSuite,
                         "xqc_test_send_ctl_indirect_ack_or_drop_releases",
                         xqc_test_send_ctl_indirect_ack_or_drop_releases)

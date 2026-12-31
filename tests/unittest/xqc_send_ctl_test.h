@@ -111,6 +111,14 @@ void xqc_test_send_ctl_lost_pmtud_probe_no_cc_reaction(void);
 void xqc_test_send_ctl_lost_packet_cc_reaction(void);
 
 /*
+ * RFC 9002 Section 7.3.2: a congestion controller that cuts its window on
+ * entering a recovery period lets one packet go beyond it first, once per
+ * recovery period, as soon as the clock has moved past the cut.
+ */
+void xqc_test_send_ctl_recovery_sends_one_packet(void);
+void xqc_test_send_ctl_recovery_one_packet_per_entry(void);
+
+/*
  * Loss detection releases a copy acknowledged through its original and a
  * dropped datagram, and keeps a packet still waiting for its acknowledgment.
  */

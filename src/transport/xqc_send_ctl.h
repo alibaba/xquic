@@ -141,6 +141,14 @@ typedef struct xqc_send_ctl_s {
     uint32_t                    ctl_bytes_ack_eliciting_inflight[XQC_PNS_N];
     unsigned                    ctl_prior_bytes_in_flight;
 
+    /*
+     * the congestion controller has reduced its window on entering a
+     * recovery period, at ctl_recovery_start_time, and the next packet sent
+     * after that time can go beyond it (RFC 9002 Section 7.3.2)
+     */
+    xqc_bool_t                  ctl_recovery_one_packet;
+    xqc_usec_t                  ctl_recovery_start_time;
+
     uint64_t                    ctl_bytes_send;
     uint64_t                    ctl_bytes_recv;
 

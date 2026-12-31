@@ -239,6 +239,8 @@ xqc_send_ctl_reset(xqc_send_ctl_t *send_ctl)
            sizeof(send_ctl->ctl_largest_recv_time));
 
     send_ctl->ctl_is_cwnd_limited = 0;
+    send_ctl->ctl_recovery_one_packet = XQC_FALSE;
+    send_ctl->ctl_recovery_start_time = 0;
     send_ctl->ctl_delivered = 0;
     send_ctl->ctl_lost_pkts_number = 0;
     send_ctl->ctl_last_inflight_pkt_sent_time = 0;
@@ -438,6 +440,24 @@ xqc_send_ctl_can_send(xqc_send_ctl_t *send_ctl, xqc_packet_out_t *packet_out, ui
 
     if (send_ctl->ctl_bytes_in_flight + schedule_bytes + packet_out->po_used_size > congestion_window) {
         can = 0;
+    }
+
+    /*
+     * RFC 9002 Section 7.3.2: "If the congestion window is reduced
+     * immediately, a single packet can be sent prior to reduction." It is
+     * the first packet scheduled on the path after the reduction, once the
+     * clock has moved past it: like a retransmission that waits for the
+     * window, it is then a packet sent in the recovery period, and its
+     * acknowledgment ends that period. A clock that has not moved since the
+     * loss was detected, such as a clock that the application reads once
+     * per event, would give it the start time of the recovery period, which
+     * counts as sent before that period (InCongestionRecovery() of Appendix
+     * B.5).
+     */
+    if (!can && send_ctl->ctl_recovery_one_packet && schedule_bytes == 0
+        && xqc_monotonic_timestamp() > send_ctl->ctl_recovery_start_time)
+    {
+        can = 1;
     }
 
     xqc_conn_log(conn, XQC_LOG_DEBUG,
@@ -734,6 +754,9 @@ xqc_send_ctl_on_packet_sent(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc_
             xqc_send_ctl_increase_inflight(send_ctl->ctl_conn, packet_out);
             xqc_conn_increase_unacked_stream_ref(send_ctl->ctl_conn, packet_out);
         }
+
+        /* the packet that entering recovery let go, if any, is gone */
+        send_ctl->ctl_recovery_one_packet = XQC_FALSE;
 
         if (XQC_IS_ACK_ELICITING(packet_out->po_frame_types)
             /* do not set loss detection timer for PMTUD probing */
@@ -1568,8 +1591,24 @@ xqc_send_ctl_in_persistent_congestion(xqc_send_ctl_t *send_ctl, xqc_packet_out_t
 void
 xqc_send_ctl_congestion_event(xqc_send_ctl_t *send_ctl, xqc_usec_t sent_time)
 {
-    if (send_ctl->ctl_cong_callback->xqc_cong_ctl_on_lost) {
-        send_ctl->ctl_cong_callback->xqc_cong_ctl_on_lost(send_ctl->ctl_cong, sent_time);
+    const xqc_cong_ctrl_callback_t *cc = send_ctl->ctl_cong_callback;
+    uint64_t                        cwnd;
+
+    if (cc->xqc_cong_ctl_on_lost) {
+        cwnd = cc->xqc_cong_ctl_get_cwnd(send_ctl->ctl_cong);
+        cc->xqc_cong_ctl_on_lost(send_ctl->ctl_cong, sent_time);
+
+        /*
+         * A controller that enters a recovery period by cutting its window
+         * at once, as NewReno and CUBIC do, lets one more packet go first,
+         * to speed up the retransmission of the lost data (RFC 9002 Section
+         * 7.3.2 and the MaybeSendOnePacket() of Appendix B.6).
+         */
+        if (cc->xqc_cong_ctl_get_cwnd(send_ctl->ctl_cong) < cwnd) {
+            send_ctl->ctl_recovery_one_packet = XQC_TRUE;
+            /* not earlier than the start that the controller recorded */
+            send_ctl->ctl_recovery_start_time = xqc_monotonic_timestamp();
+        }
     }
 }
 

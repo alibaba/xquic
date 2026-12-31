@@ -386,6 +386,16 @@ xqc_stream_do_recv_flow_ctl(xqc_stream_t *stream)
     xqc_usec_t max_srtt = 0;
     uint64_t old_fc_win = 0;
 
+    /*
+     * RFC 9000 Section 10.2: a closing connection sends only
+     * CONNECTION_CLOSE, and a draining one nothing, so what the application
+     * reads then opens no window that MAX_STREAM_DATA or MAX_DATA would
+     * advertise.
+     */
+    if (conn->conn_state >= XQC_CONN_STATE_CLOSING) {
+        return XQC_OK;
+    }
+
     /* stream level */
     uint64_t available_window = stream->stream_flow_ctl.fc_max_stream_data_can_recv - stream->stream_data_in.next_read_offset;
 
@@ -439,6 +449,11 @@ xqc_stream_do_recv_conn_flow_ctl(xqc_stream_t *stream)
     xqc_usec_t max_srtt = 0;
     uint64_t old_fc_win = 0;
     uint64_t available_window;
+
+    /* no MAX_DATA either, as in xqc_stream_do_recv_flow_ctl() */
+    if (conn->conn_state >= XQC_CONN_STATE_CLOSING) {
+        return XQC_OK;
+    }
 
     /* connection level */
     available_window = conn->conn_flow_ctl.fc_max_data_can_recv - conn->conn_flow_ctl.fc_data_read;
@@ -1228,7 +1243,10 @@ xqc_stream_update_settings(xqc_stream_t *stream,
                     old_fc_win, stream->stream_flow_ctl.fc_stream_recv_window_size);
             new_offset = xqc_clamp_to_max_flow_ctl(stream->stream_data_in.next_read_offset + stream->stream_flow_ctl.fc_stream_recv_window_size);
 
-            if(new_offset > stream->stream_flow_ctl.fc_max_stream_data_can_recv) {
+            /* no MAX_STREAM_DATA from a closing connection either */
+            if (new_offset > stream->stream_flow_ctl.fc_max_stream_data_can_recv
+                && conn->conn_state < XQC_CONN_STATE_CLOSING)
+            {
                 stream->stream_flow_ctl.fc_max_stream_data_can_recv = new_offset;
                 xqc_log(conn->log, XQC_LOG_DEBUG,
                         "|new_max_data:%ui|stream_max_recv_offset:%ui|next_read_offset:%ui|window_size:%ui|",

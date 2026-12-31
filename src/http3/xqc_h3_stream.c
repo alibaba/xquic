@@ -735,6 +735,30 @@ xqc_h3_stream_process_frame_parse_error(xqc_h3_stream_t *h3s,
     return err;
 }
 
+/*
+ * RFC 9114 Section 7.1: "When a stream terminates cleanly, if the last frame
+ * on the stream was truncated, this MUST be treated as a connection error of
+ * type H3_FRAME_ERROR." The stream ends between two frames while the parser
+ * waits for the first byte of a frame type, and after the last byte of a
+ * HEADERS frame whose field section waits for the QPACK dynamic table.
+ */
+static inline xqc_int_t
+xqc_h3_stream_check_fin_frame(xqc_h3_stream_t *h3s, xqc_h3_frame_pctx_t *pctx)
+{
+    if ((pctx->state == XQC_H3_FRM_STATE_TYPE && pctx->pctx.left == 0)
+        || (pctx->state >= XQC_H3_FRM_STATE_PAYLOAD
+            && pctx->frame.consumed_len == pctx->frame.len))
+    {
+        return XQC_OK;
+    }
+
+    xqc_log(h3s->log, XQC_LOG_ERROR,
+            "|stream ends inside a frame|stream_id:%ui|state:%d|type:%xL|",
+            h3s->stream_id, pctx->state, pctx->frame.type);
+    xqc_h3_frm_reset_pctx(pctx);
+    XQC_H3_CONN_ERR(h3s->h3c, H3_FRAME_ERROR, -XQC_H3_DECODE_ERROR);
+    return -XQC_H3_DECODE_ERROR;
+}
 
 ssize_t
 xqc_h3_stream_process_control(xqc_h3_stream_t *h3s, unsigned char *data, size_t data_len)
@@ -982,6 +1006,11 @@ xqc_h3_stream_process_request(xqc_h3_stream_t *h3s, unsigned char *data, size_t 
 
     if (data_len == 0) {
         if (fin_flag) {
+            ret = xqc_h3_stream_check_fin_frame(h3s, pctx);
+            if (ret != XQC_OK) {
+                return ret;
+            }
+
             /* process fin only */
             ret = xqc_h3_request_on_recv_empty_fin(h3s->h3r);
             if (ret < 0) {
@@ -1219,6 +1248,13 @@ xqc_h3_stream_process_request(xqc_h3_stream_t *h3s, unsigned char *data, size_t 
         }
     }
 
+    if (fin_flag) {
+        ret = xqc_h3_stream_check_fin_frame(h3s, pctx);
+        if (ret != XQC_OK) {
+            return ret;
+        }
+    }
+
     return processed;
 }
 
@@ -1307,6 +1343,13 @@ xqc_h3_stream_process_bytestream(xqc_h3_stream_t *h3s,
                 xqc_log_event(h3s->log, HTTP_FRAME_PARSED, h3s);
                 xqc_h3_frm_reset_pctx(pctx);
             }
+        }
+    }
+
+    if (fin_flag) {
+        ret = xqc_h3_stream_check_fin_frame(h3s, pctx);
+        if (ret != XQC_OK) {
+            return ret;
         }
     }
 

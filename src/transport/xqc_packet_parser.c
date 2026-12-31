@@ -823,7 +823,7 @@ xqc_packet_decrypt(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
     if (path) {
         xqc_pn_ctl_t *pn_ctl = xqc_get_pn_ctl(conn, path);
         xqc_pkt_num_space_t pns = packet_in->pi_pkt.pkt_pns;
-        largest_pn = xqc_recv_record_largest(&pn_ctl->ctl_recv_record[pns]);
+        largest_pn = xqc_recv_record_largest_pn(&pn_ctl->ctl_recv_record[pns]);
     }
     
     packet_in->pi_pkt.pkt_num =

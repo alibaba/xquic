@@ -144,7 +144,12 @@ xqc_create_server_ssl_ctx(xqc_tls_ctx_t *ctx)
         xqc_log(ctx->log, XQC_LOG_WARN, "|read ssl session ticket key error|");
 
     } else {
+#ifdef XQC_SSL_TICKET_EVP_MAC
+        SSL_CTX_set_tlsext_ticket_key_evp_cb(ssl_ctx,
+                                             xqc_ssl_session_ticket_key_cb);
+#else
         SSL_CTX_set_tlsext_ticket_key_cb(ssl_ctx, xqc_ssl_session_ticket_key_cb);
+#endif
     }
 
 #ifndef OPENSSL_IS_BORINGSSL

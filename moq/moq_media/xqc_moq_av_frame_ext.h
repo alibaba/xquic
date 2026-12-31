@@ -20,11 +20,11 @@ typedef struct {
     xqc_list_head_t                 list_member;
 } xqc_moq_audio_frame_ext_t;
 
-void xqc_moq_video_frame_ext_cpy(xqc_moq_video_frame_ext_t *dst_frame,
-    xqc_moq_video_frame_ext_t *src_frame);
+xqc_int_t xqc_moq_video_frame_ext_cpy(xqc_moq_video_frame_ext_t *dst_frame,
+                                      xqc_moq_video_frame_ext_t *src_frame);
 
-void xqc_moq_audio_frame_ext_cpy(xqc_moq_audio_frame_ext_t *dst_frame,
-    xqc_moq_audio_frame_ext_t *src_frame);
+xqc_int_t xqc_moq_audio_frame_ext_cpy(xqc_moq_audio_frame_ext_t *dst_frame,
+                                      xqc_moq_audio_frame_ext_t *src_frame);
 
 void xqc_moq_video_frame_ext_free(xqc_moq_video_frame_ext_t *frame);
 

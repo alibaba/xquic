@@ -39,22 +39,23 @@ const xqc_moq_track_ops_t xqc_moq_catalog_track_ops = {
             ret = XQC_MOQ_CATALOG_DECODE_FIELD_MISSING;                                              \
             goto end;                                                                                \
         }                                                                                            \
-    } while (0)    
-
-#define XQC_MOQ_PROCESS_CATALOG_UNNECESSARY_STRING_FIELD(cstring_ptr, catalog_json, field_name)      \
-    do {                                                                                             \
-        cJSON *item = cJSON_GetObjectItemCaseSensitive(catalog_json, field_name);                    \
-        if (cJSON_IsString(item)) {                                                                  \
-            size_t len = strlen((item)->valuestring) + 1;                                            \
-            cstring_ptr = (char *)xqc_realloc(cstring_ptr, len);                                     \
-            if (cstring_ptr == NULL) {                                                               \
-                ret = -XQC_MOQ_CATALOG_DECODE_ALLOCATION_ERROR;                                      \
-                goto end;                                                                            \
-            }                                                                                        \
-            xqc_memcpy(cstring_ptr, (item)->valuestring, len);                                       \
-        }                                                                                            \
     } while (0)
 
+#define XQC_MOQ_PROCESS_CATALOG_UNNECESSARY_STRING_FIELD(                      \
+    cstring_ptr, catalog_json, field_name)                                     \
+    do {                                                                       \
+        cJSON *item                                                            \
+            = cJSON_GetObjectItemCaseSensitive(catalog_json, field_name);      \
+        if (cJSON_IsString(item)) {                                            \
+            size_t len = strlen((item)->valuestring) + 1;                      \
+            cstring_ptr = (char *)xqc_realloc(cstring_ptr, len);               \
+            if (cstring_ptr == NULL) {                                         \
+                ret = XQC_MOQ_CATALOG_DECODE_ALLOCATION_ERROR;                 \
+                goto end;                                                      \
+            }                                                                  \
+            xqc_memcpy(cstring_ptr, (item)->valuestring, len);                 \
+        }                                                                      \
+    } while (0)
 
 #define XQC_MOQ_PROCESS_CATALOG_REQUIRED_INT_FIELD(int_item, catalog_json, field_name)               \
     do {                                                                                             \
@@ -250,11 +251,17 @@ xqc_moq_catalog_single_track_decode(cJSON *track_json, xqc_moq_track_t *track, x
     if (track->track_info.track_namespace == NULL && catalog->common_track_fields.track_namespace != NULL) {
         size_t str_len = strlen(catalog->common_track_fields.track_namespace) + 1;
         track->track_info.track_namespace = xqc_malloc(str_len);
+        if (track->track_info.track_namespace == NULL) {
+            return XQC_MOQ_CATALOG_DECODE_ALLOCATION_ERROR;
+        }
         xqc_memcpy(track->track_info.track_namespace, catalog->common_track_fields.track_namespace, str_len);
     }
     if (track->packaging == NULL && catalog->common_track_fields.packaging != NULL) {
         size_t str_len = strlen(catalog->common_track_fields.packaging) + 1;
         track->packaging = xqc_malloc(str_len);
+        if (track->packaging == NULL) {
+            return XQC_MOQ_CATALOG_DECODE_ALLOCATION_ERROR;
+        }
         xqc_memcpy(track->packaging, catalog->common_track_fields.packaging, str_len);
     }
     if (track->render_group == -1 && catalog->common_track_fields.renderGroup != -1) {
@@ -718,6 +725,10 @@ xqc_moq_catalog_on_object(xqc_moq_session_t *session, xqc_moq_track_t *track, xq
     }
 
     track_info_array = (xqc_moq_track_info_t **)xqc_malloc(tracks_num * sizeof(xqc_moq_track_info_t *));
+    if (track_info_array == NULL && tracks_num > 0) {
+        xqc_log(session->log, XQC_LOG_ERROR, "|malloc track info array error|");
+        goto end;
+    }
     xqc_int_t i = 0;
     xqc_list_for_each_safe(pos, next, &(catalog.track_list_for_sub)) {
         xqc_moq_track_t *tmp = xqc_list_entry(pos, xqc_moq_track_t, list_member);

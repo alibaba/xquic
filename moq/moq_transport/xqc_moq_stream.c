@@ -196,8 +196,15 @@ xqc_moq_stream_process(xqc_moq_stream_t *moq_stream, uint8_t *buf, size_t buf_le
     xqc_int_t msg_finish = 0;
     xqc_int_t wait_more_data = 0;
     if (moq_stream->remain_read_buf_len + buf_len > moq_stream->read_buf_cap) {
-        moq_stream->read_buf_cap = moq_stream->remain_read_buf_len + buf_len;
-        moq_stream->read_buf = xqc_realloc(moq_stream->read_buf, moq_stream->read_buf_cap);
+        size_t   read_buf_cap = moq_stream->remain_read_buf_len + buf_len;
+        uint8_t *read_buf = xqc_realloc(moq_stream->read_buf, read_buf_cap);
+        if (read_buf == NULL) {
+            xqc_log(moq_stream->session->log, XQC_LOG_ERROR,
+                    "|realloc read buf error|cap:%uz|", read_buf_cap);
+            return -XQC_EMALLOC;
+        }
+        moq_stream->read_buf = read_buf;
+        moq_stream->read_buf_cap = read_buf_cap;
     }
     if (moq_stream->remain_read_buf_len > 0) {
         moq_stream->read_buf_len = moq_stream->remain_read_buf_len + buf_len;

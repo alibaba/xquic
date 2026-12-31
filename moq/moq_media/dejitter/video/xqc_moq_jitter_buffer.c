@@ -33,7 +33,13 @@ xqc_moq_jitter_buffer_insert_frame(xqc_moq_jitter_buffer_t *jitter_buf_inst,
 {
     xqc_moq_video_frame_ext_t *in_frame = xqc_malloc(
         sizeof(xqc_moq_video_frame_ext_t));
-    xqc_moq_video_frame_ext_cpy(in_frame, frame);
+    if (in_frame == NULL) {
+        return -XQC_EMALLOC;
+    }
+    if (xqc_moq_video_frame_ext_cpy(in_frame, frame) != XQC_OK) {
+        xqc_free(in_frame);
+        return -XQC_EMALLOC;
+    }
     int ret = xqc_moq_video_frame_buffer_insert(jitter_buf_inst->frame_buffer,
                                                   in_frame);
     if (ret < 0) {

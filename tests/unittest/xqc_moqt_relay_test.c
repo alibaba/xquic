@@ -4,6 +4,7 @@
 #include <CUnit/CUnit.h>
 #include "xqc_common_test.h"
 #include "xqc_moqt_relay_test.h"
+#include "xqc_test_clock.h"
 #include "moq/moqt_relay/xqc_moqt_relay.h"
 #include "moq/moqt/xqc_moqt_session.h"
 #include "src/transport/xqc_stream.h"
@@ -73,6 +74,7 @@ xqc_test_relay_init(xqc_test_relay_t *f)
     xqc_memzero(f, sizeof(*f));
     xqc_moqt_relay_config_t config;
     xqc_moqt_relay_config_init(&config);
+    xqc_test_clock_start();
     f->relay = xqc_moqt_relay_create(&config, &xqc_test_relay_callbacks);
     CU_ASSERT_PTR_NOT_NULL_FATAL(f->relay);
     for (size_t i = 0; i < XQC_TEST_RELAY_PEERS; i++) {
@@ -136,7 +138,7 @@ xqc_test_relay_destroy(xqc_test_relay_t *f)
     for (size_t i = 0; i < XQC_TEST_RELAY_PEERS; i++) {
         xqc_moqt_relay_peer_destroy(f->peers[i].peer);
     }
-    xqc_moqt_relay_process(f->relay, xqc_monotonic_timestamp());
+    xqc_moqt_relay_process(f->relay, xqc_test_clock_now());
     CU_ASSERT_EQUAL(f->relay->stats.requests, 0);
     CU_ASSERT_EQUAL(f->relay->stats.streams, 0);
     CU_ASSERT_EQUAL(f->relay->stats.peers, 0);
@@ -146,6 +148,7 @@ xqc_test_relay_destroy(xqc_test_relay_t *f)
         f->peers[i].engine->eng_flag &= ~XQC_ENG_FLAG_RUNNING;
         xqc_engine_destroy(f->peers[i].engine);
     }
+    xqc_test_clock_stop();
 }
 
 static xqc_moqt_message_t
@@ -764,7 +767,7 @@ xqc_test_relay_malformed_subgroup(void)
     CU_ASSERT_FALSE(down->done_sent);
     CU_ASSERT_EQUAL(xqc_moqt_stream_input(inputs[0], NULL, 0, 1), XQC_OK);
     CU_ASSERT_TRUE_FATAL(record->ending);
-    xqc_moqt_relay_process(f.relay, xqc_monotonic_timestamp());
+    xqc_moqt_relay_process(f.relay, xqc_test_clock_now());
     CU_ASSERT_EQUAL(f.relay->stats.malformed, 1);
     CU_ASSERT_EQUAL(record->done_code, XQC_MOQT_PUBLISH_MALFORMED_TRACK);
     CU_ASSERT_TRUE(down->done_sent);
@@ -817,7 +820,7 @@ xqc_test_relay_publish_done_drain(void)
         }
         CU_ASSERT_TRUE(record->ending);
         CU_ASSERT_EQUAL(record->done_code, XQC_MOQT_PUBLISH_TRACK_ENDED);
-        xqc_moqt_relay_process(f.relay, xqc_monotonic_timestamp());
+        xqc_moqt_relay_process(f.relay, xqc_test_clock_now());
         CU_ASSERT_TRUE(down->done_sent);
         CU_ASSERT_FALSE(publisher->session->closed);
         CU_ASSERT_FALSE(subscriber->session->closed);
@@ -931,7 +934,7 @@ xqc_test_moqt_relay_delivery(void)
     xqc_moqt_datagram_input(up->peer->session, wire, n);
     CU_ASSERT_EQUAL(f.relay->stats.malformed, 1);
     CU_ASSERT_TRUE_FATAL(record->ending);
-    xqc_moqt_relay_process(f.relay, xqc_monotonic_timestamp());
+    xqc_moqt_relay_process(f.relay, xqc_test_clock_now());
     CU_ASSERT_EQUAL(record->done_code, XQC_MOQT_PUBLISH_MALFORMED_TRACK);
     CU_ASSERT_TRUE(down->done_sent);
     xqc_test_relay_destroy(&f);
@@ -1244,13 +1247,12 @@ xqc_test_moqt_relay_history(void)
     xqc_test_relay_input(record->selected->request->stream, &m,
                          XQC_MOQT_MSG_SUBSCRIBE);
     CU_ASSERT_TRUE(record->ending);
-    xqc_usec_t next = xqc_moqt_relay_process(f.relay,
-                                             xqc_monotonic_timestamp());
+    xqc_usec_t next = xqc_moqt_relay_process(f.relay, xqc_test_clock_now());
     CU_ASSERT(next > 0 && next <= record->deadline);
     CU_ASSERT_TRUE(record->ending);
     CU_ASSERT_FALSE(live->done_sent);
     CU_ASSERT_EQUAL(xqc_moqt_stream_finish(pending), XQC_OK);
-    xqc_moqt_relay_process(f.relay, xqc_monotonic_timestamp());
+    xqc_moqt_relay_process(f.relay, xqc_test_clock_now());
     CU_ASSERT_TRUE(live->done_sent);
     /* Delivery is retained until the native FIN/ACK lifetime completes. */
     CU_ASSERT_PTR_NOT_NULL(live->subscription);
@@ -1415,7 +1417,7 @@ xqc_test_relay_pending_source(void)
                 }
                 xqc_test_relay_input(up->request->stream, &m, up->type);
             }
-            xqc_moqt_relay_process(f.relay, xqc_monotonic_timestamp());
+            xqc_moqt_relay_process(f.relay, xqc_test_clock_now());
             CU_ASSERT_FALSE(record->awaiting_done);
             CU_ASSERT_EQUAL(down->done_sent, scenario != XQC_TEST_SOURCE_ACCEPT);
             CU_ASSERT_FALSE(down->failed);
@@ -1522,7 +1524,7 @@ xqc_test_relay_resume_source(void)
         CU_ASSERT_TRUE(up->waiting_update);
         CU_ASSERT_EQUAL(sub->pending_received_updates, 1);
         CU_ASSERT_FALSE(sub->subscription->forward);
-        xqc_moqt_relay_process(f.relay, xqc_monotonic_timestamp());
+        xqc_moqt_relay_process(f.relay, xqc_test_clock_now());
         CU_ASSERT_EQUAL(sub->pending_received_updates, 1);
         m = (xqc_moqt_message_t){.type = XQC_MOQT_MSG_REQUEST_OK};
         if (fail) {
@@ -1572,7 +1574,7 @@ xqc_test_relay_overlapping_grant(void)
     xqc_moqt_message_t finish = {.type = XQC_MOQT_MSG_PUBLISH_DONE,
         .error.code = XQC_MOQT_PUBLISH_TRACK_ENDED};
     xqc_test_relay_input(pub->stream, &finish, XQC_MOQT_MSG_PUBLISH);
-    xqc_moqt_relay_process(direct.relay, xqc_monotonic_timestamp());
+    xqc_moqt_relay_process(direct.relay, xqc_test_clock_now());
     CU_ASSERT_TRUE(sub->done_sent);
     CU_ASSERT_FALSE(sub->failed);
     /* A namespace announcement can trigger a sweep before the FIN drains. */
@@ -1819,7 +1821,7 @@ xqc_test_moqt_relay_limits(void)
     n += xqc_moqt_object_header_encode(flags, NULL, &object, wire + n,
                                        sizeof(wire) - n);
     CU_ASSERT_EQUAL(xqc_moqt_stream_input(input, wire, n, 0), XQC_OK);
-    input->state.data.object_time = xqc_monotonic_timestamp() - 1;
+    input->state.data.object_time = xqc_test_clock_now() - 1;
     CU_ASSERT_EQUAL(xqc_moqt_stream_input(input, &body, sizeof(body), 1),
                     XQC_OK);
     CU_ASSERT_EQUAL(f.relay->stats.expired, 1);
@@ -2187,7 +2189,7 @@ xqc_test_moqt_relay_tracks(void)
     xqc_moqt_request_cancel(watch, XQC_MOQT_RESET_CANCELLED);
     xqc_moqt_stream_callbacks.stream_close_notify(
         watch->stream->transport_stream, watch->stream);
-    xqc_moqt_relay_process(f.relay, xqc_monotonic_timestamp());
+    xqc_moqt_relay_process(f.relay, xqc_test_clock_now());
     CU_ASSERT_FALSE(publications[0]->stopped);
     CU_ASSERT_FALSE(publications[1]->stopped);
     uint8_t payload = 42;

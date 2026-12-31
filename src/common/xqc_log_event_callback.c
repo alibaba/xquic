@@ -423,11 +423,12 @@ xqc_log_TRA_MP_FRAME_callback(xqc_log_t *log, const char *func,
         {
             return;
         }
-        p = xqc_sprintf(p, end,
-                        "path_status_%s|frame_path_id:%ui|"
-                        "sequence_number:%ui",
-                        xqc_qlog_preference(frame->status), frame->path_id,
-                        frame->sequence);
+        p = xqc_sprintf(
+            p, end,
+            "path_status_%s|frame_path_id:%ui|"
+            "sequence_number:%ui",
+            xqc_qlog_preference((xqc_app_path_status_t)frame->status),
+            frame->path_id, frame->sequence);
         break;
     case XQC_FRAME_MP_NEW_CONNECTION_ID: {
         unsigned char cid[XQC_MAX_CID_LEN * 2 + 1];

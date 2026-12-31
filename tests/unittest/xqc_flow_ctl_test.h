@@ -13,5 +13,8 @@ void xqc_test_uni_stream_credit_exhausted(void);
 void xqc_test_uni_stream_credit_not_exhausted(void);
 void xqc_test_flow_ctl_fin_without_credit(void);
 void xqc_test_flow_ctl_fin_blocked(void);
+void xqc_test_flow_ctl_stream_close_raises_limit(void);
+void xqc_test_flow_ctl_draining_stream_close_sends_nothing(void);
+void xqc_test_flow_ctl_closing_stream_close_sends_nothing(void);
 
 #endif /* _XQC_TEST_FLOW_CTL_H_INCLUDED_ */

@@ -845,7 +845,9 @@ xqc_record_stream_state(xqc_stream_t *stream)
 void
 xqc_destroy_stream(xqc_stream_t *stream)
 {
-    xqc_int_t   finished_streams;
+    xqc_int_t         finished_streams;
+    xqc_connection_t *conn = stream->stream_conn;
+    xqc_bool_t        closing;
 
 #define __calc_delay(a, b) ((a && b && (a > b))? (a) - (b) : 0)
 
@@ -912,6 +914,16 @@ xqc_destroy_stream(xqc_stream_t *stream)
 
     stream->stream_flag |= XQC_STREAM_FLAG_CLOSED;
 
+    /*
+     * RFC 9000 Section 10.2: a closing connection sends only
+     * CONNECTION_CLOSE, and a draining one nothing. The streams that close
+     * then, by the stream close timer or the destruction of the
+     * connection, still give their credit back to the receive window, but
+     * the advertised limit stays where it was, and no MAX_STREAMS goes
+     * out.
+     */
+    closing = conn->conn_state >= XQC_CONN_STATE_CLOSING;
+
     /* handle passive bidirectional stream closure */
     if ((stream->stream_type == XQC_CLI_BID && stream->stream_conn->conn_type == XQC_CONN_TYPE_SERVER)
         || (stream->stream_type == XQC_SVR_BID && stream->stream_conn->conn_type == XQC_CONN_TYPE_CLIENT))
@@ -925,8 +937,9 @@ xqc_destroy_stream(xqc_stream_t *stream)
         if (stream->stream_conn->conn_flow_ctl.fc_max_streams_bidi_recv_wind < XQC_MAX_STREAMS) {
             stream->stream_conn->conn_flow_ctl.fc_max_streams_bidi_recv_wind++;
         }
-        if ((stream->stream_conn->max_stream_id_bidi_remote + 1) >=
-                stream->stream_conn->conn_flow_ctl.fc_max_streams_bidi_can_recv)
+        if (!closing
+            && conn->max_stream_id_bidi_remote + 1
+                   >= conn->conn_flow_ctl.fc_max_streams_bidi_can_recv)
         {
             stream->stream_conn->conn_flow_ctl.fc_max_streams_bidi_can_recv =
                 stream->stream_conn->conn_flow_ctl.fc_max_streams_bidi_recv_wind;
@@ -942,9 +955,10 @@ xqc_destroy_stream(xqc_stream_t *stream)
         if (stream->stream_conn->conn_flow_ctl.fc_max_streams_uni_recv_wind < XQC_MAX_STREAMS) {
             stream->stream_conn->conn_flow_ctl.fc_max_streams_uni_recv_wind++;
         }
-        if ((stream->stream_conn->max_stream_id_uni_remote + 1) >=
-                stream->stream_conn->conn_flow_ctl.fc_max_streams_uni_can_recv)
-        { 
+        if (!closing
+            && conn->max_stream_id_uni_remote + 1
+                   >= conn->conn_flow_ctl.fc_max_streams_uni_can_recv)
+        {
             stream->stream_conn->conn_flow_ctl.fc_max_streams_uni_can_recv =
                 stream->stream_conn->conn_flow_ctl.fc_max_streams_uni_recv_wind;
             xqc_write_max_streams_to_packet(stream->stream_conn,

@@ -946,6 +946,14 @@ main(int argc, char *argv[])
                         xqc_test_flow_ctl_fin_without_credit)
         || !CU_add_test(pSuite, "xqc_test_flow_ctl_fin_blocked",
                         xqc_test_flow_ctl_fin_blocked)
+        || !CU_add_test(pSuite, "xqc_test_flow_ctl_stream_close_raises_limit",
+                        xqc_test_flow_ctl_stream_close_raises_limit)
+        || !CU_add_test(pSuite,
+                        "xqc_test_flow_ctl_draining_stream_close_sends_nothing",
+                        xqc_test_flow_ctl_draining_stream_close_sends_nothing)
+        || !CU_add_test(pSuite,
+                        "xqc_test_flow_ctl_closing_stream_close_sends_nothing",
+                        xqc_test_flow_ctl_closing_stream_close_sends_nothing)
         || !CU_add_test(pSuite, "xqc_test_recv_record", xqc_test_recv_record)
         || !CU_add_test(pSuite, "xqc_test_recv_timestamps_range_flag",
                         xqc_test_recv_timestamps_range_flag)
@@ -1638,6 +1646,17 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_multipath_ping_at_round_end_conn_closing",
                         xqc_test_multipath_ping_at_round_end_conn_closing)
+        || !CU_add_test(pSuite,
+                        "xqc_test_multipath_draining_keeps_validating_path",
+                        xqc_test_multipath_draining_keeps_validating_path)
+        || !CU_add_test(pSuite,
+                        "xqc_test_multipath_closing_keeps_validating_path",
+                        xqc_test_multipath_closing_keeps_validating_path)
+        || !CU_add_test(pSuite,
+                        "xqc_test_multipath_validation_deadline_abandons",
+                        xqc_test_multipath_validation_deadline_abandons)
+        || !CU_add_test(pSuite, "xqc_test_multipath_closing_path_idle_stopped",
+                        xqc_test_multipath_closing_path_idle_stopped)
         || !CU_add_test(pSuite, "xqc_test_send_ctl_update_rtt_ack_delay_cap",
                         xqc_test_send_ctl_update_rtt_ack_delay_cap)
         || !CU_add_test(pSuite,

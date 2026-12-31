@@ -1717,6 +1717,15 @@ main(int argc, char *argv[])
                         xqc_test_ack_delay_clock_backwards)
         || !CU_add_test(pSuite, "xqc_test_cubic_clock_backwards",
                         xqc_test_cubic_clock_backwards)
+        /* RFC 9000 13.2.4: elicit an acknowledgment of the ACK frames */
+        || !CU_add_test(pSuite, "xqc_test_ack_only_packet_ping",
+                        xqc_test_ack_only_packet_ping)
+        || !CU_add_test(pSuite, "xqc_test_ack_only_packet_no_ping",
+                        xqc_test_ack_only_packet_no_ping)
+        || !CU_add_test(pSuite, "xqc_test_ack_mp_rerouted_no_ping",
+                        xqc_test_ack_mp_rerouted_no_ping)
+        || !CU_add_test(pSuite, "xqc_test_ack_mp_own_path_one_ping",
+                        xqc_test_ack_mp_own_path_one_ping)
         || !CU_add_test(pSuite, "xqc_test_send_ctl_pto_rearm",
                         xqc_test_send_ctl_pto_rearm)
         || !CU_add_test(pSuite, "xqc_test_send_ctl_pto_rearm_past_deadline",

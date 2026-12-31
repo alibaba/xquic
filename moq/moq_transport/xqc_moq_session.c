@@ -29,6 +29,10 @@ xqc_moq_session_create(void *conn, xqc_moq_user_session_t *user_session, xqc_moq
     xqc_int_t ret = 0;
     xqc_connection_t *quic_conn;
     xqc_moq_session_t *session = xqc_calloc(1, sizeof(*session));
+    if (session == NULL) {
+        user_session->session = NULL;
+        return NULL;
+    }
     session->user_session = user_session;
     session->transport_type = transport_type;
     session->role = role;
@@ -102,6 +106,17 @@ xqc_moq_session_create(void *conn, xqc_moq_user_session_t *user_session, xqc_moq
     return session;
 
 error:
+    if (session->ctl_stream != NULL) {
+        /*
+         * The transport stream stays with the connection: detach it from
+         * the control stream freed here, so that its callbacks ignore it.
+         */
+        xqc_moq_stream_t *ctl_stream = session->ctl_stream;
+        session->ctl_stream = NULL;
+        xqc_stream_set_user_data(
+            ctl_stream->trans_ops.quic_stream(ctl_stream->trans_stream), NULL);
+        xqc_moq_stream_destroy(ctl_stream);
+    }
     user_session->session = NULL;
     xqc_free(session);
     return NULL;

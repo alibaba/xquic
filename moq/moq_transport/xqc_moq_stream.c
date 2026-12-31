@@ -9,6 +9,9 @@ xqc_moq_stream_t *
 xqc_moq_stream_create(xqc_moq_session_t *session)
 {
     xqc_moq_stream_t *stream = xqc_calloc(1, sizeof(*stream));
+    if (stream == NULL) {
+        return NULL;
+    }
     switch (session->transport_type) {
         case XQC_MOQ_TRANSPORT_QUIC: {
             stream->trans_ops = xqc_moq_quic_stream_ops;

@@ -1665,8 +1665,12 @@ xqc_stream_complete_recv_reset(xqc_stream_t *stream, uint64_t error_code,
     xqc_stream_closing(stream, error_code);
 }
 
-ssize_t 
-xqc_stream_recv(xqc_stream_t *stream, unsigned char *recv_buf, size_t recv_buf_size, uint8_t *fin)
+static ssize_t xqc_stream_do_recv(xqc_stream_t *stream, unsigned char *recv_buf,
+                                  size_t recv_buf_size, uint8_t *fin);
+
+static ssize_t
+xqc_stream_do_recv(xqc_stream_t *stream, unsigned char *recv_buf,
+                   size_t recv_buf_size, uint8_t *fin)
 {
     xqc_list_head_t *pos, *next;
     xqc_stream_frame_t *stream_frame = NULL;
@@ -1788,6 +1792,37 @@ xqc_stream_recv(xqc_stream_t *stream, unsigned char *recv_buf, size_t recv_buf_s
         xqc_stream_ready_to_read(stream);
     }
     return (read == 0 && *fin == 0) ? -XQC_EAGAIN : read;
+}
+
+/*
+ * What a read changes needs a run of the connection: the MAX_STREAM_DATA
+ * and MAX_DATA that it queues, and the stream close timer that the end of
+ * the stream arms. In a run of the engine, as from a read callback, that
+ * run sends the frames and sets the event timer of the engine for the
+ * timer. A read outside of it, as when the application reads later, wakes
+ * the engine up for them, as xqc_conn_close() does: else they would wait
+ * for the next event of the connection. A closing connection sends nothing
+ * that a read adds. The flag of the run is tested first: most reads are
+ * those of callbacks.
+ */
+ssize_t
+xqc_stream_recv(xqc_stream_t *stream, unsigned char *recv_buf,
+                size_t recv_buf_size, uint8_t *fin)
+{
+    /* the stream closing notification of a reset can destroy the stream */
+    xqc_connection_t *conn = stream->stream_conn;
+    ssize_t           ret;
+
+    ret = xqc_stream_do_recv(stream, recv_buf, recv_buf_size, fin);
+    if (!(conn->engine->eng_flag & XQC_ENG_FLAG_RUNNING) && ret != -XQC_EAGAIN
+        && conn->conn_state < XQC_CONN_STATE_CLOSING)
+    {
+        xqc_engine_remove_wakeup_queue(conn->engine, conn);
+        xqc_engine_add_active_queue(conn->engine, conn);
+        xqc_engine_wakeup_once(conn->engine);
+    }
+
+    return ret;
 }
 
 ssize_t

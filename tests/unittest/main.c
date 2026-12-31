@@ -492,6 +492,12 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite, "xqc_test_conn_create", xqc_test_conn_create)
         || !CU_add_test(pSuite, "xqc_test_conn_destroy_stats_null_safety",
                         xqc_test_conn_destroy_stats_null_safety)
+#ifdef XQC_ENABLE_FEC
+        || !CU_add_test(pSuite, "xqc_test_conn_stats_extern_info",
+                        xqc_test_conn_stats_extern_info)
+        || !CU_add_test(pSuite, "xqc_test_conn_stats_extern_info_truncated",
+                        xqc_test_conn_stats_extern_info_truncated)
+#endif
         || !CU_add_test(pSuite,
                         "xqc_test_engine_destroy_live_conn_requeue_guard",
                         xqc_test_engine_destroy_live_conn_requeue_guard)

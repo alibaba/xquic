@@ -378,7 +378,7 @@ xqc_extern_stream_info_print(xqc_h3_stream_t *h3_stream, xqc_request_stats_t *st
     }
 
 full:
-    curr_size = xqc_min(curr_size, buff_size);
+    curr_size = xqc_min(curr_size, buff_size - 1);
     buff[curr_size] = '\0';
 }
 

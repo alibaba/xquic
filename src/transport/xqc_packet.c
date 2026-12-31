@@ -13,6 +13,7 @@
 #include "src/transport/xqc_packet_parser.h"
 #include "src/transport/xqc_cid.h"
 #include "src/transport/xqc_utils.h"
+#include "src/common/utils/vint/xqc_variable_len_int.h"
 #include "src/transport/xqc_engine.h"
 #include "src/tls/xqc_tls.h"
 #include "src/tls/xqc_crypto.h"
@@ -284,6 +285,82 @@ xqc_packet_decrypt_single(xqc_connection_t *c, xqc_packet_in_t *packet_in)
     return ret;
 }
 
+/*
+ * RFC 9001 Section 4.9: the packets of a packet number space whose keys
+ * are discarded are dropped as they arrive, before they are decrypted or
+ * change any state. The Initial keys are not secret: anyone who saw the
+ * client's first Initial could otherwise close the connection with an
+ * Initial CONNECTION_CLOSE. The header is read only up to the Length
+ * field, for the Destination Connection ID and the end of the packet, as
+ * RFC 9000 Section 12.2 still has the packets coalesced after it
+ * processed; a header that does not reach its Length field ends the
+ * datagram, as a malformed packet does. Out of line: the caller tests the
+ * header form first, and 1-RTT packets do not pay for its stack frame.
+ */
+xqc_int_t
+xqc_packet_drop_discarded_pns(xqc_connection_t *c, xqc_packet_in_t *packet_in)
+{
+    unsigned char      *pos = packet_in->pos;
+    unsigned char      *end = packet_in->last;
+    xqc_cid_t          *dcid = &packet_in->pi_pkt.pkt_dcid;
+    xqc_pkt_type_t      type;
+    xqc_pkt_num_space_t pns;
+    uint64_t            token_len;
+    uint64_t            length;
+    size_t              scid_len;
+    int                 size;
+
+    if (end - pos < XQC_PACKET_LONG_HEADER_PREFIX_LENGTH + 1
+        || !XQC_PACKET_IS_LONG_HEADER(pos) || xqc_parse_uint32(pos + 1) == 0)
+    {
+        return XQC_OK;
+    }
+    type = XQC_PACKET_LONG_HEADER_GET_TYPE(pos);
+    pns = type == XQC_PTYPE_INIT
+              ? XQC_PNS_INIT
+              : (type == XQC_PTYPE_HSK ? XQC_PNS_HSK : XQC_PNS_N);
+    if (pns == XQC_PNS_N || !(c->discarded_pns & (1 << pns))) {
+        return XQC_OK;
+    }
+
+    pos += XQC_PACKET_LONG_HEADER_PREFIX_LENGTH;
+    dcid->cid_len = *pos++;
+    if (dcid->cid_len > XQC_MAX_CID_LEN || end - pos < dcid->cid_len + 1) {
+        return -XQC_EILLPKT;
+    }
+    xqc_memcpy(dcid->cid_buf, pos, dcid->cid_len);
+    pos += dcid->cid_len;
+    scid_len = *pos++;
+    if ((size_t)(end - pos) < scid_len) {
+        return -XQC_EILLPKT;
+    }
+    pos += scid_len;
+    if (type == XQC_PTYPE_INIT) {
+        size = xqc_vint_read(pos, end, &token_len);
+        if (size < 0 || token_len > (uint64_t)(end - pos - size)) {
+            return -XQC_EILLPKT;
+        }
+        pos += size + token_len;
+    }
+    size = xqc_vint_read(pos, end, &length);
+    if (size < 0 || length > (uint64_t)(end - pos - size)) {
+        return -XQC_EILLPKT;
+    }
+
+    packet_in->pi_pkt.pkt_type = type;
+    packet_in->pi_pkt.pkt_pns = pns;
+    packet_in->last = pos + size + length;
+    packet_in->pos = packet_in->last;
+    packet_in->pi_flag |= XQC_PIF_DISCARD;
+    xqc_log(c->log, XQC_LOG_INFO,
+            "|drop packet of discarded space|pkt_type:%s|",
+            xqc_pkt_type_2_str(type));
+    xqc_log_event(c->log, TRA_PACKET_DROPPED, "keys discarded",
+                  -XQC_EIGNORE_PKT, xqc_pkt_type_2_str(type), 0,
+                  xqc_packet_drop_path(c, packet_in));
+    return -XQC_EIGNORE_PKT;
+}
+
 xqc_int_t
 xqc_packet_process_single(xqc_connection_t *c,
     xqc_packet_in_t *packet_in, const xqc_cid_t *first_dcid,
@@ -293,6 +370,13 @@ xqc_packet_process_single(xqc_connection_t *c,
 
     if (first_dcid != NULL && dcid_mismatch == NULL) {
         return -XQC_EPARAM;
+    }
+
+    if (XQC_PACKET_IS_LONG_HEADER(packet_in->pos) && c->discarded_pns != 0) {
+        ret = xqc_packet_drop_discarded_pns(c, packet_in);
+        if (ret != XQC_OK) {
+            return ret;
+        }
     }
 
     /* parse packet */

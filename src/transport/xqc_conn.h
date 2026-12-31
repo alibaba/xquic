@@ -414,6 +414,8 @@ struct xqc_connection_s {
 
     /* a bitmap to record if ACKs should be generated for path[pns] */
     uint64_t                        ack_flag;
+    /* a bitmap of the packet number spaces whose keys were discarded */
+    uint8_t                         discarded_pns;
     xqc_conn_flag_t                 conn_flag;
     xqc_conn_type_t                 conn_type;
 

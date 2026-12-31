@@ -108,6 +108,14 @@ xqc_int_t xqc_packet_process_single(xqc_connection_t *c,
     xqc_bool_t *dcid_mismatch);
 
 /**
+ * Drop a long header packet of a packet number space whose keys are
+ * discarded (RFC 9001 Section 4.9): -XQC_EIGNORE_PKT with XQC_PIF_DISCARD
+ * and the end of the packet set, XQC_OK for any other packet.
+ */
+xqc_int_t xqc_packet_drop_discarded_pns(xqc_connection_t *c,
+                                        xqc_packet_in_t  *packet_in);
+
+/**
  * Check a parsed coalesced packet against the first DCID.
  */
 xqc_int_t xqc_packet_check_coalesced_dcid(xqc_connection_t *c,

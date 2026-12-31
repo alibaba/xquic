@@ -15,4 +15,28 @@ void xqc_test_recv_timestamps_range_flag();
 void xqc_test_ack_timer_late_event_loop(void);
 void xqc_test_ack_timer_small_max_ack_delay(void);
 
+/*
+ * RFC 9001 Section 4.9: an endpoint acknowledges the packets of a space in
+ * that space until it discards the keys of the space, and sends no packet
+ * of it, not even an acknowledgment, afterwards.
+ */
+void xqc_test_ack_initial_before_discard(void);
+void xqc_test_ack_initial_after_discard(void);
+void xqc_test_ack_handshake_after_discard(void);
+
+/*
+ * RFC 9000 Section 10.2.3: before it confirms the handshake, an endpoint
+ * sends its CONNECTION_CLOSE in both Handshake and 1-RTT packets.
+ */
+void xqc_test_ack_close_before_confirmed(void);
+
+/*
+ * RFC 9001 Section 4.9: once an endpoint discards the keys of a space, it
+ * drops the packets of the space unread (#345), and only them: those
+ * coalesced after them are processed (RFC 9000 Section 12.2).
+ */
+void xqc_test_ack_initial_dropped_after_discard(void);
+void xqc_test_ack_handshake_dropped_after_discard(void);
+void xqc_test_ack_coalesced_after_discarded(void);
+
 #endif /* _XQC_RECV_RECORD_TEST_H_INCLUDED_ */

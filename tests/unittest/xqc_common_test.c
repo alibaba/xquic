@@ -1235,12 +1235,13 @@ xqc_test_pair_addr(struct sockaddr_in *addr, uint16_t port)
 }
 
 /*
- * A client and a server engine connected in memory with settings, both
- * done with the handshake, or NULL. Their engine timers never fire: a test
- * runs an engine when it wants to, and moves the datagrams itself.
+ * A client and a server engine in memory with settings, the first flight
+ * of the client written and nothing delivered yet, or NULL. Their engine
+ * timers never fire: a test runs an engine when it wants to, and moves the
+ * datagrams itself.
  */
 xqc_test_pair_t *
-xqc_test_pair_connect(const xqc_conn_settings_t *settings)
+xqc_test_pair_start(const xqc_conn_settings_t *settings)
 {
     xqc_test_pair_t      *pair;
     xqc_conn_ssl_config_t conn_ssl_config;
@@ -1269,19 +1270,35 @@ xqc_test_pair_connect(const xqc_conn_settings_t *settings)
     if (cid == NULL) {
         goto fail;
     }
+    return pair;
+
+fail:
+    xqc_test_pair_destroy(pair);
+    return NULL;
+}
+
+/*
+ * A client and a server engine connected in memory with settings, both
+ * done with the handshake, or NULL, as xqc_test_pair_start() leaves them.
+ */
+xqc_test_pair_t *
+xqc_test_pair_connect(const xqc_conn_settings_t *settings)
+{
+    xqc_test_pair_t *pair = xqc_test_pair_start(settings);
+
+    if (pair == NULL) {
+        return NULL;
+    }
 
     xqc_test_pair_exchange(pair);
     if (pair->client.conn == NULL || pair->server.conn == NULL
         || !(pair->client.conn->conn_flag & XQC_CONN_FLAG_HANDSHAKE_CONFIRMED)
         || !(pair->server.conn->conn_flag & XQC_CONN_FLAG_HANDSHAKE_CONFIRMED))
     {
-        goto fail;
+        xqc_test_pair_destroy(pair);
+        return NULL;
     }
     return pair;
-
-fail:
-    xqc_test_pair_destroy(pair);
-    return NULL;
 }
 
 /* to receives the datagrams that from has written since its last delivery */

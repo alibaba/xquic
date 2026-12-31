@@ -953,6 +953,31 @@ main(int argc, char *argv[])
                         xqc_test_ack_timer_late_event_loop)
         || !CU_add_test(pSuite, "xqc_test_ack_timer_small_max_ack_delay",
                         xqc_test_ack_timer_small_max_ack_delay)
+        || !CU_add_test(pSuite, "xqc_test_ack_initial_before_discard",
+                        xqc_test_ack_initial_before_discard)
+        || !CU_add_test(pSuite, "xqc_test_ack_initial_after_discard",
+                        xqc_test_ack_initial_after_discard)
+        || !CU_add_test(pSuite, "xqc_test_ack_handshake_after_discard",
+                        xqc_test_ack_handshake_after_discard)
+        || !CU_add_test(pSuite, "xqc_test_ack_close_before_confirmed",
+                        xqc_test_ack_close_before_confirmed)
+        || !CU_add_test(pSuite, "xqc_test_ack_initial_dropped_after_discard",
+                        xqc_test_ack_initial_dropped_after_discard)
+        || !CU_add_test(pSuite, "xqc_test_ack_handshake_dropped_after_discard",
+                        xqc_test_ack_handshake_dropped_after_discard)
+        || !CU_add_test(pSuite, "xqc_test_ack_coalesced_after_discarded",
+                        xqc_test_ack_coalesced_after_discarded)
+        || !CU_add_test(pSuite,
+                        "xqc_test_ack_initial_kept_until_first_handshake",
+                        xqc_test_ack_initial_kept_until_first_handshake)
+        || !CU_add_test(pSuite, "xqc_test_ack_no_initial_after_first_handshake",
+                        xqc_test_ack_no_initial_after_first_handshake)
+        || !CU_add_test(pSuite,
+                        "xqc_test_ack_initial_discarded_on_handshake_probe",
+                        xqc_test_ack_initial_discarded_on_handshake_probe)
+        || !CU_add_test(pSuite,
+                        "xqc_test_ack_initial_acked_with_first_handshake",
+                        xqc_test_ack_initial_acked_with_first_handshake)
         || !CU_add_test(pSuite, "xqc_test_reno", xqc_test_reno)
         || !CU_add_test(pSuite, "xqc_test_reno_loss_ssthresh",
                         xqc_test_reno_loss_ssthresh)

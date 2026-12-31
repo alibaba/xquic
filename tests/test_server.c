@@ -787,6 +787,7 @@ xqc_server_send_previous_level_crypto(xqc_connection_t *conn,
     xqc_bool_t extend)
 {
     xqc_stream_t *stream = conn->crypto_stream[XQC_ENC_LEV_HSK];
+    xqc_send_queue_t *send_queue = conn->conn_send_queue;
     xqc_packet_out_t *packet_out;
     unsigned char payload = 0;
     uint64_t offset;
@@ -816,8 +817,13 @@ xqc_server_send_previous_level_crypto(xqc_connection_t *conn,
 
     packet_out->po_used_size += ret;
     xqc_long_packet_update_length(packet_out);
-    xqc_send_queue_move_to_high_pri(&packet_out->po_list,
-                                    conn->conn_send_queue);
+    /*
+     * ahead of the HANDSHAKE_DONE: the client discards its Handshake keys
+     * when the HANDSHAKE_DONE confirms the handshake, and then drops the
+     * Handshake packets (RFC 9001 Section 4.9.2)
+     */
+    xqc_send_queue_move_to_head(&packet_out->po_list,
+                                &send_queue->sndq_send_packets_high_pri);
     printf("[crypto-level-test]|sent:1|extend:%d|offset:%"PRIu64
            "|received_end:%"PRIu64"|\n", extend, offset,
            stream->stream_send_offset);

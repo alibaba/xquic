@@ -2499,9 +2499,14 @@ xqc_test_h3_peer_settings_batch(void)
         h3c->h3_conn_callbacks.h3_conn_peer_extern_settings_notify =
             xqc_h3_test_settings_notify;
 
+        /*
+         * The Set Dynamic Table Capacity instruction of a maximum of 32
+         * can't be written: this connection has no encoder stream.
+         */
         const unsigned char core_failure[] = {
             XQC_H3_FRM_SETTINGS, 0x04, 0x08, 1,
-            XQC_H3_SETTINGS_QPACK_MAX_TABLE_CAPACITY, 0,
+            XQC_H3_SETTINGS_QPACK_MAX_TABLE_CAPACITY,
+            32,
         };
         CU_ASSERT(xqc_h3_stream_process_control(h3s,
                   (unsigned char *)core_failure, sizeof(core_failure))
@@ -2509,6 +2514,44 @@ xqc_test_h3_peer_settings_batch(void)
         CU_ASSERT(XQC_CONN_ERR_CODE(conn->conn_err) == H3_INTERNAL_ERROR);
         CU_ASSERT(capture.calls == 0);
         CU_ASSERT((h3c->flags & XQC_H3_CONN_FLAG_SETTINGS_RECVED) == 0);
+        xqc_h3_ctrl_test_teardown(h3s, h3c, conn);
+    }
+
+    /*
+     * RFC 9204 Section 3.2.3: with a maximum of 0, before or in SETTINGS,
+     * the encoder sends no instruction, so SETTINGS succeeds without an
+     * encoder stream, and the capacity can't be raised.
+     */
+    {
+        xqc_connection_t *conn = NULL;
+        xqc_h3_conn_t    *h3c = NULL;
+        xqc_h3_stream_t  *h3s = xqc_h3_ctrl_test_setup(&conn, &h3c);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(h3s);
+        xqc_h3_test_settings_capture_t capture = {
+            .result = XQC_H3_SETTINGS_ACCEPT,
+        };
+        h3c->user_data = &capture;
+        h3c->h3_conn_callbacks.h3_conn_peer_extern_settings_notify
+            = xqc_h3_test_settings_notify;
+
+        const unsigned char zero_capacity[] = {
+            XQC_H3_FRM_SETTINGS,
+            0x02,
+            XQC_H3_SETTINGS_QPACK_MAX_TABLE_CAPACITY,
+            0,
+        };
+        CU_ASSERT(xqc_h3_conn_set_qpack_dtable_cap(h3c, 4096)
+                  == -XQC_QPACK_STATE_ERROR);
+        CU_ASSERT(xqc_h3_stream_process_control(h3s,
+                                                (unsigned char *)zero_capacity,
+                                                sizeof(zero_capacity))
+                  == sizeof(zero_capacity));
+        CU_ASSERT(conn->conn_err == 0);
+        CU_ASSERT(capture.calls == 1);
+        CU_ASSERT(h3c->peer_h3_conn_settings.qpack_dec_max_table_capacity == 0);
+        CU_ASSERT(xqc_h3_conn_set_qpack_dtable_cap(h3c, 4096)
+                  == -XQC_QPACK_STATE_ERROR);
+        CU_ASSERT(xqc_h3_conn_set_qpack_dtable_cap(h3c, 0) == XQC_OK);
         xqc_h3_ctrl_test_teardown(h3s, h3c, conn);
     }
 
@@ -2593,6 +2636,112 @@ xqc_test_h3_peer_settings_batch(void)
     xqc_h3_ctrl_test_teardown(h3s, h3c, conn);
 }
 
+/* the instructions that the encoder stream of h3c keeps unsent */
+static size_t
+xqc_h3_test_qenc_unsent(xqc_h3_conn_t *h3c, unsigned char *out, size_t cap)
+{
+    size_t           len = 0;
+    xqc_list_head_t *pos;
+
+    xqc_list_for_each(pos, &h3c->qenc_stream->send_buf)
+    {
+        xqc_list_buf_t *list_buf
+            = xqc_list_entry(pos, xqc_list_buf_t, list_head);
+        xqc_var_buf_t *buf = list_buf->buf;
+        size_t         n = buf->data_len - buf->consumed_len;
+
+        CU_ASSERT_FATAL(len + n <= cap);
+        memcpy(out + len, buf->data + buf->consumed_len, n);
+        len += n;
+    }
+    return len;
+}
+
+/*
+ * RFC 9204 Sections 3.2.3 and 4.5.1.1: SETTINGS_QPACK_MAX_TABLE_CAPACITY
+ * is a 62-bit integer, and the encoder derives MaxEntries from it. A
+ * maximum of 2^32 bytes or more, wider than the size_t of a 32-bit target,
+ * is valid: SETTINGS succeeds, the encoder sets the local capacity, and it
+ * encodes the Required Insert Count with the MaxEntries of that maximum.
+ */
+void
+xqc_test_h3_peer_qpack_capacity_above_4g(void)
+{
+    /* 2^32 is 0 in 32 bits, and 2^32 + 512 is 512 */
+    const uint64_t caps[] = {UINT64_C(1) << 32, (UINT64_C(1) << 32) + 512};
+    enum { FIELDS = 40 };
+
+    for (size_t i = 0; i < sizeof(caps) / sizeof(caps[0]); i++) {
+        xqc_connection_t *conn = NULL;
+        xqc_h3_conn_t    *h3c = NULL;
+        xqc_h3_stream_t  *h3s = xqc_h3_ctrl_test_setup(&conn, &h3c);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(h3s);
+
+        /* without 1-RTT keys, the encoder stream keeps what it writes */
+        xqc_stream_t *qenc = xqc_create_stream_with_conn(
+            conn, XQC_UNDEFINE_STREAM_ID, XQC_CLI_UNI, NULL, NULL);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(qenc);
+        h3c->qenc_stream = xqc_h3_stream_create(
+            h3c, qenc, XQC_H3_STREAM_TYPE_QPACK_ENCODER, NULL);
+        CU_ASSERT_PTR_NOT_NULL_FATAL(h3c->qenc_stream);
+
+        unsigned char  frame[32];
+        unsigned char *pos = frame + 2;
+        pos = xqc_put_varint(pos, XQC_H3_SETTINGS_QPACK_MAX_TABLE_CAPACITY);
+        pos = xqc_put_varint(pos, caps[i]);
+        pos = xqc_put_varint(pos, XQC_H3_SETTINGS_QPACK_BLOCKED_STREAMS);
+        pos = xqc_put_varint(pos, 16);
+        frame[0] = XQC_H3_FRM_SETTINGS;
+        frame[1] = (unsigned char)(pos - frame - 2);
+        CU_ASSERT(xqc_h3_stream_process_control(h3s, frame, pos - frame)
+                  == pos - frame);
+        CU_ASSERT(conn->conn_err == 0);
+        CU_ASSERT(h3c->peer_h3_conn_settings.qpack_dec_max_table_capacity
+                  == caps[i]);
+
+        /* the first instruction sets the local capacity */
+        unsigned char ins[2048];
+        size_t        ins_len = xqc_h3_test_qenc_unsent(h3c, ins, sizeof(ins));
+        xqc_ins_enc_ctx_t *ins_ctx = xqc_ins_encoder_ctx_create();
+        CU_ASSERT_FATAL(ins_ctx != NULL);
+        CU_ASSERT(xqc_ins_parse_encoder(ins, ins_len, ins_ctx) > 0);
+        CU_ASSERT(ins_ctx->state == XQC_INS_ES_STATE_FINISH);
+        CU_ASSERT(ins_ctx->type == XQC_INS_TYPE_ENC_SET_DTABLE_CAP);
+        CU_ASSERT(ins_ctx->capacity.value
+                  == h3c->local_h3_conn_settings.qpack_enc_max_table_capacity);
+        xqc_ins_encoder_ctx_free(ins_ctx);
+
+        /* a field section of new fields refers to the entries it inserts */
+        char              names[FIELDS][16];
+        xqc_http_header_t fields[FIELDS];
+        memset(fields, 0, sizeof(fields));
+        for (size_t f = 0; f < FIELDS; f++) {
+            snprintf(names[f], sizeof(names[f]), "x-%02u", (unsigned)f);
+            fields[f].name.iov_base = names[f];
+            fields[f].name.iov_len = strlen(names[f]);
+            fields[f].value.iov_base = "v";
+            fields[f].value.iov_len = 1;
+        }
+        xqc_http_headers_t hdrs = {fields, FIELDS, FIELDS, 0};
+        xqc_var_buf_t     *efs = xqc_var_buf_create(4096);
+        xqc_rep_ctx_t     *rep_ctx = xqc_rep_ctx_create(0);
+        CU_ASSERT_FATAL(efs != NULL && rep_ctx != NULL);
+        CU_ASSERT(xqc_qpack_enc_headers(h3c->qpack, 0, &hdrs, efs) == XQC_OK);
+        /* MaxEntries = floor(MaxTableCapacity / 32) */
+        CU_ASSERT(xqc_rep_decode_prefix(rep_ctx, (size_t)(caps[i] / 32), FIELDS,
+                                        efs->data, efs->data_len)
+                  > 0);
+        CU_ASSERT(xqc_rep_get_ric(rep_ctx) == FIELDS);
+        xqc_rep_ctx_free(rep_ctx);
+        xqc_var_buf_free(efs);
+
+        qenc->stream_flag |= XQC_STREAM_FLAG_DISCARDED;
+        xqc_h3_stream_destroy(h3c->qenc_stream);
+        h3c->qenc_stream = NULL;
+        xqc_destroy_stream(qenc);
+        xqc_h3_ctrl_test_teardown(h3s, h3c, conn);
+    }
+}
 
 void
 xqc_test_h3_settings_frame_boundaries(void)

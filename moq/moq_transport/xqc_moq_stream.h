@@ -63,6 +63,8 @@ xqc_moq_stream_t *xqc_moq_stream_create_with_transport(xqc_moq_session_t *sessio
 
 xqc_int_t xqc_moq_stream_close(xqc_moq_stream_t *moq_stream);
 
+void xqc_moq_stream_abandon(xqc_moq_stream_t *moq_stream);
+
 xqc_int_t xqc_moq_stream_write(xqc_moq_stream_t *moq_stream);
 
 void xqc_moq_stream_on_track_write(xqc_moq_stream_t *moq_stream, xqc_moq_track_t *track,

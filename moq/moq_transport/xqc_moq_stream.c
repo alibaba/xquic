@@ -118,6 +118,26 @@ xqc_moq_stream_close(xqc_moq_stream_t *moq_stream)
     return moq_stream->trans_ops.close(moq_stream->trans_stream);
 }
 
+/*
+ * Close a stream that was opened for an object that could not be written.
+ * One that has sent nothing is destroyed unannounced, so that the peer
+ * never learns of it and its stream ID goes to the next stream; its close
+ * callback frees moq_stream. One that has sent part of the object is
+ * reset, as a late object that is cancelled.
+ */
+void
+xqc_moq_stream_abandon(xqc_moq_stream_t *moq_stream)
+{
+    xqc_stream_t *quic_stream
+        = moq_stream->trans_ops.quic_stream(moq_stream->trans_stream);
+
+    if (quic_stream->stream_send_offset == 0) {
+        xqc_destroy_unannounced_stream(quic_stream);
+        return;
+    }
+    xqc_moq_stream_close(moq_stream);
+}
+
 xqc_int_t
 xqc_moq_stream_write(xqc_moq_stream_t *moq_stream)
 {

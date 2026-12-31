@@ -4,7 +4,7 @@
 #include "moq/moq_transport/xqc_moq_stream.h"
 #include "moq/cjson/cJSON.h"
 
-static void xqc_moq_catalog_on_create(xqc_moq_track_t *track);
+static xqc_int_t xqc_moq_catalog_on_create(xqc_moq_track_t *track);
 static void xqc_moq_catalog_on_destroy(xqc_moq_track_t *track);
 static void xqc_moq_catalog_on_subscribe(xqc_moq_session_t *session, uint64_t subscribe_id,
     xqc_moq_track_t *track, xqc_moq_subscribe_msg_t *msg);
@@ -316,6 +316,10 @@ xqc_moq_catalog_single_track_encode(cJSON *track_json, xqc_moq_track_t *track, x
         if (catalog->common_track_fields.track_namespace == NULL) {
             str_field_len = strlen(track->track_info.track_namespace) + 1;
             catalog->common_track_fields.track_namespace = (char *)xqc_malloc(str_field_len);
+            if (catalog->common_track_fields.track_namespace == NULL) {
+                ret = XQC_MOQ_CATALOG_ENCODE_INTERNAL_ERROR;
+                goto end;
+            }
             xqc_memcpy(catalog->common_track_fields.track_namespace, track->track_info.track_namespace, str_field_len);
         }
         catalog->common_track_fields.renderGroup == track->render_group;
@@ -452,6 +456,10 @@ xqc_moq_catalog_encode(xqc_moq_catalog_t *catalog, uint8_t *buf, size_t buf_cap,
     }
 
     char *catalog_json_string = cJSON_PrintUnformatted(catalog_json);
+    if (catalog_json_string == NULL) {
+        ret = XQC_MOQ_CATALOG_ENCODE_INTERNAL_ERROR;
+        goto end;
+    }
     size_t catalog_json_str_len = strlen(catalog_json_string) + 1;
     if (catalog_json_str_len > buf_cap) {
         *encoded_len = -1;
@@ -576,10 +584,19 @@ xqc_moq_write_catalog(xqc_moq_session_t *session, uint64_t subscribe_id, xqc_moq
     catalog.streaming_format = 1;
     size_t sfv_len = strlen(STREAMING_FORMAT_VERSION) + 1;
     catalog.streaming_format_version = xqc_calloc(1, sfv_len);
+    if (catalog.streaming_format_version == NULL) {
+        xqc_log(session->log, XQC_LOG_ERROR, "|malloc catalog error|");
+        return -XQC_EMALLOC;
+    }
     xqc_memcpy(catalog.streaming_format_version, STREAMING_FORMAT_VERSION, sfv_len);
     catalog.track_list_for_pub = &session->track_list_for_pub;
     size_t buf_cap = 4096;
     uint8_t *buf = xqc_malloc(buf_cap);
+    if (buf == NULL) {
+        xqc_log(session->log, XQC_LOG_ERROR, "|malloc catalog buf error|");
+        ret = -XQC_EMALLOC;
+        goto end;
+    }
     ret = xqc_moq_catalog_encode(&catalog, buf, buf_cap, &encoded_len);
     if (ret < 0) {
         xqc_log(session->log, XQC_LOG_ERROR, "|encode catalog error|ret:%d|", ret);
@@ -649,10 +666,10 @@ xqc_moq_subscribe_catalog(xqc_moq_session_t *session)
  * Catalog track ops
  */
 
-static void
+static xqc_int_t
 xqc_moq_catalog_on_create(xqc_moq_track_t *track)
 {
-    return;
+    return XQC_OK;
 }
 
 static void

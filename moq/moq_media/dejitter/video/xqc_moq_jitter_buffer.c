@@ -7,7 +7,14 @@ xqc_moq_jitter_buffer_create(xqc_log_t *log)
 {
     xqc_moq_jitter_buffer_t *jitter_buf_inst = 
         xqc_calloc(1, sizeof(xqc_moq_jitter_buffer_t));
+    if (jitter_buf_inst == NULL) {
+        return NULL;
+    }
     jitter_buf_inst->frame_buffer = xqc_moq_video_frame_buffer_create();
+    if (jitter_buf_inst->frame_buffer == NULL) {
+        xqc_free(jitter_buf_inst);
+        return NULL;
+    }
     jitter_buf_inst->log = log;
     return jitter_buf_inst;
 }

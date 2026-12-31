@@ -8,6 +8,8 @@
 #include "moq/moq_transport/xqc_moq_stream_webtransport.h"
 #include "moq/moq_transport/xqc_moq_subscribe.h"
 
+static void xqc_moq_session_destroy_streams(xqc_moq_session_t *session);
+
 void
 xqc_moq_init_alpn(xqc_engine_t *engine, xqc_conn_callbacks_t *conn_cbs, xqc_moq_transport_type_t transport_type)
 {
@@ -29,6 +31,10 @@ xqc_moq_session_create(void *conn, xqc_moq_user_session_t *user_session, xqc_moq
     xqc_int_t ret = 0;
     xqc_connection_t *quic_conn;
     xqc_moq_session_t *session = xqc_calloc(1, sizeof(*session));
+    if (session == NULL) {
+        user_session->session = NULL;
+        return NULL;
+    }
     session->user_session = user_session;
     session->transport_type = transport_type;
     session->role = role;
@@ -102,9 +108,53 @@ xqc_moq_session_create(void *conn, xqc_moq_user_session_t *user_session, xqc_moq
     return session;
 
 error:
+    if (session->ctl_stream != NULL) {
+        /*
+         * The transport stream stays with the connection: detach it from
+         * the control stream freed here, so that its callbacks ignore it.
+         */
+        xqc_moq_stream_t *ctl_stream = session->ctl_stream;
+        session->ctl_stream = NULL;
+        xqc_stream_set_user_data(
+            ctl_stream->trans_ops.quic_stream(ctl_stream->trans_stream), NULL);
+        xqc_moq_stream_destroy(ctl_stream);
+    }
     user_session->session = NULL;
     xqc_free(session);
     return NULL;
+}
+
+/*
+ * The connection destroys its streams before conn_close_notify, where the
+ * applications destroy the session. An application that destroys it while
+ * the connection still has streams leaves MoQ streams that refer to the
+ * session and to its tracks: free them with the session, and detach them
+ * from their transport streams, whose callbacks then ignore them. The
+ * control and datachannel streams end with the session, which is no
+ * protocol error.
+ */
+static void
+xqc_moq_session_destroy_streams(xqc_moq_session_t *session)
+{
+    xqc_list_head_t  *pos, *next;
+    xqc_stream_t     *stream;
+    xqc_moq_stream_t *moq_stream;
+
+    session->ctl_stream = NULL;
+    session->datachannel.ordered_stream = NULL;
+    xqc_list_for_each_safe(pos, next, &session->quic_conn->conn_all_streams)
+    {
+        stream = xqc_list_entry(pos, xqc_stream_t, all_stream_list);
+        moq_stream = stream->user_data;
+        if (stream->stream_if->stream_close_notify
+                != xqc_moq_quic_stream_callbacks.stream_close_notify
+            || moq_stream == NULL || moq_stream->session != session)
+        {
+            continue;
+        }
+        xqc_stream_set_user_data(stream, NULL);
+        xqc_moq_stream_destroy(moq_stream);
+    }
 }
 
 void
@@ -115,6 +165,8 @@ xqc_moq_session_destroy(xqc_moq_session_t *session)
     xqc_moq_track_t *track;
 
     xqc_log(session->log, XQC_LOG_INFO, "|session destroy begin|");
+
+    xqc_moq_session_destroy_streams(session);
 
     xqc_list_for_each_safe(pos, next, &session->local_subscribe_list) {
         subscribe = xqc_list_entry(pos, xqc_moq_subscribe_t, list_member);

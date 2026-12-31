@@ -98,11 +98,22 @@ xqc_moq_quic_stream_create_notify(xqc_stream_t *stream, void *user_data)
     return XQC_OK;
 }
 
+/*
+ * A transport stream has no MoQ stream once the creation of its session
+ * failed (xqc_moq_session_create()): its callbacks ignore it, and drop
+ * what it receives. A MoQ stream has no transport stream yet while
+ * xqc_moq_stream_create_with_transport() creates it: a transport stream
+ * that fails to be created there and is closed leaves the MoQ stream to
+ * that function, which frees it.
+ */
 static xqc_int_t
 xqc_moq_quic_stream_close_notify(xqc_stream_t *stream, void *user_data)
 {
     xqc_moq_stream_t *moq_stream = (xqc_moq_stream_t*)user_data;
 
+    if (moq_stream == NULL || moq_stream->trans_stream == NULL) {
+        return XQC_OK;
+    }
     xqc_moq_stream_destroy(moq_stream);
     return XQC_OK;
 }
@@ -118,6 +129,9 @@ xqc_moq_quic_stream_write_notify(xqc_stream_t *stream, void *user_data)
 {
     xqc_int_t ret = 0;
     xqc_moq_stream_t *moq_stream = (xqc_moq_stream_t *) user_data;
+    if (moq_stream == NULL) {
+        return XQC_OK;
+    }
     ret = xqc_moq_stream_write(moq_stream);
     if (ret < 0) {
         xqc_log(moq_stream->session->log, XQC_LOG_ERROR, "|xqc_moq_stream_write error|ret:%d|", ret);
@@ -150,6 +164,11 @@ xqc_moq_quic_stream_read_notify(xqc_stream_t *stream, void *user_data)
             DEBUG_PRINTF("0x%x ", buff[i]);
         }
         DEBUG_PRINTF("\n");*/
+
+        /* the data of a detached transport stream is dropped */
+        if (moq_stream == NULL) {
+            continue;
+        }
 
         ret = xqc_moq_stream_process(moq_stream, buff, read, fin);
         if (ret < 0) {

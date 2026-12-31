@@ -8,7 +8,9 @@ xqc_moq_msg_write(xqc_moq_session_t *session, xqc_moq_stream_t *stream, xqc_moq_
 {
     xqc_int_t encode_len = 0;
     xqc_int_t ret = 0;
-    
+    size_t    write_buf_cap;
+    uint8_t  *write_buf;
+
     if (session == NULL || stream == NULL || msg_base == NULL) {
         return -XQC_EPARAM;
     }
@@ -20,14 +22,23 @@ xqc_moq_msg_write(xqc_moq_session_t *session, xqc_moq_stream_t *stream, xqc_moq_
 
     /* Last send not finished */
     if (stream->write_buf_processed != stream->write_buf_len) {
-        stream->write_buf_cap += encode_len;
+        write_buf_cap = stream->write_buf_cap + encode_len;
     } else {
-        stream->write_buf_cap = encode_len;
+        write_buf_cap = encode_len;
         stream->write_buf_processed = 0;
         stream->write_buf_len = 0;
     }
 
-    stream->write_buf = xqc_realloc(stream->write_buf, stream->write_buf_cap);
+    /* a buffer that cannot grow keeps the bytes not sent yet */
+    write_buf = xqc_realloc(stream->write_buf, write_buf_cap);
+    if (write_buf == NULL) {
+        xqc_log(session->log, XQC_LOG_ERROR,
+                "|realloc write buf error|cap:%uz|", write_buf_cap);
+        return -XQC_EMALLOC;
+    }
+    stream->write_buf = write_buf;
+    stream->write_buf_cap = write_buf_cap;
+
     ret = msg_base->encode(msg_base, stream->write_buf + stream->write_buf_len, stream->write_buf_cap - stream->write_buf_len);
     if (ret < 0) {
         xqc_log(session->log, XQC_LOG_ERROR, "|encode msg error|ret:%d|", ret);

@@ -142,6 +142,18 @@ void xqc_test_ack_delay(void);
 void xqc_test_ack_delay_clock_backwards(void);
 
 /*
+ * The congestion window is 64-bit: a CUBIC window above 2^32 bytes is
+ * compared whole, not by its low 32 bits, when deciding whether a packet
+ * fits, whether the path is cwnd-limited and whether it is
+ * application-limited.
+ */
+void xqc_test_send_ctl_can_send_window(void);
+void xqc_test_send_ctl_can_send_window_above_4g(void);
+void xqc_test_send_ctl_cwnd_limited_window_above_4g(void);
+void xqc_test_send_ctl_slow_start_cwnd_limited_near_4g(void);
+void xqc_test_send_ctl_schedule_bytes_above_4g(void);
+
+/*
  * RFC 9002 Appendix A.9: a PTO re-arms the loss detection timer, also when
  * the deadline it computes has already passed.
  */

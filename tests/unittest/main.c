@@ -1717,6 +1717,18 @@ main(int argc, char *argv[])
                         xqc_test_ack_delay_clock_backwards)
         || !CU_add_test(pSuite, "xqc_test_cubic_clock_backwards",
                         xqc_test_cubic_clock_backwards)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_can_send_window",
+                        xqc_test_send_ctl_can_send_window)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_can_send_window_above_4g",
+                        xqc_test_send_ctl_can_send_window_above_4g)
+        || !CU_add_test(pSuite,
+                        "xqc_test_send_ctl_cwnd_limited_window_above_4g",
+                        xqc_test_send_ctl_cwnd_limited_window_above_4g)
+        || !CU_add_test(pSuite,
+                        "xqc_test_send_ctl_slow_start_cwnd_limited_near_4g",
+                        xqc_test_send_ctl_slow_start_cwnd_limited_near_4g)
+        || !CU_add_test(pSuite, "xqc_test_send_ctl_schedule_bytes_above_4g",
+                        xqc_test_send_ctl_schedule_bytes_above_4g)
         || !CU_add_test(pSuite, "xqc_test_send_ctl_pto_rearm",
                         xqc_test_send_ctl_pto_rearm)
         || !CU_add_test(pSuite, "xqc_test_send_ctl_pto_rearm_past_deadline",

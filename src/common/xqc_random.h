@@ -27,6 +27,9 @@ typedef struct xqc_random_generator_s {
     size_t                  rand_buf_size;     /* total buffer size */
     xqc_str_t               rand_buf;          /* buffer for random bytes*/
 
+    /* getrandom() is missing or refused: read rand_fd */
+    xqc_bool_t use_dev_urandom;
+
     xqc_log_t              *log;
 #ifdef XQC_SYS_WINDOWS
     HCRYPTPROV              hProvider;

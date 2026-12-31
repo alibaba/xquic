@@ -143,6 +143,13 @@ if(CMAKE_SYSTEM_NAME MATCHES "Windows")
     add_definitions(-DXQC_SYS_WINDOWS=1)
 endif()
 
+# getrandom(): Linux 3.17, glibc 2.25, musl 1.1.20, Android API 28, FreeBSD 12
+include(CheckSymbolExists)
+check_symbol_exists(getrandom "sys/random.h" XQC_HAVE_GETRANDOM)
+if(XQC_HAVE_GETRANDOM)
+    add_definitions(-DXQC_HAVE_GETRANDOM=1)
+endif()
+
 
 # configure file
 configure_file (

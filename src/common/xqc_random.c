@@ -18,6 +18,14 @@
 #include <unistd.h>
 #endif
 
+#ifdef XQC_HAVE_GETRANDOM
+#include <sys/random.h>
+#endif
+
+#ifndef O_CLOEXEC
+#define O_CLOEXEC 0
+#endif
+
 #define XQC_RANDOM_BUFFER_SIZE 4096
 
 long xqc_random(void) {
@@ -84,6 +92,37 @@ xqc_random_generator_destroy(xqc_random_generator_t *rand_gen)
     xqc_free(rand_gen);
 }
 
+#ifdef XQC_HAVE_GETRANDOM
+/*
+ * Fill rand_buf with getrandom(), which needs no file descriptor and so
+ * works without /dev, e.g. in a chroot, and when none is left to open.
+ * Returns the bytes written, fewer than the buffer size if the kernel does
+ * not have it (before Linux 3.17) or refuses it.
+ */
+static size_t
+xqc_random_fill_getrandom(xqc_random_generator_t *rand_gen)
+{
+    size_t  total_read = 0;
+    ssize_t bytes_read;
+
+    while (total_read < rand_gen->rand_buf_size) {
+        bytes_read = getrandom(rand_gen->rand_buf.data + total_read,
+                               rand_gen->rand_buf_size - total_read, 0);
+        if (bytes_read > 0) {
+            total_read += bytes_read;
+
+        } else if (bytes_read == -1 && errno == EINTR) {
+            continue;
+
+        } else {
+            break;
+        }
+    }
+
+    return total_read;
+}
+#endif
+
 xqc_int_t
 xqc_get_random(xqc_random_generator_t *rand_gen, u_char *buf, size_t need_len)
 {
@@ -95,15 +134,27 @@ xqc_get_random(xqc_random_generator_t *rand_gen, u_char *buf, size_t need_len)
         || rand_gen->rand_buf.len - (size_t)rand_gen->rand_buf_offset <= need_len) {
 
         /* not enough in rand_buf */
-        if (rand_gen->rand_fd == -1) {
-            rand_gen->rand_fd = open("/dev/urandom", O_RDONLY|O_NONBLOCK);
+        total_read = 0;
+
+#ifdef XQC_HAVE_GETRANDOM
+        if (!rand_gen->use_dev_urandom) {
+            total_read = xqc_random_fill_getrandom(rand_gen);
+            if (total_read < rand_gen->rand_buf_size) {
+                /* not on this kernel: read /dev/urandom from now on */
+                rand_gen->use_dev_urandom = XQC_TRUE;
+                total_read = 0;
+            }
+        }
+#endif
+
+        if (total_read == 0 && rand_gen->rand_fd == -1) {
+            rand_gen->rand_fd
+                = open("/dev/urandom", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
             if (rand_gen->rand_fd == -1) {
                 xqc_log(rand_gen->log, XQC_LOG_WARN, "|random|can not open /dev/urandom|\n");
                 return XQC_ERROR;
             }
         }
-
-        total_read = 0;
 
         while (total_read < rand_gen->rand_buf_size) {
 

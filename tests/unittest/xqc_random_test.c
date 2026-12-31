@@ -27,12 +27,41 @@ xqc_test_get_random()
     int ret = xqc_get_random(rand_gen, buf, 1024);
 
     CU_ASSERT(ret == XQC_OK);
+#ifdef XQC_HAVE_GETRANDOM
+    /* getrandom() gave the bytes: no descriptor is kept open */
+    CU_ASSERT(rand_gen->rand_fd == -1);
+#endif
+    xqc_random_generator_destroy(rand_gen);
+}
+
+/*
+ * Without getrandom(), the bytes come from /dev/urandom, whose descriptor
+ * a program that the application executes does not inherit.
+ */
+void
+xqc_test_get_random_dev_urandom(void)
+{
+    u_char                  buf[1024];
+    xqc_random_generator_t *rand_gen;
+    xqc_log_t               log;
+    int                     flags;
+
+    rand_gen = xqc_random_generator_create(&log);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(rand_gen);
+    rand_gen->use_dev_urandom = XQC_TRUE;
+
+    CU_ASSERT(xqc_get_random(rand_gen, buf, sizeof(buf)) == XQC_OK);
+    CU_ASSERT_FATAL(rand_gen->rand_fd != -1);
+    flags = fcntl(rand_gen->rand_fd, F_GETFD);
+    CU_ASSERT(flags != -1 && (flags & FD_CLOEXEC));
+
     xqc_random_generator_destroy(rand_gen);
 }
 
 /*
  * Make rand_gen read its next bytes from a source at its end: its buffer
- * is used up, and its descriptor is a pipe without writer.
+ * is used up, it reads a descriptor instead of calling getrandom(), and its
+ * descriptor is a pipe without writer.
  */
 void
 xqc_test_random_source_ends(xqc_random_generator_t *rand_gen)
@@ -47,6 +76,7 @@ xqc_test_random_source_ends(xqc_random_generator_t *rand_gen)
     }
     rand_gen->rand_fd = fds[0];
     rand_gen->rand_buf_offset = rand_gen->rand_buf.len;
+    rand_gen->use_dev_urandom = XQC_TRUE;
 }
 
 /*
@@ -94,7 +124,7 @@ xqc_test_random_set_event_timer(xqc_msec_t wake_after, void *engine_user_data)
 /*
  * The connection hash tables of an engine are keyed with random bytes.
  * Without them, the engine is not created. No descriptor is free under the
- * file limit, so /dev/urandom cannot be opened.
+ * file limit: /dev/urandom cannot be opened, while getrandom() needs none.
  */
 void
 xqc_test_engine_create_random_error(void)
@@ -128,7 +158,11 @@ xqc_test_engine_create_random_error(void)
                                &tcbs, NULL);
     CU_ASSERT(setrlimit(RLIMIT_NOFILE, &saved) == 0);
 
+#ifdef XQC_HAVE_GETRANDOM
+    CU_ASSERT_PTR_NOT_NULL(engine);
+#else
     CU_ASSERT_PTR_NULL(engine);
+#endif
     if (engine != NULL) {
         xqc_engine_destroy(engine);
     }

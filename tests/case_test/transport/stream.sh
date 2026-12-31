@@ -254,10 +254,10 @@ case_transport_stream_reset_stream_when_receiving()
 {
 local first_close reset final errlog
 
-case_test_start_server ${SERVER_BIN} -l d -e > /dev/null
+# The case 21 server acknowledges every packet at once, so the client gets
+# the ACK of its last request packet before the response it closes on.
+case_test_start_server ${SERVER_BIN} -l d -e -x 21 > /dev/null
 rm -f test_session tp_localhost xqc_token
-
-grep_err_log|grep -a -v stream
 
 
 clear_log

@@ -1299,7 +1299,14 @@ process:
         goto after_process;
     }
 
+    /*
+     * RFC 9000 Section 10.2: a closing connection sends only
+     * CONNECTION_CLOSE, and a draining one nothing, so a datagram from a
+     * new peer address starts no validation of the address, whose
+     * PATH_CHALLENGE would go out at once.
+     */
     if (engine->eng_type == XQC_ENGINE_SERVER
+        && conn->conn_state < XQC_CONN_STATE_CLOSING
         && xqc_conn_is_handshake_confirmed(conn)
         && conn->rcv_pkt_stats.conn_authenticated_pkts
            != rebinding_authenticated_pkts_before

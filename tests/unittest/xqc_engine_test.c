@@ -602,6 +602,139 @@ xqc_test_rebinding_sender_error_clears_candidate()
 }
 
 
+/* how the connection of the rebinding tests of a test pair goes on */
+typedef enum {
+    XQC_TEST_REBINDING_OPEN,        /* it stays open */
+    XQC_TEST_REBINDING_LOCAL_CLOSE, /* the server closes it */
+    XQC_TEST_REBINDING_PEER_CLOSE,  /* the client closes it */
+} xqc_test_rebinding_close_t;
+
+/*
+ * The client of a test pair sends a PING, or its CONNECTION_CLOSE when it
+ * closes the connection, and the server gets it from another port of the
+ * client's address, as after a NAT rebinding: on the open connection, once
+ * the server has closed the connection itself, its CONNECTION_CLOSE lost,
+ * or with the CONNECTION_CLOSE, which makes it drain. Returns the number
+ * of datagrams that the server wrote then, and in validating whether it
+ * started to validate the new address.
+ */
+static size_t
+xqc_test_rebinding_pair_run(xqc_test_rebinding_close_t how,
+                            xqc_bool_t                *validating)
+{
+    xqc_conn_settings_t settings;
+    xqc_test_pair_t    *pair;
+    xqc_connection_t   *client;
+    xqc_connection_t   *server;
+    struct sockaddr_in  src;
+    size_t              written;
+
+    memset(&settings, 0, sizeof(settings));
+    settings.proto_version = XQC_VERSION_V1;
+    pair = xqc_test_pair_connect(&settings);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(pair);
+    client = pair->client.conn;
+    server = pair->server.conn;
+
+    if (how == XQC_TEST_REBINDING_LOCAL_CLOSE) {
+        CU_ASSERT_FATAL(
+            xqc_conn_close(pair->server.engine, &server->scid_set.user_scid)
+            == XQC_OK);
+        xqc_engine_main_logic(pair->server.engine);
+        CU_ASSERT_FATAL(server->conn_state == XQC_CONN_STATE_CLOSING);
+        CU_ASSERT_FATAL(pair->server.out_cnt == 1);
+        pair->server.out_cnt = 0;
+    }
+
+    if (how == XQC_TEST_REBINDING_PEER_CLOSE) {
+        CU_ASSERT_FATAL(
+            xqc_conn_close(pair->client.engine, &client->scid_set.user_scid)
+            == XQC_OK);
+        xqc_engine_main_logic(pair->client.engine);
+
+    } else {
+        CU_ASSERT_FATAL(xqc_conn_send_ping(pair->client.engine,
+                                           &client->scid_set.user_scid, NULL)
+                        == XQC_OK);
+    }
+    CU_ASSERT_FATAL(pair->client.out_cnt >= 1);
+
+    src = pair->client.addr;
+    src.sin_port = htons(ntohs(src.sin_port) + 100);
+    for (size_t i = 0; i < pair->client.out_cnt; i++) {
+        xqc_engine_packet_process(
+            pair->server.engine, pair->client.out[i].buf,
+            pair->client.out[i].len, (struct sockaddr *)&pair->server.addr,
+            sizeof(pair->server.addr), (struct sockaddr *)&src, sizeof(src),
+            xqc_monotonic_timestamp(), &pair->server);
+    }
+    pair->client.out_cnt = 0;
+    xqc_engine_finish_recv(pair->server.engine);
+
+    CU_ASSERT_PTR_NOT_NULL_FATAL(pair->server.conn);
+    if (how == XQC_TEST_REBINDING_LOCAL_CLOSE) {
+        CU_ASSERT(server->conn_state == XQC_CONN_STATE_CLOSING);
+
+    } else if (how == XQC_TEST_REBINDING_PEER_CLOSE) {
+        CU_ASSERT(server->conn_state == XQC_CONN_STATE_DRAINING);
+    }
+    written = pair->server.out_cnt;
+    *validating
+        = server->conn_initial_path->rebinding.state != XQC_REBINDING_IDLE;
+
+    xqc_test_pair_destroy(pair);
+    return written;
+}
+
+/*
+ * RFC 9000 Section 9.3: a server that gets a packet of an open connection
+ * from a new address of the client validates the address with a
+ * PATH_CHALLENGE, which it sends at once.
+ */
+void
+xqc_test_rebinding_open_conn_validates(void)
+{
+    xqc_bool_t validating = XQC_FALSE;
+
+    CU_ASSERT(xqc_test_rebinding_pair_run(XQC_TEST_REBINDING_OPEN, &validating)
+              >= 1);
+    CU_ASSERT_TRUE(validating);
+}
+
+/*
+ * RFC 9000 Section 10.2.1: a closing endpoint sends only CONNECTION_CLOSE.
+ * A closing server that gets a PING from a new address of the client
+ * answers it with one more CONNECTION_CLOSE, and starts no validation of
+ * the address.
+ */
+void
+xqc_test_rebinding_closing_conn_sends_close_only(void)
+{
+    xqc_bool_t validating = XQC_TRUE;
+
+    CU_ASSERT_EQUAL(xqc_test_rebinding_pair_run(XQC_TEST_REBINDING_LOCAL_CLOSE,
+                                                &validating),
+                    1);
+    CU_ASSERT_FALSE(validating);
+}
+
+/*
+ * RFC 9000 Section 10.2.2: "an endpoint in the draining state MUST NOT send
+ * any packets", but for the single CONNECTION_CLOSE that it may send first.
+ * A server that gets the CONNECTION_CLOSE of the client from a new address
+ * of the client starts no validation of the address.
+ */
+void
+xqc_test_rebinding_draining_conn_sends_close_only(void)
+{
+    xqc_bool_t validating = XQC_TRUE;
+
+    CU_ASSERT(
+        xqc_test_rebinding_pair_run(XQC_TEST_REBINDING_PEER_CLOSE, &validating)
+        <= 1);
+    CU_ASSERT_FALSE(validating);
+}
+
 /* the PATH_CHALLENGE frames of a candidate: its address and MTU probes */
 #define XQC_TEST_REBINDING_PROBES (2 + XQC_REBINDING_MAX_MTU_PROBE_RETRIES)
 

@@ -481,6 +481,14 @@ main(int argc, char *argv[])
         || !CU_add_test(pSuite,
                         "xqc_test_rebinding_response_mismatch_preserves_state",
                         xqc_test_rebinding_response_mismatch_preserves_state)
+        || !CU_add_test(pSuite, "xqc_test_rebinding_open_conn_validates",
+                        xqc_test_rebinding_open_conn_validates)
+        || !CU_add_test(pSuite,
+                        "xqc_test_rebinding_closing_conn_sends_close_only",
+                        xqc_test_rebinding_closing_conn_sends_close_only)
+        || !CU_add_test(pSuite,
+                        "xqc_test_rebinding_draining_conn_sends_close_only",
+                        xqc_test_rebinding_draining_conn_sends_close_only)
         || !CU_add_test(pSuite,
                         "xqc_test_rebinding_sender_error_clears_candidate",
                         xqc_test_rebinding_sender_error_clears_candidate)

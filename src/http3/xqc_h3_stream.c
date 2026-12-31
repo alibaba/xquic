@@ -1048,6 +1048,29 @@ xqc_h3_stream_process_request(xqc_h3_stream_t *h3s, unsigned char *data, size_t 
                 processed += read;
                 pctx->frame.consumed_len += read;
 
+                /*
+                 * RFC 9204 Section 2.1.2: a field section that refers to no
+                 * dynamic table entry has a Required Insert Count of 0. A
+                 * HEADERS frame that ends before a whole field line refers
+                 * to none, so a larger Required Insert Count is refused
+                 * (Section 2.2.1) instead of waiting for entries that no
+                 * byte of the frame is left to use.
+                 */
+                if (pctx->frame.consumed_len == pctx->frame.len
+                    && hdrs->count == 0
+                    && xqc_qpack_get_req_rqrd_insert_cnt(h3s->ctx) > 0)
+                {
+                    xqc_log(h3s->log, XQC_LOG_ERROR,
+                            "|field section without field line|"
+                            "stream_id:%ui|ric:%ui|",
+                            h3s->stream_id,
+                            xqc_qpack_get_req_rqrd_insert_cnt(h3s->ctx));
+                    xqc_h3_frm_reset_pctx(pctx);
+                    XQC_H3_CONN_ERR(h3s->h3c, QPACK_DECOMPRESSION_FAILED,
+                                    -XQC_QPACK_DECODER_ERROR);
+                    return -XQC_QPACK_DECODER_ERROR;
+                }
+
                 /* decode blocked, shall wait for dynamic table entries from encoder stream */
                 if (blocked) {
                     /* shall not block again */

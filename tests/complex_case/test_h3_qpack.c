@@ -1,13 +1,22 @@
 /**
  * @copyright Copyright (c) 2026, Alibaba Group Holding Limited
  *
- * Complex case for HTTP/3 QPACK over a real in-process client/server pair:
- * a request whose HEADERS is blocked behind a flow-control-throttled QPACK
- * encoder stream, is aborted by the client while blocked so the transport
- * stream closes underneath the surviving h3 stream, and is then rejected
- * for exceeding the field-section limit once the encoder instruction
- * finally arrives. The server must destroy the rejected h3 stream without
- * touching the dead transport stream, and the connection must stay usable.
+ * Complex cases for HTTP/3 QPACK over a real in-process client/server pair.
+ *
+ * blocked-reject-after-close: a request whose HEADERS is blocked behind a
+ * flow-control-throttled QPACK encoder stream, is aborted by the client
+ * while blocked so the transport stream closes underneath the surviving h3
+ * stream, and is then rejected for exceeding the field-section limit once
+ * the encoder instruction finally arrives. The server must destroy the
+ * rejected h3 stream without touching the dead transport stream, and the
+ * connection must stay usable.
+ *
+ * blocked-section-decoded: a request blocked behind the throttled encoder
+ * stream is decoded and answered once the insert instruction arrives.
+ *
+ * prefix-only-section: a request whose HEADERS frame holds only a field
+ * section prefix with a Required Insert Count above 0 closes the connection
+ * with QPACK_DECOMPRESSION_FAILED instead of blocking.
  */
 #include <arpa/inet.h>
 #include <poll.h>
@@ -62,7 +71,24 @@ typedef struct {
         }                                                                \
     } while (0)
 
+/* the throttled client encoder stream, and the windows it had */
+typedef struct {
+    xqc_stream_t *enc;
+    xqc_stream_t *svr_enc;
+    uint64_t      window;
+    uint64_t      svr_window;
+} hq_throttle_t;
+
 static char hq_pad_value[HQ_PAD_VALUE_LEN];
+
+/* a request: four pseudo headers, then a header to insert */
+static xqc_http_header_t hq_fields[] = {
+    {.name = {(void *)":method", 7}, .value = {(void *)"GET", 3}},
+    {.name = {(void *)":scheme", 7}, .value = {(void *)"https", 5}},
+    {.name = {(void *)":authority", 10}, .value = {(void *)"localhost", 9}},
+    {.name = {(void *)":path", 5}, .value = {(void *)"/", 1}},
+    {.name = {(void *)"x-pad", 5}, .value = {hq_pad_value, HQ_PAD_VALUE_LEN}},
+};
 
 static int
 hq_accept(xqc_engine_t *engine, xqc_connection_t *conn,
@@ -238,47 +264,122 @@ hq_pump_pass(hq_endpoint_t *client, hq_endpoint_t *server,
     }
 }
 
+/*
+ * Start both engines and connect the client, then wait until the client's
+ * encoder knows the server's dynamic table capacity, so that it can insert
+ * the fields of hq_fields.
+ */
 static int
-hq_blocked_reject_after_close(void)
+hq_connect(hq_endpoint_t *client, hq_endpoint_t *server, const xqc_cid_t **cid)
 {
-    hq_endpoint_t client, server;
-    xqc_complex_case_engine_t *engines[] = {&client.base, &server.base};
-    xqc_conn_ssl_config_t ssl = {0};
-    xqc_h3_stream_t *h3s;
-    xqc_stream_t *enc, *ts, *svr_enc;
-    uint64_t window, sid, svr_enc_window;
-    xqc_usec_t dl;
-    int rc = 1, i;
+    xqc_complex_case_engine_t *engines[] = {&client->base, &server->base};
+    xqc_conn_ssl_config_t      ssl = {0};
+    xqc_usec_t                 dl;
 
-    memset(&client, 0, sizeof(client));
-    memset(&server, 0, sizeof(server));
+    memset(client, 0, sizeof(*client));
+    memset(server, 0, sizeof(*server));
     memset(hq_pad_value, 'a', sizeof(hq_pad_value));
-    client.base.socket.fd = server.base.socket.fd = -1;
-    HQ_CHECK(hq_engine_init(&server, XQC_ENGINE_SERVER) == 0);
-    HQ_CHECK(hq_engine_init(&client, XQC_ENGINE_CLIENT) == 0);
+    client->base.socket.fd = server->base.socket.fd = -1;
+    HQ_CHECK(hq_engine_init(server, XQC_ENGINE_SERVER) == 0);
+    HQ_CHECK(hq_engine_init(client, XQC_ENGINE_CLIENT) == 0);
 
-    const xqc_cid_t *cid = xqc_h3_connect(client.base.engine,
-        &client.base.engine->default_conn_settings, NULL, 0, "localhost", 0,
-        &ssl, (struct sockaddr *)&server.base.local, server.base.locallen,
-        &client);
-    HQ_CHECK(cid != NULL);
+    *cid = xqc_h3_connect(
+        client->base.engine, &client->base.engine->default_conn_settings, NULL,
+        0, "localhost", 0, &ssl, (struct sockaddr *)&server->base.local,
+        server->base.locallen, client);
+    HQ_CHECK(*cid != NULL);
     dl = HQ_WAIT_DEADLINE;
-    for (i = 0; (!client.h3 || !server.h3)
-         && xqc_complex_case_now_us() < dl; i++) {
+    while ((!client->h3 || !server->h3) && xqc_complex_case_now_us() < dl) {
         xqc_complex_case_pump(engines, 2, 10);
     }
-    HQ_CHECK(client.h3 && server.h3);
+    HQ_CHECK(client->h3 && server->h3);
 
-    /* wait until the client's encoder knows the peer's dynamic table capacity */
     dl = HQ_WAIT_DEADLINE;
-    for (i = 0; client.h3->peer_h3_conn_settings
-         .qpack_dec_max_table_capacity == XQC_H3_SETTINGS_UNSET
-         && xqc_complex_case_now_us() < dl; i++)
+    while (client->h3->peer_h3_conn_settings.qpack_dec_max_table_capacity
+               == XQC_H3_SETTINGS_UNSET
+           && xqc_complex_case_now_us() < dl)
     {
         xqc_complex_case_pump(engines, 2, 10);
     }
-    HQ_CHECK(client.h3->peer_h3_conn_settings.qpack_dec_max_table_capacity
-        != XQC_H3_SETTINGS_UNSET);
+    HQ_CHECK(client->h3->peer_h3_conn_settings.qpack_dec_max_table_capacity
+             != XQC_H3_SETTINGS_UNSET);
+    return 0;
+
+fail:
+    return -1;
+}
+
+/*
+ * Throttle the client encoder stream as if the peer had advertised a tiny
+ * initial_max_stream_data_uni: only the first HQ_THROTTLE_WINDOW bytes
+ * (stream type prefix plus a partial insert instruction) go out, so that a
+ * request that refers to the entry blocks on the server until
+ * hq_release_encoder() releases the rest.
+ *
+ * Make the server refuse every MAX_STREAM_DATA grant for the encoder
+ * stream: with a zero receive-window allowance the DATA_BLOCKED handler can
+ * never raise the limit, so the throttle holds for the whole lifetime of
+ * the blocked request. Clamping the client window alone is not enough,
+ * because xqc_engine_packet_process may run the main logic (and thus send)
+ * before the caller can re-apply it.
+ */
+static int
+hq_throttle_encoder(hq_endpoint_t *client, hq_endpoint_t *server,
+                    hq_throttle_t *t)
+{
+    xqc_usec_t dl;
+
+    t->enc = client->h3->qenc_stream->stream;
+    t->window = t->enc->stream_flow_ctl.fc_max_stream_data_can_send;
+    t->enc->stream_flow_ctl.fc_max_stream_data_can_send = HQ_THROTTLE_WINDOW;
+
+    t->svr_enc = NULL;
+    dl = HQ_WAIT_DEADLINE;
+    while (t->svr_enc == NULL && xqc_complex_case_now_us() < dl) {
+        t->svr_enc = xqc_find_stream_by_id(t->enc->stream_id,
+                                           server->h3->conn->streams_hash);
+        if (t->svr_enc == NULL) {
+            hq_pump_pass(client, server, t->enc, HQ_THROTTLE_WINDOW);
+        }
+    }
+    HQ_CHECK(t->svr_enc != NULL);
+    t->svr_window = t->svr_enc->stream_flow_ctl.fc_stream_recv_window_size;
+    t->svr_enc->stream_flow_ctl.fc_stream_recv_window_size = 0;
+    return 0;
+
+fail:
+    return -1;
+}
+
+/*
+ * Release the rest of the insert instruction. The connection may have gone
+ * idle meanwhile, and then the engine no longer schedules its write loop on
+ * its own: re-arm the encoder stream to put the connection back onto the
+ * active queue, otherwise the buffered insert instruction never goes out
+ * and the server stays blocked forever.
+ */
+static void
+hq_release_encoder(hq_throttle_t *t)
+{
+    t->enc->stream_flow_ctl.fc_max_stream_data_can_send = t->window;
+    t->enc->stream_flag &= ~XQC_STREAM_FLAG_DATA_BLOCKED;
+    t->svr_enc->stream_flow_ctl.fc_stream_recv_window_size = t->svr_window;
+    xqc_stream_ready_to_write(t->enc);
+}
+
+static int
+hq_blocked_reject_after_close(void)
+{
+    hq_endpoint_t    client, server;
+    hq_throttle_t    throttle;
+    const xqc_cid_t *cid;
+    xqc_h3_stream_t *h3s;
+    xqc_stream_t    *enc, *ts;
+    uint64_t         sid;
+    xqc_usec_t       dl;
+    int              rc = 1, i;
+
+    HQ_CHECK(hq_connect(&client, &server, &cid) == 0);
 
     /*
      * Enforce a small field-section limit at decode time only; the value
@@ -287,51 +388,16 @@ hq_blocked_reject_after_close(void)
      */
     server.h3->local_h3_conn_settings.max_field_section_size = HQ_FIELD_LIMIT;
 
-    /*
-     * Throttle the client encoder stream as if the peer had advertised a
-     * tiny initial_max_stream_data_uni: only the first HQ_THROTTLE_WINDOW
-     * bytes (stream type prefix plus a partial insert instruction) go out
-     * with the request; the rest is released after the request stream has
-     * closed on the server.
-     */
-    enc = client.h3->qenc_stream->stream;
-    window = enc->stream_flow_ctl.fc_max_stream_data_can_send;
-    enc->stream_flow_ctl.fc_max_stream_data_can_send = HQ_THROTTLE_WINDOW;
-
-    /*
-     * Make the server refuse every MAX_STREAM_DATA grant for the encoder
-     * stream: with a zero receive-window allowance the DATA_BLOCKED
-     * handler can never raise the limit, so the throttle holds for the
-     * whole lifetime of the blocked request. Clamping the client window
-     * alone is not enough, because xqc_engine_packet_process may run the
-     * main logic (and thus send) before the caller can re-apply it.
-     */
-    svr_enc = NULL;
-    dl = HQ_WAIT_DEADLINE;
-    for (i = 0; svr_enc == NULL && xqc_complex_case_now_us() < dl; i++) {
-        svr_enc = xqc_find_stream_by_id(enc->stream_id,
-                                        server.h3->conn->streams_hash);
-        if (svr_enc == NULL) {
-            hq_pump_pass(&client, &server, enc, HQ_THROTTLE_WINDOW);
-        }
-    }
-    HQ_CHECK(svr_enc != NULL);
-    svr_enc_window = svr_enc->stream_flow_ctl.fc_stream_recv_window_size;
-    svr_enc->stream_flow_ctl.fc_stream_recv_window_size = 0;
+    /* released after the request stream has closed on the server */
+    HQ_CHECK(hq_throttle_encoder(&client, &server, &throttle) == 0);
+    enc = throttle.enc;
 
     xqc_h3_request_t *request = xqc_h3_request_create(client.base.engine,
                                                     cid, NULL, &client);
     HQ_CHECK(request != NULL);
-    xqc_http_header_t fields[] = {
-        {.name = {(void *)":method", 7}, .value = {(void *)"GET", 3}},
-        {.name = {(void *)":scheme", 7}, .value = {(void *)"https", 5}},
-        {.name = {(void *)":authority", 10}, .value = {(void *)"localhost", 9}},
-        {.name = {(void *)":path", 5}, .value = {(void *)"/", 1}},
-        {.name = {(void *)"x-pad", 5},
-         .value = {hq_pad_value, sizeof(hq_pad_value)}},
-    };
-    xqc_http_headers_t headers = {.headers = fields,
-        .count = sizeof(fields) / sizeof(fields[0])};
+    xqc_http_headers_t headers
+        = {.headers = hq_fields,
+           .count = sizeof(hq_fields) / sizeof(hq_fields[0])};
     HQ_CHECK(xqc_h3_request_send_headers(request, &headers, 1) >= 0);
 
     /* the request HEADERS is blocked behind the throttled insert instruction */
@@ -400,18 +466,11 @@ hq_blocked_reject_after_close(void)
     HQ_CHECK(hq_server_blocked(&server));   /* h3s survives */
     HQ_CHECK(!client.conn_closed && !server.conn_closed);
 
-    /* release the rest of the insert instruction */
-    enc->stream_flow_ctl.fc_max_stream_data_can_send = window;
-    enc->stream_flag &= ~XQC_STREAM_FLAG_DATA_BLOCKED;
-    svr_enc->stream_flow_ctl.fc_stream_recv_window_size = svr_enc_window;
     /*
-     * The connection went idle while the transport stream was being torn
-     * down, so the engine no longer schedules its write loop on its own;
-     * re-arm the encoder stream to put the connection back onto the
-     * active queue, otherwise the buffered insert instruction never goes
-     * out and the server stays blocked forever.
+     * Release the rest of the insert instruction. The connection went idle
+     * while the transport stream was being torn down.
      */
-    xqc_stream_ready_to_write(enc);
+    hq_release_encoder(&throttle);
     dl = HQ_WAIT_DEADLINE;
     for (i = 0; hq_server_blocked(&server)
          && xqc_complex_case_now_us() < dl; i++) {
@@ -442,6 +501,98 @@ fail:
     return rc;
 }
 
+/*
+ * RFC 9204 Section 2.2.1: a request whose field section refers to an entry
+ * that the throttled encoder stream has not delivered blocks on the server,
+ * and is decoded and answered once the insert instruction arrives.
+ */
+static int
+hq_blocked_section_decoded(void)
+{
+    hq_endpoint_t      client, server;
+    hq_throttle_t      throttle;
+    const xqc_cid_t   *cid;
+    xqc_h3_request_t  *request;
+    xqc_http_headers_t headers
+        = {.headers = hq_fields,
+           .count = sizeof(hq_fields) / sizeof(hq_fields[0])};
+    xqc_usec_t dl;
+    int        rc = 1;
+
+    HQ_CHECK(hq_connect(&client, &server, &cid) == 0);
+    HQ_CHECK(hq_throttle_encoder(&client, &server, &throttle) == 0);
+
+    request = xqc_h3_request_create(client.base.engine, cid, NULL, &client);
+    HQ_CHECK(request != NULL);
+    HQ_CHECK(xqc_h3_request_send_headers(request, &headers, 1) >= 0);
+    dl = HQ_WAIT_DEADLINE;
+    while (!hq_server_blocked(&server) && xqc_complex_case_now_us() < dl) {
+        hq_pump_pass(&client, &server, throttle.enc, HQ_THROTTLE_WINDOW);
+    }
+    HQ_CHECK(hq_server_blocked(&server) && server.req_headers == 0);
+
+    hq_release_encoder(&throttle);
+    dl = HQ_WAIT_DEADLINE;
+    while (!client.resp_headers && xqc_complex_case_now_us() < dl) {
+        hq_pump_pass(&client, &server, NULL, 0);
+    }
+    HQ_CHECK(!hq_server_blocked(&server));
+    HQ_CHECK(server.req_headers == 1 && client.resp_headers == 1);
+    HQ_CHECK(!client.conn_closed && !server.conn_closed);
+    HQ_CHECK(!client.conn_error && !server.conn_error);
+    rc = 0;
+
+fail:
+    xqc_complex_case_engine_release(&client.base);
+    xqc_complex_case_engine_release(&server.base);
+    return rc;
+}
+
+/*
+ * RFC 9204 Section 2.1.2: a field section with no dynamic table reference
+ * has a Required Insert Count of 0. The client sends a request whose
+ * HEADERS frame holds only a field section prefix with a Required Insert
+ * Count of 1, and the FIN: the server closes the connection with
+ * QPACK_DECOMPRESSION_FAILED (Section 2.2.1) instead of keeping the request
+ * blocked, and its application sees no request.
+ */
+static int
+hq_prefix_only_section(void)
+{
+    /* HEADERS: Required Insert Count 1 (encoded as 2), Delta Base 0 */
+    unsigned char              frame[] = {0x01, 0x02, 0x02, 0x00};
+    hq_endpoint_t              client, server;
+    xqc_complex_case_engine_t *engines[] = {&client.base, &server.base};
+    const xqc_cid_t           *cid;
+    xqc_h3_request_t          *request;
+    xqc_usec_t                 dl;
+    int                        rc = 1;
+
+    HQ_CHECK(hq_connect(&client, &server, &cid) == 0);
+    request = xqc_h3_request_create(client.base.engine, cid, NULL, &client);
+    HQ_CHECK(request != NULL);
+
+    /* the frame goes out as it is, around the client's QPACK encoder */
+    HQ_CHECK(
+        xqc_stream_send(request->h3_stream->stream, frame, sizeof(frame), 1)
+        == (ssize_t)sizeof(frame));
+    dl = HQ_WAIT_DEADLINE;
+    while ((!client.conn_closed || !server.conn_closed)
+           && xqc_complex_case_now_us() < dl)
+    {
+        xqc_complex_case_pump(engines, 2, 10);
+    }
+    HQ_CHECK(server.conn_error == QPACK_DECOMPRESSION_FAILED);
+    HQ_CHECK(client.conn_error == QPACK_DECOMPRESSION_FAILED);
+    HQ_CHECK(server.req_headers == 0);
+    rc = 0;
+
+fail:
+    xqc_complex_case_engine_release(&client.base);
+    xqc_complex_case_engine_release(&server.base);
+    return rc;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -450,8 +601,17 @@ main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "blocked-reject-after-close")) {
         rc = hq_blocked_reject_after_close();
 
+    } else if (argc == 2 && !strcmp(argv[1], "blocked-section-decoded")) {
+        rc = hq_blocked_section_decoded();
+
+    } else if (argc == 2 && !strcmp(argv[1], "prefix-only-section")) {
+        rc = hq_prefix_only_section();
+
     } else {
-        fprintf(stderr, "usage: %s blocked-reject-after-close\n", argv[0]);
+        fprintf(stderr,
+                "usage: %s blocked-reject-after-close"
+                "|blocked-section-decoded|prefix-only-section\n",
+                argv[0]);
     }
     printf("h3 qpack %s: %s\n", argc == 2 ? argv[1] : "usage",
            rc == 0 ? "pass" : "fail");

@@ -109,12 +109,11 @@ xqc_moq_subscribe(xqc_moq_session_t *session, const char *track_namespace, const
 
     uint64_t subscribe_id = xqc_moq_session_alloc_subscribe_id(session);
     uint64_t track_alias = xqc_moq_session_alloc_track_alias(session);
-    xqc_moq_track_set_subscribe_id(track, subscribe_id);
-    xqc_moq_track_set_alias(track, track_alias);
 
-    subscribe = xqc_moq_subscribe_create(session, subscribe_id, track->track_alias, track_namespace, track_name,
-                                         filter_type, start_group_id, start_object_id, end_group_id, end_object_id,
-                                         authinfo, 1);
+    subscribe = xqc_moq_subscribe_create(
+        session, subscribe_id, track_alias, track_namespace, track_name,
+        filter_type, start_group_id, start_object_id, end_group_id,
+        end_object_id, authinfo, 1);
     if (subscribe == NULL) {
         xqc_log(session->log, XQC_LOG_ERROR, "|create subscribe error|");
         return -XQC_ENULLPTR;
@@ -122,9 +121,19 @@ xqc_moq_subscribe(xqc_moq_session_t *session, const char *track_namespace, const
 
     ret = xqc_moq_write_subscribe(session, subscribe->subscribe_msg);
     if (ret < 0) {
+        /*
+         * a SUBSCRIBE that the control stream refused is not sent: the
+         * subscription goes, and the track can be subscribed to again
+         */
         xqc_log(session->log, XQC_LOG_ERROR, "|write subscribe error|");
+        xqc_list_del(&subscribe->list_member);
+        xqc_moq_subscribe_destroy(subscribe);
         return ret;
     }
+
+    /* the track is subscribed once its SUBSCRIBE is written */
+    xqc_moq_track_set_subscribe_id(track, subscribe_id);
+    xqc_moq_track_set_alias(track, track_alias);
 
     xqc_log(session->log, XQC_LOG_INFO, "|subscribe success|track_name:%s|track_alias:%ui|subscribe_id:%ui|",
             track_name, track_alias, subscribe_id);

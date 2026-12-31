@@ -136,6 +136,8 @@ typedef struct xqc_send_ctl_s {
 
     uint32_t                    ctl_max_bytes_in_flight;
     uint8_t                     ctl_is_cwnd_limited;
+    /* the pacer holds back packets that would fill the window */
+    uint8_t                     ctl_is_pacing_limited;
 
     unsigned                    ctl_bytes_in_flight;
     uint32_t                    ctl_bytes_ack_eliciting_inflight[XQC_PNS_N];

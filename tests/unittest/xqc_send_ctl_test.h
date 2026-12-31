@@ -148,4 +148,11 @@ void xqc_test_ack_delay_clock_backwards(void);
 void xqc_test_send_ctl_pto_rearm(void);
 void xqc_test_send_ctl_pto_rearm_past_deadline(void);
 
+/*
+ * RFC 9002 Section 7: the congestion window, the pacer and the scheduler
+ * check a packet that needs padding with the size it is sent with.
+ */
+void xqc_test_send_ctl_cwnd_fits_padded_packet(void);
+void xqc_test_send_ctl_cwnd_blocks_padded_packet(void);
+
 #endif

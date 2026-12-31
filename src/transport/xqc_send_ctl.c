@@ -423,9 +423,14 @@ xqc_send_ctl_info_circle_record(xqc_send_ctl_t *send_ctl)
  * Cubic [RFC8312], and endpoints MAY use different algorithms from one
  * another.  The signals QUIC provides for congestion control are
  * generic and are designed to support different algorithms.
+ *
+ * The packet counts with pkt_size, the size that it adds to the bytes in
+ * flight once sent (xqc_conn_padded_size()).
  */
-int
-xqc_send_ctl_can_send(xqc_send_ctl_t *send_ctl, xqc_packet_out_t *packet_out, uint32_t schedule_bytes)
+static inline int
+xqc_send_ctl_can_send_size(xqc_send_ctl_t   *send_ctl,
+                           xqc_packet_out_t *packet_out,
+                           uint32_t schedule_bytes, size_t pkt_size)
 {
     xqc_connection_t *conn = send_ctl->ctl_conn;
 
@@ -436,28 +441,43 @@ xqc_send_ctl_can_send(xqc_send_ctl_t *send_ctl, xqc_packet_out_t *packet_out, ui
         congestion_window = xqc_min(congestion_window, conn->conn_settings.so_sndbuf);
     }
 
-    if (send_ctl->ctl_bytes_in_flight + schedule_bytes + packet_out->po_used_size > congestion_window) {
+    if (send_ctl->ctl_bytes_in_flight + schedule_bytes + pkt_size
+        > congestion_window)
+    {
         can = 0;
     }
 
     xqc_conn_log(conn, XQC_LOG_DEBUG,
-                 "|path:%ui|can:%d|pkt_sz:%ud|schedule_bytes:%ud|inflight:%ud|cwnd:%ud|conn:%p|stream_id:%ui|stream_offset:%ui|",
-                 send_ctl->ctl_path->path_id,
-                 can, packet_out->po_used_size, schedule_bytes, send_ctl->ctl_bytes_in_flight,
-                 congestion_window, conn,
+                 "|path:%ui|can:%d|pkt_sz:%uz|schedule_bytes:%ud|inflight:%ud|"
+                 "cwnd:%ud|conn:%p|stream_id:%ui|stream_offset:%ui|",
+                 send_ctl->ctl_path->path_id, can, pkt_size, schedule_bytes,
+                 send_ctl->ctl_bytes_in_flight, congestion_window, conn,
                  packet_out->po_stream_id, packet_out->po_stream_offset);
     return can;
 }
 
-xqc_bool_t
-xqc_send_packet_cwnd_allows(xqc_send_ctl_t *send_ctl, 
-    xqc_packet_out_t *packet_out, uint32_t schedule_bytes, xqc_usec_t now)
+int
+xqc_send_ctl_can_send(xqc_send_ctl_t *send_ctl, xqc_packet_out_t *packet_out,
+                      uint32_t schedule_bytes)
+{
+    return xqc_send_ctl_can_send_size(
+        send_ctl, packet_out, schedule_bytes,
+        xqc_conn_padded_size(send_ctl->ctl_conn, packet_out));
+}
+
+static inline xqc_bool_t
+xqc_send_packet_cwnd_allows_size(xqc_send_ctl_t   *send_ctl,
+                                 xqc_packet_out_t *packet_out,
+                                 uint32_t schedule_bytes, xqc_usec_t now,
+                                 size_t pkt_size)
 {
     xqc_connection_t *conn = send_ctl->ctl_conn;
 
     if (XQC_CAN_IN_FLIGHT(packet_out->po_frame_types)) {
         /* packet with high priority first */
-        if (!xqc_send_ctl_can_send(send_ctl, packet_out, schedule_bytes)) {
+        if (!xqc_send_ctl_can_send_size(send_ctl, packet_out, schedule_bytes,
+                                        pkt_size))
+        {
             xqc_log(conn->log, XQC_LOG_DEBUG, 
                     "|blocked by congestion control|po_sz:%ud|", packet_out->po_used_size);
             if (packet_out->po_send_cwnd_blk_ts == 0) {
@@ -471,16 +491,28 @@ xqc_send_packet_cwnd_allows(xqc_send_ctl_t *send_ctl,
 }
 
 xqc_bool_t
-xqc_send_packet_pacer_allows(xqc_send_ctl_t *send_ctl, 
-    xqc_packet_out_t *packet_out, uint32_t schedule_bytes, xqc_usec_t now)
+xqc_send_packet_cwnd_allows(xqc_send_ctl_t   *send_ctl,
+                            xqc_packet_out_t *packet_out,
+                            uint32_t schedule_bytes, xqc_usec_t now)
+{
+    return xqc_send_packet_cwnd_allows_size(
+        send_ctl, packet_out, schedule_bytes, now,
+        xqc_conn_padded_size(send_ctl->ctl_conn, packet_out));
+}
+
+static inline xqc_bool_t
+xqc_send_packet_pacer_allows_size(xqc_send_ctl_t   *send_ctl,
+                                  xqc_packet_out_t *packet_out,
+                                  uint32_t schedule_bytes, xqc_usec_t now,
+                                  size_t pkt_size)
 {
     xqc_connection_t *conn = send_ctl->ctl_conn;
 
     if (XQC_CAN_IN_FLIGHT(packet_out->po_frame_types)) {
 
         if (xqc_pacing_is_on(&send_ctl->ctl_pacing)) {
-            if (!xqc_pacing_can_write(&send_ctl->ctl_pacing, 
-                    schedule_bytes + packet_out->po_used_size)) 
+            if (!xqc_pacing_can_write(&send_ctl->ctl_pacing,
+                                      schedule_bytes + pkt_size))
             {
                 xqc_log(conn->log, XQC_LOG_DEBUG, "|pacing blocked|");
                 if (packet_out->po_send_pacing_blk_ts == 0) {
@@ -495,11 +527,26 @@ xqc_send_packet_pacer_allows(xqc_send_ctl_t *send_ctl,
 }
 
 xqc_bool_t
-xqc_send_packet_check_cc(xqc_send_ctl_t *send_ctl, 
-    xqc_packet_out_t *po, uint32_t schedule_bytes, xqc_usec_t now)
+xqc_send_packet_pacer_allows(xqc_send_ctl_t   *send_ctl,
+                             xqc_packet_out_t *packet_out,
+                             uint32_t schedule_bytes, xqc_usec_t now)
 {
-    return xqc_send_packet_cwnd_allows(send_ctl, po, schedule_bytes, now)
-           && xqc_send_packet_pacer_allows(send_ctl, po, schedule_bytes, now);
+    return xqc_send_packet_pacer_allows_size(
+        send_ctl, packet_out, schedule_bytes, now,
+        xqc_conn_padded_size(send_ctl->ctl_conn, packet_out));
+}
+
+xqc_bool_t
+xqc_send_packet_check_cc(xqc_send_ctl_t *send_ctl, xqc_packet_out_t *po,
+                         uint32_t schedule_bytes, xqc_usec_t now)
+{
+    /* both checks count the packet with the size it is sent with */
+    size_t pkt_size = xqc_conn_padded_size(send_ctl->ctl_conn, po);
+
+    return xqc_send_packet_cwnd_allows_size(send_ctl, po, schedule_bytes, now,
+                                            pkt_size)
+           && xqc_send_packet_pacer_allows_size(send_ctl, po, schedule_bytes,
+                                                now, pkt_size);
 }
 
 

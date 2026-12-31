@@ -171,7 +171,8 @@ xqc_client_socket_read_handler(user_conn_t *user_conn, int fd)
 
         if (user_conn->get_local_addr == 0) {
             user_conn->get_local_addr = 1;
-            socklen_t tmp = sizeof(struct sockaddr_in6);
+            /* the size of local_addr: a sockaddr_in for IPv4 */
+            socklen_t tmp = user_conn->local_addrlen;
             int ret = getsockname(user_conn->fd, (struct sockaddr *) user_conn->local_addr, &tmp);
             if (ret < 0) {
                 printf("getsockname error, errno: %d\n", get_sys_errno());
@@ -529,7 +530,14 @@ void on_subscribe(xqc_moq_user_session_t *user_session, uint64_t subscribe_id,
         }
     }
 
-    user_conn->ev_send_timer = evtimer_new(eb, xqc_app_send_callback, user_conn);
+    /*
+     * one send timer per connection, freed at the exit: a later
+     * subscription restarts it instead of replacing it
+     */
+    if (user_conn->ev_send_timer == NULL) {
+        user_conn->ev_send_timer
+            = evtimer_new(eb, xqc_app_send_callback, user_conn);
+    }
     struct timeval time = { 0, 10000 };
     event_add(user_conn->ev_send_timer, &time);
 }
@@ -724,7 +732,7 @@ xqc_client_conn_close_notify(xqc_connection_t *conn, const xqc_cid_t *cid,
         xqc_moq_session_destroy(user_session->session);
         user_session->session = NULL;
     }
-    xqc_free(user_session);
+    /* main() frees user_session after xqc_engine_destroy() */
 
     event_base_loopbreak(eb);
 
@@ -1111,7 +1119,21 @@ int main(int argc, char *argv[])
 
 end:
     xqc_engine_destroy(ctx.engine);
-    //TODO: free other struct
+
+    /*
+     * no callback runs after xqc_engine_destroy(): free the connection's
+     * state, then the engine timer and the event base
+     */
+    if (user_conn->ev_send_timer != NULL) {
+        event_free(user_conn->ev_send_timer);
+    }
+    event_free(user_conn->ev_socket);
+    close(user_conn->fd);
+    free(user_conn->peer_addr);
+    free(user_conn->local_addr);
+    xqc_free(user_session);
+    event_free(ctx.ev_engine);
+    event_base_free(eb);
 
     return 0;
 }

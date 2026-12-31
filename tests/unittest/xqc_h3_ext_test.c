@@ -12,6 +12,7 @@
 #include "src/http3/xqc_h3_ext_bytestream.h"
 
 #include "xqc_alloc_wrap.h"
+#include "xqc_test_clock.h"
 #include "xqc_common_test.h"
 #include "xqc_test_prng.h"
 
@@ -226,4 +227,114 @@ xqc_test_h3_ext_bytestream_read_frees_message(void)
         CU_ASSERT(xqc_test_alloc_live == 0);
 #endif
     }
+}
+
+/* the connection, streams and bytestream of a send test */
+typedef struct xqc_test_h3_ext_bs_send_s {
+    xqc_connection_t        *conn;
+    xqc_stream_t            *stream;
+    xqc_h3_conn_t           *h3c;
+    xqc_h3_stream_t         *h3s;
+    xqc_h3_ext_bytestream_t *bs;
+} xqc_test_h3_ext_bs_send_t;
+
+static void
+xqc_test_h3_ext_bytestream_send_open(xqc_test_h3_ext_bs_send_t *t)
+{
+    t->conn = test_engine_connect();
+    CU_ASSERT_FATAL(t->conn != NULL);
+
+    /* the h3 connection takes its callbacks from the ALPN's context */
+    if (t->conn->alpn) {
+        xqc_free(t->conn->alpn);
+    }
+    t->conn->alpn_len = strlen(XQC_ALPN_H3);
+    t->conn->alpn = xqc_calloc(1, t->conn->alpn_len + 1);
+    xqc_memcpy(t->conn->alpn, XQC_ALPN_H3, t->conn->alpn_len);
+
+    /* leave the engine's connection logic out of the sends */
+    t->conn->engine->config->manually_triggered_send = 1;
+
+    t->stream = xqc_create_stream_with_conn(t->conn, XQC_UNDEFINE_STREAM_ID,
+                                            XQC_CLI_BID, NULL, NULL);
+    CU_ASSERT_FATAL(t->stream != NULL);
+    t->h3c = xqc_h3_conn_create(t->conn, NULL);
+    CU_ASSERT_FATAL(t->h3c != NULL);
+    t->h3s = xqc_h3_stream_create(t->h3c, t->stream,
+                                  XQC_H3_STREAM_TYPE_BYTESTEAM, NULL);
+    CU_ASSERT_FATAL(t->h3s != NULL);
+    t->bs = xqc_h3_ext_bytestream_create_passive(t->h3c, t->h3s, NULL);
+    CU_ASSERT_FATAL(t->bs != NULL);
+}
+
+/* complete the handshake and open the flow control windows */
+static void
+xqc_test_h3_ext_bytestream_send_unblock(xqc_test_h3_ext_bs_send_t *t)
+{
+    t->conn->conn_flag
+        |= XQC_CONN_FLAG_CAN_SEND_1RTT | XQC_CONN_FLAG_TLS_HSK_COMPLETED;
+    t->conn->conn_flow_ctl.fc_max_data_can_send = 1024 * 1024;
+    t->stream->stream_flow_ctl.fc_max_stream_data_can_send = 1024 * 1024;
+}
+
+static void
+xqc_test_h3_ext_bytestream_send_close(xqc_test_h3_ext_bs_send_t *t)
+{
+    xqc_h3_stream_destroy(t->h3s);
+    xqc_h3_conn_destroy(t->h3c);
+    xqc_destroy_stream(t->stream);
+    xqc_engine_destroy(t->conn->engine);
+}
+
+/*
+ * A bytestream finished without data writes its FIN on the stream at once
+ * when the stream can send.
+ */
+void
+xqc_test_h3_ext_bytestream_finish(void)
+{
+    xqc_test_h3_ext_bs_send_t t;
+
+    xqc_test_clock_start();
+    xqc_test_h3_ext_bytestream_send_open(&t);
+    xqc_test_h3_ext_bytestream_send_unblock(&t);
+
+    CU_ASSERT_EQUAL(xqc_h3_ext_bytestream_finish(t.bs), 0);
+    CU_ASSERT(t.stream->stream_flag & XQC_STREAM_FLAG_FIN_WRITE);
+    CU_ASSERT_EQUAL(xqc_h3_ext_bytestream_get_stats(t.bs).fin_sent_time,
+                    XQC_TEST_CLOCK_EPOCH);
+
+    xqc_test_h3_ext_bytestream_send_close(&t);
+    xqc_test_clock_stop();
+}
+
+/*
+ * A bytestream finished without data before its stream can send keeps the
+ * FIN and writes it when the stream can send. The FIN comes with no data
+ * and a NULL data pointer, to which nothing may be added, not even 0
+ * (UBSan pointer-overflow).
+ */
+void
+xqc_test_h3_ext_bytestream_finish_blocked(void)
+{
+    xqc_test_h3_ext_bs_send_t t;
+
+    xqc_test_clock_start();
+    xqc_test_h3_ext_bytestream_send_open(&t);
+
+    /* the handshake is not complete: the FIN waits */
+    CU_ASSERT_EQUAL(xqc_h3_ext_bytestream_finish(t.bs), 0);
+    CU_ASSERT(!(t.stream->stream_flag & XQC_STREAM_FLAG_FIN_WRITE));
+    CU_ASSERT_EQUAL(xqc_h3_ext_bytestream_get_stats(t.bs).fin_sent_time, 0);
+
+    /* and goes out when the stream can send */
+    xqc_test_clock_advance(1000);
+    xqc_test_h3_ext_bytestream_send_unblock(&t);
+    CU_ASSERT_EQUAL(xqc_h3_ext_bytestream_notify_write(t.bs), XQC_OK);
+    CU_ASSERT(t.stream->stream_flag & XQC_STREAM_FLAG_FIN_WRITE);
+    CU_ASSERT_EQUAL(xqc_h3_ext_bytestream_get_stats(t.bs).fin_sent_time,
+                    XQC_TEST_CLOCK_EPOCH + 1000);
+
+    xqc_test_h3_ext_bytestream_send_close(&t);
+    xqc_test_clock_stop();
 }

@@ -117,7 +117,16 @@ xqc_tls_check_session_ticket_timeout(SSL_SESSION *session)
     gettimeofday(&tv, NULL);
 
     uint32_t now = (uint32_t)tv.tv_sec;
+#if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_NUMBER >= 0x30300000L
+    /*
+     * OpenSSL 3.3 added SSL_SESSION_get_time_ex(), which returns a time_t,
+     * and 3.4 deprecated SSL_SESSION_get_time(), whose long ends in 2038 on
+     * 32-bit systems.
+     */
+    uint32_t session_time = (uint32_t)SSL_SESSION_get_time_ex(session);
+#else
     uint32_t session_time = SSL_get_time(session);
+#endif
     if (session_time > now) {
         return XQC_FALSE;
     }

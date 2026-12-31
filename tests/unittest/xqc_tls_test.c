@@ -577,6 +577,13 @@ xqc_test_session_time_boottime(void)
     return 3600 * (xqc_usec_t) 1000000;
 }
 
+/* OpenSSL 3.4 deprecated SSL_SESSION_set_time() for its time_t variant */
+#if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_NUMBER >= 0x30300000L
+#define xqc_test_session_set_time(s, t) SSL_SESSION_set_time_ex((s), (t))
+#else
+#define xqc_test_session_set_time(s, t) SSL_SESSION_set_time((s), (t))
+#endif
+
 /*
  * A session to resume is checked against gettimeofday(), the clock BoringSSL
  * stamps it with: time() may still report the previous second for a while
@@ -613,7 +620,7 @@ xqc_test_tls_session_ticket_timeout(void)
     do {
         gettimeofday(&tv, NULL);
     } while (tv.tv_sec == sec);
-    SSL_SESSION_set_time(session, tv.tv_sec);
+    xqc_test_session_set_time(session, tv.tv_sec);
     CU_ASSERT_EQUAL(xqc_tls_check_session_ticket_timeout(session), XQC_TRUE);
 
     /* the same session with an application realtime_ts installed */
@@ -622,9 +629,9 @@ xqc_test_tls_session_ticket_timeout(void)
     xqc_realtime_timestamp = saved_realtime;
 
     /* abnormal: stamped in the future, or expired */
-    SSL_SESSION_set_time(session, tv.tv_sec + 2);
+    xqc_test_session_set_time(session, tv.tv_sec + 2);
     CU_ASSERT_EQUAL(xqc_tls_check_session_ticket_timeout(session), XQC_FALSE);
-    SSL_SESSION_set_time(session, tv.tv_sec - 3601);
+    xqc_test_session_set_time(session, tv.tv_sec - 3601);
     CU_ASSERT_EQUAL(xqc_tls_check_session_ticket_timeout(session), XQC_FALSE);
 
     SSL_SESSION_free(session);

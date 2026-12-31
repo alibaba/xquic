@@ -52,6 +52,13 @@ jobs:
         fi
         ruby harness/scripts/check_change_range.rb "$XQC_PR_BASE" "$XQC_PR_HEAD" "$GITHUB_HEAD_REF"
 
+    - name: Check case-test runners
+      run: |
+        # runner structure, and no case function that assigns a local
+        # variable of case_test_run without declaring it local
+        ruby tests/case_test/lib/architecture_check.rb "$PWD" \
+          --runner-syntax --runner-locals-selftest
+
     - name: Linux Setup
       timeout-minutes: 5
       run: |

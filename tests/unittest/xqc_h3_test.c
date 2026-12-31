@@ -982,6 +982,107 @@ xqc_test_h3_headers_total_len_lifecycle()
 
 
 /*
+ * Send a field section on a new client request whose peer limits field
+ * sections to max_field_section_size. Return what
+ * xqc_h3_request_send_headers() returns, and store the size of the field
+ * lines that the request counts as sent.
+ */
+static ssize_t
+xqc_h3_test_send_limited_headers(xqc_http_header_t *hdrs, size_t count,
+                                 uint64_t  max_field_section_size,
+                                 uint64_t *sent_size)
+{
+    ssize_t               ret;
+    xqc_engine_t         *engine;
+    const xqc_cid_t      *cid;
+    xqc_h3_request_t     *h3r;
+    xqc_http_headers_t    headers;
+    xqc_conn_settings_t   settings;
+    xqc_conn_ssl_config_t conn_ssl;
+
+    engine = test_create_engine();
+    CU_ASSERT_FATAL(engine != NULL);
+    memset(&settings, 0, sizeof(settings));
+    settings.proto_version = XQC_VERSION_V1;
+    memset(&conn_ssl, 0, sizeof(conn_ssl));
+    cid = xqc_h3_connect(engine, &settings, NULL, 0, "", 0, &conn_ssl, NULL, 0,
+                         NULL);
+    CU_ASSERT_FATAL(cid != NULL);
+    h3r = xqc_h3_request_create(engine, cid, NULL, NULL);
+    CU_ASSERT_FATAL(h3r != NULL);
+    h3r->h3_stream->h3c->peer_h3_conn_settings.max_field_section_size
+        = max_field_section_size;
+
+    memset(&headers, 0, sizeof(headers));
+    headers.headers = hdrs;
+    headers.count = count;
+    headers.capacity = count;
+    ret = xqc_h3_request_send_headers(h3r, &headers, 1);
+    *sent_size = xqc_h3_request_get_stats(h3r).send_header_size;
+
+    xqc_engine_destroy(engine);
+    return ret;
+}
+
+/*
+ * RFC 9114 Section 4.2.2: the size of the field section that a request
+ * sends is the sum of the name and value lengths of its field lines, plus
+ * 32 bytes for each. xqc_h3_request_send_headers() sends no field line
+ * with an empty name, so such an entry counts for nothing, not in the
+ * place of a field line that is sent.
+ */
+void
+xqc_test_h3_send_headers_size(void)
+{
+    char              value[300];
+    uint64_t          sent_size;
+    xqc_http_header_t hdrs[2];
+
+    memset(value, 'v', sizeof(value));
+    memset(hdrs, 0, sizeof(hdrs));
+    hdrs[0].value.iov_base = value;
+    hdrs[0].value.iov_len = sizeof(value);
+    hdrs[1].name.iov_base = ":method";
+    hdrs[1].name.iov_len = 7;
+    hdrs[1].value.iov_base = "GET";
+    hdrs[1].value.iov_len = 3;
+
+    /* ":method: GET" is the only field line sent: 7 + 3 + 32 bytes */
+    CU_ASSERT(xqc_h3_test_send_limited_headers(hdrs, 2, 42, &sent_size) > 0);
+    CU_ASSERT(sent_size == 10);
+}
+
+void
+xqc_test_h3_send_headers_size_exceeded(void)
+{
+    char              value[200];
+    uint64_t          sent_size;
+    xqc_http_header_t hdrs[3];
+
+    memset(value, 'v', sizeof(value));
+    memset(hdrs, 0, sizeof(hdrs));
+    hdrs[1].name.iov_base = ":method";
+    hdrs[1].name.iov_len = 7;
+    hdrs[1].value.iov_base = "GET";
+    hdrs[1].value.iov_len = 3;
+    hdrs[2].name.iov_base = "x-large";
+    hdrs[2].name.iov_len = 7;
+    hdrs[2].value.iov_base = value;
+    hdrs[2].value.iov_len = sizeof(value);
+
+    /*
+     * The two field lines make a section of 10 + 207 + 2 * 32 = 281 bytes,
+     * one more than the peer accepts: nothing is sent.
+     */
+    CU_ASSERT(xqc_h3_test_send_limited_headers(hdrs, 3, 280, &sent_size)
+              == -XQC_H3_INVALID_HEADER);
+    CU_ASSERT(sent_size == 0);
+
+    CU_ASSERT(xqc_h3_test_send_limited_headers(hdrs, 3, 281, &sent_size) > 0);
+    CU_ASSERT(sent_size == 217);
+}
+
+/*
  * Drive xqc_h3_request_on_recv_header against the
  * SETTINGS_MAX_FIELD_SECTION_SIZE check to prove it now uses
  * total_len + count*32 (RFC 9114 4.2.2) symmetrically with the send side.

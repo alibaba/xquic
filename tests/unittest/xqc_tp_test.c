@@ -1051,3 +1051,48 @@ xqc_test_max_receive_timestamps_per_ack_trailing_byte(void)
 
     CU_ASSERT_EQUAL(ret, -XQC_TLS_MALFORMED_TRANSPORT_PARAM);
 }
+
+/*
+ * RFC 9000 Section 7.4.1: a client that attempts 0-RTT MUST remember the
+ * server's transport parameters, whose values go up to 2^62 - 1 (Section
+ * 16). The text that keeps them for the next connection reads them back
+ * whole, also where a long has 32 bits.
+ */
+void
+xqc_test_tp_remembered_values_above_32_bits(void)
+{
+    xqc_transport_params_t params, decoded;
+    char                   cache[512];
+    ssize_t                len;
+
+    xqc_init_transport_params(&params);
+    params.initial_max_streams_bidi = 1ULL << 60;
+    params.initial_max_streams_uni = (1ULL << 32) + 1;
+    params.initial_max_stream_data_bidi_local = (1ULL << 32) + 2;
+    params.initial_max_stream_data_bidi_remote = (1ULL << 32) + 3;
+    params.initial_max_stream_data_uni = (1ULL << 62) - 1;
+    params.initial_max_data = 1ULL << 35;
+    params.active_connection_id_limit = (1ULL << 32) + 4;
+    params.max_datagram_frame_size = (1ULL << 32) + 5;
+
+    len = xqc_write_transport_params(cache, sizeof(cache), &params);
+    CU_ASSERT_FATAL(len > 0 && (size_t)len < sizeof(cache));
+
+    xqc_init_transport_params(&decoded);
+    CU_ASSERT_EQUAL(xqc_read_transport_params(cache, len, &decoded), XQC_OK);
+    CU_ASSERT_EQUAL(decoded.initial_max_streams_bidi,
+                    params.initial_max_streams_bidi);
+    CU_ASSERT_EQUAL(decoded.initial_max_streams_uni,
+                    params.initial_max_streams_uni);
+    CU_ASSERT_EQUAL(decoded.initial_max_stream_data_bidi_local,
+                    params.initial_max_stream_data_bidi_local);
+    CU_ASSERT_EQUAL(decoded.initial_max_stream_data_bidi_remote,
+                    params.initial_max_stream_data_bidi_remote);
+    CU_ASSERT_EQUAL(decoded.initial_max_stream_data_uni,
+                    params.initial_max_stream_data_uni);
+    CU_ASSERT_EQUAL(decoded.initial_max_data, params.initial_max_data);
+    CU_ASSERT_EQUAL(decoded.active_connection_id_limit,
+                    params.active_connection_id_limit);
+    CU_ASSERT_EQUAL(decoded.max_datagram_frame_size,
+                    params.max_datagram_frame_size);
+}

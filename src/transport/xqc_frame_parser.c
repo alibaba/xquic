@@ -2900,6 +2900,10 @@ xqc_gen_ack_mp_frame(xqc_connection_t *conn, uint64_t path_id,
     xqc_vint_write(p_range_count, range_count, 0, 1);
 
     packet_out->po_frame_types |= XQC_FRAME_BIT_ACK_MP;
+    xqc_log_mp_frame(
+        conn, packet_out, NULL, .type = XQC_FRAME_ACK_MP, .path_id = path_id,
+        .record = recv_record, .count = range_count + 1,
+        .delay = xqc_decode_ack_delay(ack_delay, ack_delay_exponent));
     return dst_buf - begin;
 }
 
@@ -2915,7 +2919,7 @@ xqc_parse_ack_mp_frame(xqc_packet_in_t *packet_in, xqc_connection_t *conn,
     uint64_t largest_acked;
     uint64_t ack_range_count;   /* the actual range cnt */
     uint64_t first_ack_range;
-    uint64_t range, gap;
+    uint64_t range, gap, range_high, range_low, previous_low;
 
     unsigned n_ranges = 0;      /* the range cnt stored */
 
@@ -2939,6 +2943,7 @@ xqc_parse_ack_mp_frame(xqc_packet_in_t *packet_in, xqc_connection_t *conn,
         return -XQC_EVINTREAD;
     }
     p += vlen;
+    ack_info->largest_acked = largest_acked;
 
     vlen = xqc_vint_read(p, end, &ack_info->ack_delay);
     if (vlen < 0) {
@@ -2961,8 +2966,21 @@ xqc_parse_ack_mp_frame(xqc_packet_in_t *packet_in, xqc_connection_t *conn,
     }
     p += vlen;
 
+    /*
+     * RFC 9000 Section 19.3.1: a negative computed packet number is a
+     * FRAME_ENCODING_ERROR.
+     */
+    if (first_ack_range > largest_acked) {
+        xqc_log(conn->log, XQC_LOG_ERROR,
+                "|invalid ACK range|largest_acked:%ui|first_ack_range:%ui|",
+                largest_acked, first_ack_range);
+        XQC_CONN_ERR(conn, TRA_FRAME_ENCODING_ERROR);
+        return -XQC_EILLEGAL_FRAME;
+    }
+
     ack_info->ranges[n_ranges].high = largest_acked;
-    ack_info->ranges[n_ranges].low = largest_acked - first_ack_range;
+    previous_low = largest_acked - first_ack_range;
+    ack_info->ranges[n_ranges].low = previous_low;
     n_ranges++;
 
     for (int i = 0; i < ack_range_count; ++i) {
@@ -2978,11 +2996,30 @@ xqc_parse_ack_mp_frame(xqc_packet_in_t *packet_in, xqc_connection_t *conn,
         }
         p += vlen;
 
+        if (previous_low < 2 || gap > previous_low - 2) {
+            xqc_log(conn->log, XQC_LOG_ERROR,
+                    "|invalid ACK gap|previous_low:%ui|gap:%ui|", previous_low,
+                    gap);
+            XQC_CONN_ERR(conn, TRA_FRAME_ENCODING_ERROR);
+            return -XQC_EILLEGAL_FRAME;
+        }
+
+        range_high = previous_low - gap - 2;
+        if (range > range_high) {
+            xqc_log(conn->log, XQC_LOG_ERROR,
+                    "|invalid ACK range|range_high:%ui|range:%ui|", range_high,
+                    range);
+            XQC_CONN_ERR(conn, TRA_FRAME_ENCODING_ERROR);
+            return -XQC_EILLEGAL_FRAME;
+        }
+
+        range_low = range_high - range;
         if (n_ranges < XQC_MAX_ACK_RANGE_CNT) {
-            ack_info->ranges[n_ranges].high = ack_info->ranges[n_ranges - 1].low - gap - 2;
-            ack_info->ranges[n_ranges].low = ack_info->ranges[n_ranges].high - range;
+            ack_info->ranges[n_ranges].high = range_high;
+            ack_info->ranges[n_ranges].low = range_low;
             n_ranges++;
         }
+        previous_low = range_low;
     }
 
     /* 
@@ -2998,6 +3035,13 @@ xqc_parse_ack_mp_frame(xqc_packet_in_t *packet_in, xqc_connection_t *conn,
     packet_in->pos = p;
     packet_in->pi_frame_types |= XQC_FRAME_BIT_ACK_MP;
 
+    /* ACK1 has no decoded ECN counters here. */
+    if (frame_type == XQC_TRANS_FRAME_TYPE_MP_ACK0) {
+        xqc_log_mp_frame(conn, NULL, packet_in, .type = XQC_FRAME_ACK_MP,
+                         .path_id = *path_id, .ack = ack_info,
+                         .count = ack_range_count + 1,
+                         .delay = ack_info->ack_delay);
+    }
     xqc_log_event(conn->log, TRA_FRAMES_PROCESSED, XQC_FRAME_ACK_MP, ack_info);
     return XQC_OK;
 }
@@ -3077,6 +3121,8 @@ xqc_gen_path_abandon_frame(xqc_connection_t *conn, xqc_packet_out_t *packet_out,
     }
 
     packet_out->po_frame_types |= XQC_FRAME_BIT_PATH_ABANDON;
+    xqc_log_mp_frame(conn, packet_out, NULL, .type = XQC_FRAME_PATH_ABANDON,
+                     .path_id = path_id, .error_code = error_code);
 
     return dst_buf - begin;
 }
@@ -3194,6 +3240,9 @@ xqc_gen_path_status_frame(xqc_connection_t *conn,
     dst_buf += xqc_vint_len(path_status_seq_num_bits);
 
     packet_out->po_frame_types |= ft_flag;
+    xqc_log_mp_frame(conn, packet_out, NULL, .type = XQC_FRAME_PATH_STATUS,
+                     .path_id = path_id, .sequence = path_status_seq_num,
+                     .status = status);
 
     return dst_buf - begin;
 }

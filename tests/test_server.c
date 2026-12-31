@@ -98,6 +98,8 @@ printf_null(const char *format, ...)
 #define XQC_TEST_CASE_H3_CUSTOM_SETTINGS_REJECT 1027
 #define XQC_TEST_CASE_H3_REQUEST_FIN_AFTER_FRAME 1028
 #define XQC_TEST_CASE_H3_REQUEST_FIN_INSIDE_FRAME 1029
+#define XQC_TEST_CASE_H3_EMPTY_NAME_FIELD_WITHIN_LIMIT 1030
+#define XQC_TEST_CASE_H3_EMPTY_NAME_FIELD_OVER_LIMIT 1031
 #define XQC_TEST_CASE_AEAD_CONFIDENTIALITY_BELOW_LIMIT 902
 #define XQC_TEST_CASE_AEAD_CONFIDENTIALITY_AT_LIMIT 903
 #define XQC_TEST_CASE_CRYPTO_PREVIOUS_LEVEL_BOUNDARY 720
@@ -3239,6 +3241,11 @@ int main(int argc, char *argv[]) {
         conn_settings.enable_multipath = g_enable_multipath;
     }
 
+    if (g_test_case == 1386 || g_test_case == 1387) {
+        conn_settings.init_max_path_id = 2;
+        conn_settings.mp_ack_on_any_path = g_test_case == 1386;
+    }
+
     /* enable_reinjection */
     if (g_enable_reinjection == 1) {
         conn_settings.reinj_ctl_callback    = xqc_default_reinj_ctl_cb;
@@ -3555,7 +3562,9 @@ int main(int argc, char *argv[]) {
     }
 
     if (g_test_case == XQC_TEST_CASE_H3_FIELD_SECTION_VALID
-        || g_test_case == XQC_TEST_CASE_H3_FIELD_SECTION_OVER_LIMIT)
+        || g_test_case == XQC_TEST_CASE_H3_FIELD_SECTION_OVER_LIMIT
+        || g_test_case == XQC_TEST_CASE_H3_EMPTY_NAME_FIELD_WITHIN_LIMIT
+        || g_test_case == XQC_TEST_CASE_H3_EMPTY_NAME_FIELD_OVER_LIMIT)
     {
         xqc_h3_engine_set_max_field_section_size(ctx.engine, 512);
     }

@@ -88,6 +88,36 @@ xqc_strntoul(const uint8_t *p, const uint8_t *e)
     return negative ? -val : val;
 }
 
+/*
+ * what strtoull(p, NULL, XQC_DECIMAL) returns for the bytes before e: what
+ * xqc_strntoul() returns where a long has 64 bits, also where it has 32
+ */
+static inline uint64_t
+xqc_strntou64(const uint8_t *p, const uint8_t *e)
+{
+    uint64_t   val = 0, digit;
+    xqc_bool_t negative = XQC_FALSE;
+
+    while (p < e && isspace(*p)) {
+        p++;
+    }
+
+    if (p < e && (*p == '+' || *p == '-')) {
+        negative = *p == '-';
+        p++;
+    }
+
+    for (; p < e && isdigit(*p); p++) {
+        digit = *p - '0';
+        if (val > (UINT64_MAX - digit) / XQC_DECIMAL) {
+            return UINT64_MAX;
+        }
+        val = val * XQC_DECIMAL + digit;
+    }
+
+    return negative ? -val : val;
+}
+
 static inline int
 xqc_memcpy_with_cap(void *dst, size_t cap, const void *src, size_t n)
 {

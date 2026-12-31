@@ -1298,6 +1298,35 @@ fi
 rm -rf tp_localhost test_session xqc_token
 }
 
+# test_server writes the line that case_test_start_server waits for on
+# XQC_TEST_SERVER_READY_FD, and nothing else, once it watches its bound
+# port: a datagram sent after the line reaches it.
+case_transport_core_test_server_ready_listening()
+{
+    case_test_stop_server
+    # -B: no bytecode cache for the imported case in the source tree
+    python3 -B "${ROOT_DIR}/tests/case_test/transport/test_server_ready.py" \
+        "$(case_test_build_dir "${ROOT_DIR}")" listening
+}
+
+# With its port held, the bind of test_server fails: it ends the pipe
+# without the line and exits with a failure status.
+case_transport_core_test_server_ready_bind_failure()
+{
+    case_test_stop_server
+    python3 -B "${ROOT_DIR}/tests/case_test/transport/test_server_ready.py" \
+        "$(case_test_build_dir "${ROOT_DIR}")" bind-failure
+}
+
+# test_server binds its port, but adding the read event of the socket
+# fails: it ends the pipe without the line and exits with a failure status.
+case_transport_core_test_server_ready_watch_failure()
+{
+    case_test_stop_server
+    python3 -B "${ROOT_DIR}/tests/case_test/transport/test_server_ready.py" \
+        "$(case_test_build_dir "${ROOT_DIR}")" watch-failure
+}
+
 case_test_case "log_switch_off" --id native --mode self-reporting --run case_transport_core_log_switch_off
 case_test_case "server_refuse" --id native --mode self-reporting --run case_transport_core_server_refuse
 case_test_case "create_connection_fail" --id native --mode self-reporting --run case_transport_core_create_connection_fail
@@ -1346,6 +1375,12 @@ case_test_case "transport_MP_ping" --id native --mode self-reporting --run case_
 case_test_case "0RTT_param_reduction" --id native --mode self-reporting --run case_transport_core__0RTT_param_reduction
 case_test_case "0RTT_rejected_param_reduction" --id native --mode self-reporting --run case_transport_core__0RTT_rejected_param_reduction
 case_test_case "server_sigterm_in_engine_call" --id 1719 --mode self-reporting --run case_transport_core_server_sigterm_in_engine_call
+case_test_case "test_server_ready_listening" --id native \
+    --run case_transport_core_test_server_ready_listening --timeout 20
+case_test_case "test_server_ready_bind_failure" --id native \
+    --run case_transport_core_test_server_ready_bind_failure --timeout 20
+case_test_case "test_server_ready_watch_failure" --id native \
+    --run case_transport_core_test_server_ready_watch_failure --timeout 20
 
 if case_test_is_discovery; then
     case_test_run

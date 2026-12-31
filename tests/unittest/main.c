@@ -1561,6 +1561,10 @@ main(int argc, char *argv[])
                         xqc_test_moq_msg_strings_split)
         || !CU_add_test(pSuite, "xqc_test_moq_msg_empty_string_split",
                         xqc_test_moq_msg_empty_string_split)
+        || !CU_add_test(pSuite, "xqc_test_moq_catalog_render_group",
+                        xqc_test_moq_catalog_render_group)
+        || !CU_add_test(pSuite, "xqc_test_moq_catalog_render_group_unset",
+                        xqc_test_moq_catalog_render_group_unset)
 #endif
 #ifdef XQC_ENABLE_FEC
         || !CU_add_test(pSuite, "xqc_test_galois_calculation",

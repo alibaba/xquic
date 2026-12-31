@@ -318,7 +318,7 @@ xqc_moq_catalog_single_track_encode(cJSON *track_json, xqc_moq_track_t *track, x
             catalog->common_track_fields.track_namespace = (char *)xqc_malloc(str_field_len);
             xqc_memcpy(catalog->common_track_fields.track_namespace, track->track_info.track_namespace, str_field_len);
         }
-        catalog->common_track_fields.renderGroup == track->render_group;
+        catalog->common_track_fields.renderGroup = track->render_group;
     } else {
         if (catalog->common_track_fields.container_format != track->container_format) {
             if (track->container_format == XQC_MOQ_CONTAINER_LOC) {
@@ -336,8 +336,9 @@ xqc_moq_catalog_single_track_encode(cJSON *track_json, xqc_moq_track_t *track, x
                 && strcmp(catalog->common_track_fields.track_namespace, track->track_info.track_namespace) != 0) {
             XQC_MOQ_ADD_REQUIRED_STRING_TO_CATALOG(track->track_info.track_namespace, track_json, kNamespace);
         }
-        if(track->render_group != -1 && catalog->common_track_fields.renderGroup != -1
-                && track->render_group != catalog->common_track_fields.renderGroup) {
+        if (track->render_group != -1
+            && track->render_group != catalog->common_track_fields.renderGroup)
+        {
             XQC_MOQ_ADD_REQUIRED_INT_TO_CATALOG(track->render_group, track_json, kRenderGroup);
         }
     }
@@ -517,6 +518,8 @@ xqc_moq_catalog_decode(xqc_moq_catalog_t *catalog, uint8_t *buf, size_t buf_len)
                     ret = XQC_MOQ_CATALOG_DECODE_INTERNAL_ERROR;
                     goto end;
                 }
+                /* none, unless the track or commonTrackFields gives one */
+                tmp_track->render_group = -1;
                 xqc_moq_catalog_decode_error_t track_decode_ret = xqc_moq_catalog_single_track_decode(track, tmp_track, catalog);
                 if (track_decode_ret != XQC_MOQ_CATALOG_DECODE_OK) {
                     ret = track_decode_ret;

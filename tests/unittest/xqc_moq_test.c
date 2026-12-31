@@ -5,8 +5,10 @@
 #include <CUnit/CUnit.h>
 
 #include "xqc_moq_test.h"
+#include "moq/moq_media/xqc_moq_catalog.h"
 #include "moq/moq_media/xqc_moq_container_loc.h"
 #include "moq/moq_transport/xqc_moq_message.h"
+#include "src/common/xqc_malloc.h"
 
 void
 xqc_test_moq_loc_video_timestamp(void)
@@ -220,4 +222,100 @@ xqc_test_moq_msg_empty_string_split(void)
     CU_ASSERT(subscribe_error->reason_phrase_len == 0);
     CU_ASSERT(subscribe_error->track_alias == 7);
     xqc_moq_msg_free(XQC_MOQ_MSG_SUBSCRIBE_ERROR, subscribe_error);
+}
+
+/*
+ * Publish a video and an audio track with the render groups given (-1 for
+ * none) in a catalog encoded as xqc_moq_write_catalog() does, then decode
+ * it as a subscriber: render_groups receives the render group of each
+ * track decoded, in the order of the catalog.
+ */
+static void
+xqc_test_moq_catalog_render_groups(xqc_int_t video_group, xqc_int_t audio_group,
+                                   xqc_int_t render_groups[2])
+{
+    char              ns[] = "ns", video[] = "video", audio[] = "audio";
+    char              video_codec[] = "av01", audio_codec[] = "opus";
+    char              video_mime[] = "video/mp4", audio_mime[] = "audio/mp4";
+    xqc_moq_track_t   tracks[2], *track;
+    xqc_moq_catalog_t catalog;
+    xqc_list_head_t   list, *pos, *next;
+    uint8_t           buf[1024];
+    xqc_int_t         len = 0, i = 0;
+
+    memset(tracks, 0, sizeof(tracks));
+    xqc_init_list_head(&list);
+    tracks[0].track_info.track_name = video;
+    tracks[0].track_info.track_type = XQC_MOQ_TRACK_VIDEO;
+    tracks[0].track_info.selection_params.codec = video_codec;
+    tracks[0].track_info.selection_params.mime_type = video_mime;
+    tracks[0].render_group = video_group;
+    tracks[1].track_info.track_name = audio;
+    tracks[1].track_info.track_type = XQC_MOQ_TRACK_AUDIO;
+    tracks[1].track_info.selection_params.codec = audio_codec;
+    tracks[1].track_info.selection_params.mime_type = audio_mime;
+    tracks[1].track_info.selection_params.samplerate = 48000;
+    tracks[1].render_group = audio_group;
+    for (i = 0; i < 2; i++) {
+        tracks[i].track_info.track_namespace = ns;
+        tracks[i].container_format = XQC_MOQ_CONTAINER_LOC;
+        xqc_list_add_tail(&tracks[i].list_member, &list);
+    }
+
+    xqc_moq_catalog_init(&catalog);
+    catalog.version = 1;
+    catalog.streaming_format = 1;
+    catalog.streaming_format_version = xqc_calloc(1, sizeof("0.2"));
+    CU_ASSERT_FATAL(catalog.streaming_format_version != NULL);
+    memcpy(catalog.streaming_format_version, "0.2", sizeof("0.2"));
+    catalog.track_list_for_pub = &list;
+    CU_ASSERT_FATAL(xqc_moq_catalog_encode(&catalog, buf, sizeof(buf), &len)
+                    == XQC_OK);
+    xqc_moq_catalog_free_fields(&catalog);
+
+    xqc_moq_catalog_init(&catalog);
+    CU_ASSERT_FATAL(xqc_moq_catalog_decode(&catalog, buf, len) == XQC_OK);
+    i = 0;
+    xqc_list_for_each_safe(pos, next, &catalog.track_list_for_sub)
+    {
+        track = xqc_list_entry(pos, xqc_moq_track_t, list_member);
+        CU_ASSERT_FATAL(i < 2);
+        render_groups[i++] = track->render_group;
+    }
+    CU_ASSERT(i == 2);
+    xqc_moq_catalog_free_fields(&catalog);
+}
+
+/*
+ * The first track gives the catalog its commonTrackFields.renderGroup, and
+ * a later track in another render group carries its own: each track
+ * decodes with the render group it was published with.
+ */
+void
+xqc_test_moq_catalog_render_group(void)
+{
+    xqc_int_t groups[2];
+
+    xqc_test_moq_catalog_render_groups(1, 2, groups);
+    CU_ASSERT(groups[0] == 1 && groups[1] == 2);
+
+    /* both in one render group: the audio track inherits it */
+    xqc_test_moq_catalog_render_groups(3, 3, groups);
+    CU_ASSERT(groups[0] == 3 && groups[1] == 3);
+}
+
+/*
+ * A track without a render group decodes without one, and a later track
+ * keeps its render group when the first track has none.
+ */
+void
+xqc_test_moq_catalog_render_group_unset(void)
+{
+    xqc_int_t groups[2];
+
+    xqc_test_moq_catalog_render_groups(-1, -1, groups);
+    CU_ASSERT(groups[0] == -1 && groups[1] == -1);
+
+    xqc_test_moq_catalog_render_groups(-1, 2, groups);
+    CU_ASSERT(groups[0] == -1 && groups[1] == 2);
 }

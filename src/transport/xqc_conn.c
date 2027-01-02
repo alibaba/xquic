@@ -7709,10 +7709,13 @@ xqc_conn_destroy_0rtt_datagram_buffer_list(xqc_connection_t *conn)
     }
 }
 
-xqc_ping_record_t* 
+xqc_ping_record_t *
 xqc_conn_create_ping_record(xqc_connection_t *conn)
 {
     xqc_ping_record_t *pr = xqc_calloc(1, sizeof(xqc_ping_record_t));
+    if (pr == NULL) {
+        return NULL;
+    }
     xqc_init_list_head(&pr->list);
     xqc_list_add_tail(&pr->list, &conn->ping_notification_list);
     return pr;

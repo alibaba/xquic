@@ -7,6 +7,9 @@
 #include <CUnit/Basic.h>
 #include <CUnit/CUnit.h>
 
+void xqc_test_ping_record_alloc_control(void);
+void xqc_test_ping_record_alloc_fail(void);
+
 #include <xquic/xqc_configure.h>
 #ifdef XQC_ENABLE_WEBTRANSPORT
 #include "xqc_webtransport_h3_stream_test.h"
@@ -1839,6 +1842,10 @@ main(int argc, char *argv[])
                         xqc_test_ack_delay_from_largest_packet)
         || !CU_add_test(pSuite, "xqc_test_ack_delay_after_ranges_pruned",
                         xqc_test_ack_delay_after_ranges_pruned)
+        || !CU_add_test(pSuite, "xqc_test_ping_record_alloc_control",
+                        xqc_test_ping_record_alloc_control)
+        || !CU_add_test(pSuite, "xqc_test_ping_record_alloc_fail",
+                        xqc_test_ping_record_alloc_fail)
         /* ADD TESTS HERE */)
     {
         CU_cleanup_registry();

@@ -24,6 +24,7 @@
 #include "xqc_engine_test.h"
 #include "xqc_common_test.h"
 #include "xqc_vint_test.h"
+void xqc_test_first_fin(void);
 #ifdef XQC_ENABLE_MOQ
 #include "xqc_loc_msf_test.h"
 #include "xqc_moqt_codec_test.h"
@@ -104,6 +105,7 @@ main(int argc, char *argv[])
     }
 
     if (!CU_add_test(pSuite, "xqc_cid_test", xqc_test_cid)
+        || !CU_add_test(pSuite, "xqc_test_first_fin", xqc_test_first_fin)
         || !CU_add_test(pSuite, "xqc_test_log_write_text",
                         xqc_test_log_write_text)
         || !CU_add_test(pSuite, "xqc_test_log_write_binary",

@@ -570,6 +570,7 @@ xqc_process_stream_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
     xqc_stream_type_t    stream_type;
     xqc_stream_t        *stream = NULL;
     xqc_stream_frame_t  *stream_frame;
+    xqc_bool_t           duplicate = XQC_FALSE;
 
     if (packet_in->pi_pkt.pkt_type == XQC_PTYPE_INIT
         || packet_in->pi_pkt.pkt_type == XQC_PTYPE_HSK)
@@ -705,14 +706,13 @@ xqc_process_stream_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
     }
 
     stream->stream_stats.final_packet_time = xqc_monotonic_timestamp();
-    if (stream_frame->data_offset + stream_frame->data_length <= stream->stream_data_in.merged_offset_end) {
-        if (!(stream_frame->fin && stream_frame->data_length == 0 && stream->stream_data_in.stream_length == 0)) {
-            xqc_log(conn->log, XQC_LOG_DEBUG, "|already recvd|data_offset:%ui|data_length:%ud|merged_offset_end:%ui|",
-                    stream_frame->data_offset, stream_frame->data_length, stream->stream_data_in.merged_offset_end);
-            goto free;
-        }
-    }
 
+    /*
+     * Save a valid first FIN before duplicate data is skipped: a STREAM frame
+     * that only repeats already received data can still carry the first FIN
+     * (RFC 9000 Section 3.2 and Section 19.8 define the final size as offset
+     * plus length). The receive completion check below must run for it.
+     */
     if (stream_frame->fin) {
         if (!stream->stream_stats.peer_fin_rcv_time) {
             stream->stream_stats.peer_fin_rcv_time = xqc_monotonic_timestamp();
@@ -750,10 +750,29 @@ xqc_process_stream_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
         goto free;
     }
 
+    if (stream_frame->data_offset + stream_frame->data_length
+        <= stream->stream_data_in.merged_offset_end)
+    {
+        xqc_log(conn->log, XQC_LOG_DEBUG,
+                "|already recvd|data_offset:%ui|data_length:%ud|"
+                "merged_offset_end:%ui|",
+                stream_frame->data_offset, stream_frame->data_length,
+                stream->stream_data_in.merged_offset_end);
+        if (!stream_frame->fin) {
+            goto free;
+        }
+        duplicate = XQC_TRUE;
+        goto recv_complete;
+    }
+
     ret = xqc_insert_stream_frame(conn, stream, stream_frame);
     if (ret == -XQC_EDUP_FRAME) {
         ret = XQC_OK;
-        goto free;
+        if (!stream_frame->fin) {
+            goto free;
+        }
+        duplicate = XQC_TRUE;
+        goto recv_complete;
 
     } else if (ret) {
         xqc_log(conn->log, XQC_LOG_ERROR, "|xqc_insert_stream_frame error|stream_id:%ui|", stream_id);
@@ -782,6 +801,7 @@ xqc_process_stream_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
         return -XQC_EPROTO;
     }
 
+recv_complete:
     if (stream->stream_data_in.stream_determined
         && (stream->reset_at.recv_state != XQC_RESET_AT_RECV_NONE
             ? stream->stream_data_in.merged_offset_end
@@ -802,6 +822,10 @@ xqc_process_stream_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_in)
     else if (stream->stream_data_in.next_read_offset < stream->stream_data_in.merged_offset_end) {
         xqc_log(conn->log, XQC_LOG_DEBUG, "|xqc_stream_ready_to_read part recvd|");
         xqc_stream_ready_to_read(stream);
+    }
+
+    if (duplicate) {
+        goto free;
     }
 
     if (!(packet_in->pi_flag & XQC_PIF_FEC_RECOVERED)
